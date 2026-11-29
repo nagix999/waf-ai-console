@@ -63,41 +63,9 @@ AI 판정은 분석가의 검토를 돕기 위한 결과입니다. WAF의 허용
 
 웹이나 API가 접수한 작업을 DB에 저장하고 별도 worker가 처리합니다. 요청 연결이 끊겨도 이미 접수된 분석은 계속 진행합니다.
 
-```mermaid
-%%{init: {"theme":"base","fontFamily":"Arial, sans-serif","themeVariables":{"fontSize":"20px","lineColor":"#8294AD","primaryTextColor":"#172B4D","edgeLabelBackground":"#FFFFFF","clusterBkg":"#F7F9FC","clusterBorder":"#D9E2EF"},"flowchart":{"curve":"basis","nodeSpacing":48,"rankSpacing":36,"padding":18,"diagramPadding":24,"subGraphTitleMargin":{"top":0,"bottom":20},"wrappingWidth":280}}}%%
-flowchart TB
-    accTitle: WAF AI Console 서비스 구성
-    accDescr: 관리자 웹과 로그 수집기가 API에 접수하고, SQLite 작업 큐를 통해 두 worker가 지정된 모델을 호출합니다. API와 worker는 같은 DB에 작업과 결과를 저장합니다.
+### 서비스 구성
 
-    Web("관리자 웹<br/>분석과 평가"):::entry
-    Client("로그 수집기<br/>서비스 API 연동"):::entry
-
-    subgraph Console["WAF AI Console"]
-        API("분석 API<br/>접수와 결과 조회"):::api
-        DB[("SQLite WAL<br/>작업 큐와 분석 기록")]:::storage
-        Worker("분석 worker<br/>Primary / Verifier<br/>근거 정리"):::worker
-        Tester("모델 검증 worker<br/>연결 확인<br/>기능 검증"):::worker
-
-        API --> DB
-        DB --> Worker
-        DB --> Tester
-    end
-
-    LLM("지정된 모델 프로필<br/>내부 vLLM 또는 OpenAI"):::llm
-
-    Web --> API
-    Client --> API
-    Worker --> LLM
-    Tester --> LLM
-
-    classDef entry fill:#F0F5FF,stroke:#BDCEEC,color:#25446B,stroke-width:1.5px;
-    classDef api fill:#3567D6,stroke:#2855B7,color:#FFFFFF,stroke-width:1.5px;
-    classDef storage fill:#FFF7E8,stroke:#E5C78D,color:#72501B,stroke-width:1.5px;
-    classDef worker fill:#ECF8F5,stroke:#A5D4C8,color:#245F52,stroke-width:1.5px;
-    classDef llm fill:#F2EEFC,stroke:#C7B7E8,color:#58407D,stroke-width:1.5px;
-    style Console fill:#F7F9FC,stroke:#D9E2EF,stroke-width:1.5px,rx:18,ry:18;
-    linkStyle default stroke:#8294AD,stroke-width:2px;
-```
+![서비스 구성: 웹과 외부 서비스가 API에 접수하고, SQLite WAL을 공유하는 분석 worker와 검증 및 파서 관리 worker가 지정된 LLM을 호출](assets/diagrams/system-architecture.png)
 
 | 구성 | 사용 기술 |
 | --- | --- |
@@ -108,7 +76,11 @@ flowchart TB
 | 보고서 | Markdown, ReportLab PDF, Excel |
 | 배포 | Docker Compose. vLLM과 GPU 서버는 별도 구성 |
 
+### 분석 처리
+
 분석은 입력 구조 확인과 디코딩 보조 정보 생성 후 Primary가 수행합니다. 정책 조건에 해당하면 Verifier가 같은 입력을 독립적으로 분석하며 Primary의 답변은 전달받지 않습니다. 서버가 두 결과를 결합하고, 설정된 경우 근거 정리 모델이 반복 설명의 대표를 선택합니다.
+
+![분석 처리: 입력 준비 후 Primary와 조건부 독립 Verifier가 분석하고, 서버 판정과 대표 근거 선택을 거쳐 웹, API 및 보고서에 동일한 핵심 근거 제공](assets/diagrams/analysis-flow.png)
 
 Verifier가 필요한 분석에서 검증이 실패하거나 판정이 다르면 최종 보류로 처리합니다. 근거 정리 모델은 판정과 심각도를 바꾸지 않습니다.
 
@@ -197,5 +169,7 @@ npm run build
 개발 서버는 Backend의 `uvicorn app.main:app --reload`와 Frontend의 `npm run dev`로 실행합니다. API와 worker를 함께 확인할 때는 Docker Compose를 사용합니다.
 
 기술 문서: [Agent 처리 구조](backend/app/agent/README.md), [파서 정규화 계약](backend/app/data/parser_payload_v3.md), [시그니처 설명 관리](backend/app/data/signature_explanations.md), [아키텍처 설계 배경](WAF_AI_Analysis_Architecture_v0.1.md), [소스 코드 진단](deploy/sonarqube/README.md).
+
+README 구성도는 GitHub 렌더링에 의존하지 않는 PNG입니다. [구성도 원본](frontend/scripts/readme-diagrams.mjs)을 수정하고 `node frontend/scripts/readme-diagrams.mjs`로 PNG와 SVG를 다시 생성합니다. 기존 개발용 브라우저만 사용하며 운영 서비스에 브라우저나 패키지를 추가하지 않습니다.
 
 `backend/app`은 API와 분석 처리, `backend/alembic`은 DB migration, `frontend/src`는 웹 UI, `deploy`와 `scripts`는 배포 및 점검 도구입니다. 루트 `docs/`는 로컬 기록용이며 Git 추적에서 제외합니다.
