@@ -1,3 +1,0 @@
-WAF AI Console
-Canonical handoff: V5 REVIEWED R5 FINAL COMPLETE
-Supersedes all earlier R5 packages.

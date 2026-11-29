@@ -2,7 +2,7 @@ import { Table } from "./DataTable.jsx";
 import { useState } from "react";
 import HelpTooltip from "./HelpTooltip.jsx";
 import Dialog from "./Dialog.jsx";
-import { extraMetrics, mainMetrics, matrixCells, metricHelp, metricText } from "./evaluationMetrics.js";
+import { extraMetrics, mainMetrics, matrixCells, matrixCellTone, metricHelp, metricText } from "./evaluationMetrics.js";
 import "./evaluationMetrics.css";
 import { useConsolePreferences } from "./consolePreferences.jsx";
 import { metricHelpEnglish, metricLabelsEnglish } from "./evaluationMetricEnglish.js";
@@ -24,7 +24,7 @@ export function AdditionalMetrics({ metrics }) {
 
 export function ConfusionMatrix({ matrix, onCell, selectedCell }) {
   if (!matrix) return <p className="evaluation-footnote">혼동행렬 정보가 없습니다. 최신 집계를 다시 조회하세요.</p>;
-  const renderCell = ([key, label]) => <td key={key} className={`matrix-${key}`}>
+  const renderCell = ([key, label]) => <td key={key} className={`matrix-${key} ${matrixCellTone(key, matrix[key])}`}>
     {onCell ? <button type="button" aria-label={`${label} ${matrix[key] ?? 0}건 문항 보기`} aria-pressed={selectedCell === key} onClick={() => onCell(key)}><strong>{matrix[key] ?? 0}</strong><small>{label}</small></button> : <><strong>{matrix[key] ?? 0}</strong><small>{label}</small></>}
   </td>;
   const held = matrix.expected_hold_match;

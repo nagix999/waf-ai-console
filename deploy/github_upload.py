@@ -58,14 +58,28 @@ def inspect_content(data, path):
             "인증 키 또는 개인 키로 보이는 내용이 있습니다. 값을 출력하지 않습니다: " + display(path))
 
 
+def add_identity_arguments(parser):
+    parser.add_argument("--author-name", help="이번 실행의 커밋 작성자 이름; --author-email과 함께 지정")
+    parser.add_argument("--author-email", help="GitHub 계정에 연결된 이메일 또는 본인의 GitHub noreply 주소; --author-name과 함께 지정")
+
+
+def validate_identity(name, email):
+    require(bool(name.strip()) and not any(ord(char) < 32 or ord(char) == 127 or char in "<>" for char in name),
+            "커밋 작성자 이름을 확인하세요. 줄바꿈이나 < > 문자는 사용할 수 없습니다.")
+    require(bool(re.fullmatch(r"[^@<>\s\x00-\x1f\x7f]+@[^@<>\s\x00-\x1f\x7f]+\.[^@<>\s\x00-\x1f\x7f]+", email)),
+            "커밋 이메일을 확인하세요. GitHub 계정에 연결된 이메일 또는 본인의 정확한 GitHub noreply 주소를 사용하세요.")
+
+
 class Git:
     def __init__(self, root, git_dir=None):
         self.root = Path(root).resolve()
         self.env = {key: value for key, value in os.environ.items() if not key.startswith("GIT_")
-                    or key in {"GIT_SSH", "GIT_SSH_COMMAND", "GIT_ASKPASS"}}
+                    or key in {"GIT_SSH", "GIT_SSH_COMMAND", "GIT_ASKPASS",
+                               "GIT_AUTHOR_NAME", "GIT_AUTHOR_EMAIL", "GIT_COMMITTER_NAME", "GIT_COMMITTER_EMAIL"}}
         self.env.update(GIT_OPTIONAL_LOCKS="0", GIT_TERMINAL_PROMPT="0")
         self.prefix = ["git", "--literal-pathspecs", "-C", str(self.root)]
         self.alternate = False
+        self.commit_identity = None
         if git_dir:
             self.prefix += ["--git-dir=" + str(Path(git_dir).resolve()), "--work-tree=" + str(self.root)]
         else:
@@ -91,6 +105,49 @@ class Git:
 
     def paths(self, *args):
         return [value.decode() for value in self.call(*args).stdout.split(b"\0") if value]
+
+    def prepare_identity(self, args):
+        """Resolve once before confirmation; never change local/global config or old commits."""
+        name, email = getattr(args, "author_name", None), getattr(args, "author_email", None)
+        require((name is None) == (email is None), "--author-name과 --author-email은 함께 지정하세요.")
+        if name is not None:
+            validate_identity(name, email)
+            self.env.update(GIT_AUTHOR_NAME=name, GIT_AUTHOR_EMAIL=email,
+                            GIT_COMMITTER_NAME=name, GIT_COMMITTER_EMAIL=email)
+        identity = []
+        for role in ("AUTHOR", "COMMITTER"):
+            result = self.call("var", "GIT_" + role + "_IDENT", ok=(0, 1, 128))
+            require(result.returncode == 0,
+                    "커밋 작성자 설정이 없습니다. --author-name/--author-email 또는 이 저장소의 user.name/user.email을 설정하세요.")
+            match = re.fullmatch(r"([^<>\r\n]+) <([^<>\r\n]+)> -?\d+ [+-]\d{4}", result.stdout.decode().strip())
+            require(match is not None, "커밋 작성자 형식을 확인하지 못했습니다. 이름과 이메일 설정을 확인하세요.")
+            resolved_name, resolved_email = match.groups()
+            validate_identity(resolved_name, resolved_email)
+            identity.extend((resolved_name, resolved_email))
+            self.env["GIT_" + role + "_NAME"] = resolved_name
+            self.env["GIT_" + role + "_EMAIL"] = resolved_email
+        self.commit_identity = tuple(identity)
+        print(f"커밋 작성자: {identity[0]} <{identity[1]}>")
+        if identity[:2] != identity[2:]:
+            print(f"커밋 기록자: {identity[2]} <{identity[3]}>")
+        print("기여 기록은 작성자 이메일의 GitHub 계정에 연결됩니다. push 인증 계정과는 별개이며, 로컬 검사로 이메일의 계정 연결 여부를 확인할 수는 없습니다.")
+
+    def contribution_notice(self, remote, branch):
+        """Use cached remote HEAD only; --check must not connect to GitHub."""
+        result = self.call("symbolic-ref", "--quiet", "--short", f"refs/remotes/{remote}/HEAD", ok=(0, 1, 128))
+        target = result.stdout.decode().strip() if result.returncode == 0 else ""
+        prefix = remote + "/"
+        default = target[len(prefix):] if target.startswith(prefix) else None
+        if default and branch not in (default, "gh-pages"):
+            print(f"기여 기록 안내: 업로드 대상은 {branch}, 로컬에 기록된 기본 브랜치는 {default}입니다. 기본 브랜치에 반영되기 전에는 집계되지 않을 수 있습니다. 자동 병합은 하지 않습니다.")
+        elif not default:
+            print("기여 기록 안내: 기본 브랜치의 로컬 정보가 없습니다. GitHub의 기본 브랜치 또는 gh-pages에 반영되어야 집계됩니다.")
+        print("기여 기록은 fork 여부 등 GitHub 조건에 따르며 반영까지 최대 24시간 걸릴 수 있습니다.")
+
+    def verify_identity(self, commit):
+        actual = tuple(self.text("show", "-s", "--format=%an%x00%ae%x00%cn%x00%ce", commit).split("\0"))
+        require(actual == self.commit_identity,
+                "새 커밋 작성자가 사전 확인한 정보와 다릅니다. 로컬 커밋을 검토하세요. 자동 업로드나 이력 변경은 하지 않습니다.")
 
     def clean_index(self):
         require(self.call("diff", "--cached", "--quiet", ok=(0, 1)).returncode == 0,
@@ -185,6 +242,8 @@ def validate_remote(git, remote):
 
 def upload(git, args, branch, original_head, selected, snapshot=None):
     snapshot = git.snapshot(selected) if snapshot is None else snapshot
+    if selected and git.commit_identity is None:
+        git.prepare_identity(args)
     # Explicit fetch destination: never update local branches or import release tags.
     print("원격 브랜치 확인 중…", flush=True)
     git.call("fetch", "--no-tags", "--prune", args.remote,
@@ -209,6 +268,7 @@ def upload(git, args, branch, original_head, selected, snapshot=None):
         tree = git.text("write-tree")
         git.scan_trees([tree])
         git.call("commit", "-m", args.message)
+        git.verify_identity("HEAD")
         require(git.text("rev-parse", "HEAD^{tree}") == tree, "Git hook이 커밋 내용을 변경했습니다. 로컬 커밋을 검토한 뒤 다시 실행하세요.")
     commit = git.text("rev-parse", "HEAD")
     git.scan_trees([commit])
@@ -245,6 +305,7 @@ def main(argv=None):
     parser.add_argument("--branch", help="대상 원격 브랜치 (기본 현재 브랜치; checkout/merge는 하지 않음)")
     parser.add_argument("--tag", help="같은 커밋에 추가할 태그. 생략 시 태그 생성/업로드 없음")
     parser.add_argument("--git-dir", help="별도 Git 메타데이터 경로; 현재 canonical 저장소는 자동 탐색")
+    add_identity_arguments(parser)
     parser.add_argument("--yes", action="store_true", help="변경 파일·저장소·대상을 이미 검토한 경우 확인 질문 생략")
     args = parser.parse_args(argv)
     try:
@@ -262,6 +323,8 @@ def main(argv=None):
         snapshot = git.snapshot(selected)
         git.scan_trees(["HEAD"])
         print(f"저장소: {repository}\n현재 브랜치: {current}\n업로드 대상: {branch}\n태그: {args.tag or '추가하지 않음'}")
+        git.prepare_identity(args)
+        git.contribution_notice(args.remote, branch)
         if git.alternate:
             print("별도 Git 메타데이터 사용: .local-deploy/canonical-v5-reviewed.git (기존 .git은 변경하지 않음)")
         print(f"커밋할 변경 {len(selected)}개:")

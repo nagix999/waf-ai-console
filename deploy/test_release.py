@@ -23,7 +23,8 @@ class PipelineTests(unittest.TestCase):
         self.addCleanup(self.temp.cleanup)
         self.root = Path(self.temp.name)
         self.args = Namespace(project=None, file=None, env_file=None, git_dir=None,
-                              remote="origin", tag=None, message="Synthetic release")
+                              remote="origin", tag=None, message="Synthetic release",
+                              author_name=None, author_email=None)
 
     def operation(self, stopped=()):
         operation = release.Release(self.args)
@@ -137,6 +138,8 @@ class PipelineTests(unittest.TestCase):
         docker_run.assert_not_called()
         upload.assert_not_called()
         git.call.assert_not_called()
+        git.prepare_identity.assert_called_once()
+        git.contribution_notice.assert_called_once_with("origin", "main")
         self.assertFalse((self.root / ".local-deploy").exists())
 
     def test_prepare_records_stopped_container_lifecycle(self):
@@ -152,6 +155,43 @@ class PipelineTests(unittest.TestCase):
             git.snapshot.return_value = {}
             operation.prepare()
         self.assertEqual(operation.original_lifecycle, expected)
+        git.prepare_identity.assert_called_once_with(self.args)
+        git.contribution_notice.assert_called_once_with("origin", "main")
+
+    def test_deploy_check_passes_explicit_identity_to_shared_git_preflight(self):
+        model, rows = fixture()
+
+        def discover(docker):
+            docker.model, docker.rows = deepcopy(model), deepcopy(rows)
+            docker.project = "waf-test"
+
+        with patch.object(release, "ROOT", self.root), patch.object(release, "Git") as git_type, \
+             patch.object(release, "validate_remote", return_value="synthetic/waf"), \
+             patch.object(release.Redeploy, "discover", discover), \
+             patch.object(release.Release, "execute") as execute, redirect_stdout(io.StringIO()):
+            git = git_type.return_value
+            git.text.side_effect = ["feature/synthetic", "a" * 40]
+            git.changes.return_value, git.snapshot.return_value = ([], []), {}
+            self.assertEqual(release.main(["--check", "--author-name", "Release Author",
+                                           "--author-email", "release@example.invalid"]), 0)
+        identity_args = git.prepare_identity.call_args.args[0]
+        self.assertEqual(identity_args.author_name, "Release Author")
+        self.assertEqual(identity_args.author_email, "release@example.invalid")
+        git.prepare_identity.assert_called_once()
+        git.contribution_notice.assert_called_once_with("origin", "main")
+        execute.assert_not_called()
+        git.call.assert_not_called()
+
+    def test_invalid_identity_stops_before_docker_discovery_or_publication(self):
+        with patch.object(release, "Git") as git_type, \
+             patch.object(release, "validate_remote", return_value="synthetic/waf"), \
+             patch.object(release.Redeploy, "discover") as discover, \
+             patch.object(release.Release, "execute") as execute, \
+             redirect_stdout(io.StringIO()), redirect_stderr(io.StringIO()):
+            git_type.return_value.prepare_identity.side_effect = UploadError("Synthetic identity error")
+            self.assertEqual(release.main(["--check", "--author-email", "release@example.invalid"]), 1)
+        discover.assert_not_called()
+        execute.assert_not_called()
 
     def test_changed_docker_target_after_push_refuses_deploy(self):
         operation = self.operation()
@@ -293,6 +333,16 @@ class DispatchTests(unittest.TestCase):
                 result = subprocess.run(["sh", str(script), *args], capture_output=True, text=True)
                 self.assertEqual(result.returncode, 0, result.stderr)
                 self.assertIn(expected, result.stdout)
+
+    def test_both_public_entrypoints_offer_the_same_identity_options(self):
+        root = Path(__file__).resolve().parent.parent
+        for command in (["sh", str(root / "scripts/deploy.sh"), "--help"],
+                        ["sh", str(root / "scripts/github-upload.sh"), "--help"]):
+            with self.subTest(command=command):
+                result = subprocess.run(command, capture_output=True, text=True)
+                self.assertEqual(result.returncode, 0, result.stderr)
+                self.assertIn("--author-name", result.stdout)
+                self.assertIn("--author-email", result.stdout)
 
 
 if __name__ == "__main__":

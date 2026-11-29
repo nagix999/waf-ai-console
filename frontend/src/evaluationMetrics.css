@@ -22,6 +22,10 @@
 .quality-matrix > .quality-metrics { grid-template-columns: repeat(2,minmax(0,1fr)); max-width: 520px; }
 .quality-matrix td button { width: 100%; border: 0; background: transparent; color: var(--text); cursor: pointer; border-radius: 3px; padding: 8px 0; }
 .quality-matrix td button[aria-pressed=true] { outline: 2px solid var(--accent); outline-offset: 2px; }
+:root[data-theme="light"] .quality-matrix td.is-match { color:var(--matrix-match-text); background:var(--matrix-match-soft); border-color:color-mix(in srgb,var(--matrix-match-text) 18%,var(--line)); }
+:root[data-theme="light"] .quality-matrix td.is-mismatch { color:var(--matrix-mismatch-text); background:var(--matrix-mismatch-soft); border-color:color-mix(in srgb,var(--matrix-mismatch-text) 18%,var(--line)); }
+:root[data-theme="light"] .quality-matrix td:is(.is-match,.is-mismatch) :is(button,small) { color:inherit; }
+:root[data-theme="light"] .quality-matrix td button:is(:hover,:focus-visible,[aria-pressed="true"]) { outline:2px solid var(--matrix-interaction); outline-offset:2px; }
 .quality-additional { padding: 13px 0; border-top: 1px solid var(--line); }
 .quality-additional summary { cursor: pointer; color: var(--muted); font-size: 12px; }
 .quality-additional dl { display: grid; grid-template-columns: repeat(2,minmax(0,1fr)); gap: 10px 24px; }

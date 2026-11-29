@@ -14,7 +14,7 @@ import tempfile
 ROOT = Path(__file__).resolve().parent.parent
 sys.path.insert(0, str(ROOT))
 from deploy.automation.common import DeployError, operator_lock, private_write, secure_dir
-from deploy.github_upload import Git, UploadError, display, require, upload, validate_remote
+from deploy.github_upload import Git, UploadError, add_identity_arguments, display, require, upload, validate_remote
 from deploy.redeploy import Redeploy, environment, lifecycle_snapshot, ports
 
 
@@ -65,6 +65,8 @@ class Release:
         self.selected, self.skipped = self.git.changes()
         self.snapshot = self.git.snapshot(self.selected)
         self.git.scan_trees(["HEAD"])
+        self.git.prepare_identity(self.args)
+        self.git.contribution_notice(self.args.remote, "main")
         self.docker.discover()
         self.original_model = deepcopy(self.docker.model)
         self.original_ids = {name: row["Id"] for name, row in self.docker.rows.items()}
@@ -122,6 +124,7 @@ def main(argv=None):
     parser.add_argument("--remote", default="origin", help="GitHub remote 이름")
     parser.add_argument("--tag", help="같은 커밋에 명시적으로 추가할 태그; 기본 추가하지 않음")
     parser.add_argument("--git-dir", help="Git 메타데이터 경로; canonical 저장소는 자동 탐색")
+    add_identity_arguments(parser)
     parser.add_argument("--project", help="기존 WAF Compose 프로젝트 이름")
     parser.add_argument("--file", "-f", action="append", help="기존 Compose 파일; 여러 파일은 순서대로 반복")
     parser.add_argument("--env-file", help="기존 Compose env 경로; 값은 출력하지 않음")

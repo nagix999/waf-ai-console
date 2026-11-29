@@ -1,7 +1,7 @@
 import { useState } from "react";
 import { useConsolePreferences } from "./consolePreferences.jsx";
 import { MetricHelp, AdditionalMetrics } from "./EvaluationMetrics.jsx";
-import { metricText } from "./evaluationMetrics.js";
+import { matrixCellTone, metricText } from "./evaluationMetrics.js";
 import DataTable from "./DataTable.jsx";
 import "./r5.css";
 import "./overviewEvaluationDesign.css";
@@ -27,7 +27,7 @@ export default function R5Evaluation({ summary, onMatrixCell, selectedCell, offi
   const keys = [["tp", "fn", "abstained_positive"], ["fp", "tn", "abstained_negative"], ["expected_hold_positive", "expected_hold_negative", "expected_hold_match"]];
   const compared = keys.flat().reduce((sum, key) => sum + (matrix[key] ?? 0), 0);
   const reference = official ? w("기대 판정", "Expected Verdict") : w("참고 판정", "Reference Verdict");
-  const cell = (key, label, diagonal = false, matrixCell = false) => <button type="button" className={matrixCell ? `oe-matrix-cell ${diagonal ? "is-match" : (matrix[key] ?? 0) > 0 ? "is-mismatch" : ""}` : `r5-matrix-cell ${["fp", "fn"].includes(key) ? "r5-matrix-error" : "r5-matrix-hold"}`} data-matrix-cell={matrixCell ? key : undefined} aria-label={`${label}: ${matrix[key] ?? 0}`} aria-pressed={selectedCell === key} onClick={() => onMatrixCell?.(key)} disabled={!onMatrixCell}><strong>{matrix[key] ?? 0}</strong><span>{matrixCell ? diagonal ? w("일치", "Match") : w("불일치", "Different") : label}</span></button>;
+  const cell = (key, label, diagonal = false, matrixCell = false) => <button type="button" className={matrixCell ? `oe-matrix-cell ${matrixCellTone(key, matrix[key])}` : `r5-matrix-cell ${["fp", "fn"].includes(key) ? "r5-matrix-error" : "r5-matrix-hold"}`} data-matrix-cell={matrixCell ? key : undefined} aria-label={`${label}: ${matrix[key] ?? 0}`} aria-pressed={selectedCell === key} onClick={() => onMatrixCell?.(key)} disabled={!onMatrixCell}><strong>{matrix[key] ?? 0}</strong><span>{matrixCell ? diagonal ? w("일치", "Match") : w("불일치", "Different") : label}</span></button>;
   return <div className="oe-evaluation-v2" aria-label={w("평가 상세", "Evaluation Details")}>
     <div className="oe-evaluation-metrics">{metrics.map(([key, label]) => <article key={key}><span>{label}<MetricHelp metric={key} label={label} /></span><strong>{Number.isFinite(m[key]) ? metricText(m[key], key) : "—"}</strong><small>{w("정탐과 오탐 참고 판정 중 확정한 결과", "Decided binary reference cases")}</small></article>)}</div>
     <div className="oe-evaluation-layout">

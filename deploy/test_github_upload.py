@@ -2,6 +2,7 @@
 from argparse import Namespace
 from contextlib import redirect_stdout, redirect_stderr
 import io
+import os
 from pathlib import Path
 import subprocess
 import tempfile
@@ -64,11 +65,137 @@ class RepositoryTests(unittest.TestCase):
         self.raw(self.root, "push", "origin", "main")
         self.git = uploader.Git(self.root)
         self.head = self.git.text("rev-parse", "HEAD")
-        self.args = Namespace(remote="origin", tag=None, message="Synthetic change")
+        self.args = Namespace(remote="origin", tag=None, message="Synthetic change",
+                              author_name=None, author_email=None)
 
     def run_upload(self, branch="main", snapshot=None):
         with redirect_stdout(io.StringIO()):
+            self.git.prepare_identity(self.args)
             return uploader.upload(self.git, self.args, branch, self.head, self.git.changes()[0], snapshot)
+
+    def commit_identity(self, revision="HEAD"):
+        return self.git.text("show", "-s", "--format=%an%n%ae%n%cn%n%ce", revision).splitlines()
+
+    def test_config_identity_is_reported_without_guessing_remote_owner(self):
+        output = io.StringIO()
+        config = (self.root / ".git/config").read_bytes()
+        with redirect_stdout(output):
+            self.git.prepare_identity(self.args)
+        self.assertIn("Upload script test", output.getvalue())
+        self.assertIn("test@example.invalid", output.getvalue())
+        self.assertEqual((self.root / ".git/config").read_bytes(), config)
+        self.assertEqual(self.git.text("rev-parse", "HEAD"), self.head)
+        self.assertIn("test@example.invalid", self.git.text("var", "GIT_AUTHOR_IDENT"))
+
+    def test_explicit_identity_commits_and_pushes_without_changing_config(self):
+        config = (self.root / ".git/config").read_bytes()
+        self.args.author_name = "김 분석가"
+        self.args.author_email = "123456+synthetic@users.noreply.github.com"
+        (self.root / "app.py").write_text("# synthetic identity\n")
+        self.run_upload()
+        self.assertEqual(self.commit_identity(), [self.args.author_name, self.args.author_email] * 2)
+        self.assertEqual((self.root / ".git/config").read_bytes(), config)
+        self.assertEqual(self.commit_identity(self.head), ["Upload script test", "test@example.invalid"] * 2)
+        self.assertEqual(self.raw(self.remote, "show", "-s", "--format=%ae", "main"), self.args.author_email)
+
+    def test_standard_identity_environment_is_preserved_but_git_control_overrides_are_removed(self):
+        values = {
+            "GIT_AUTHOR_NAME": "Synthetic Author", "GIT_AUTHOR_EMAIL": "author@example.invalid",
+            "GIT_COMMITTER_NAME": "Synthetic Committer", "GIT_COMMITTER_EMAIL": "committer@example.invalid",
+            "GIT_AUTHOR_DATE": "2000-01-01T00:00:00Z", "GIT_COMMITTER_DATE": "2000-01-01T00:00:00Z",
+            "GIT_CONFIG_COUNT": "1", "GIT_CONFIG_KEY_0": "user.email", "GIT_CONFIG_VALUE_0": "injected@example.invalid",
+            "GIT_DIR": str(self.base / "wrong.git"), "GIT_WORK_TREE": str(self.base / "wrong-worktree"),
+        }
+        with patch.dict(os.environ, values):
+            self.git = uploader.Git(self.root)
+        for name in ("GIT_AUTHOR_NAME", "GIT_AUTHOR_EMAIL", "GIT_COMMITTER_NAME", "GIT_COMMITTER_EMAIL"):
+            self.assertEqual(self.git.env[name], values[name])
+        for name in ("GIT_AUTHOR_DATE", "GIT_COMMITTER_DATE", "GIT_CONFIG_COUNT", "GIT_CONFIG_KEY_0",
+                     "GIT_CONFIG_VALUE_0", "GIT_DIR", "GIT_WORK_TREE"):
+            self.assertNotIn(name, self.git.env)
+        (self.root / "app.py").write_text("# synthetic environment\n")
+        self.run_upload()
+        self.assertEqual(self.commit_identity(), ["Synthetic Author", "author@example.invalid",
+                                                 "Synthetic Committer", "committer@example.invalid"])
+        self.assertFalse(self.git.text("show", "-s", "--format=%aI", "HEAD").startswith("2000-"))
+
+    def test_explicit_identity_takes_precedence_over_identity_environment(self):
+        with patch.dict(os.environ, {"GIT_AUTHOR_NAME": "Environment Author", "GIT_AUTHOR_EMAIL": "author@example.invalid",
+                                     "GIT_COMMITTER_NAME": "Environment Committer", "GIT_COMMITTER_EMAIL": "committer@example.invalid"}):
+            self.git = uploader.Git(self.root)
+        self.args.author_name, self.args.author_email = "Explicit Author", "explicit@example.invalid"
+        (self.root / "app.py").write_text("# synthetic explicit override\n")
+        self.run_upload()
+        self.assertEqual(self.commit_identity(), ["Explicit Author", "explicit@example.invalid"] * 2)
+
+    def test_explicit_identity_requires_name_and_email_together_before_git_writes(self):
+        for name, email in (("Synthetic Author", None), (None, "author@example.invalid")):
+            with self.subTest(name=name, email=email):
+                output, errors = io.StringIO(), io.StringIO()
+                arguments = ["--check"]
+                if name is not None:
+                    arguments += ["--author-name", name]
+                if email is not None:
+                    arguments += ["--author-email", email]
+                with patch.object(uploader, "ROOT", self.root), \
+                     patch.object(uploader, "validate_remote", return_value="example/waf"), \
+                     patch.object(uploader, "upload") as upload, redirect_stdout(output), redirect_stderr(errors):
+                    self.assertEqual(uploader.main(arguments), 1)
+                upload.assert_not_called()
+                self.assertEqual(self.git.text("rev-parse", "HEAD"), self.head)
+                self.assertFalse((self.root / ".git/FETCH_HEAD").exists())
+                self.git.clean_index()
+
+    def test_invalid_explicit_identity_is_rejected_without_echoing_control_text(self):
+        for name, email in (("Synthetic\nInjected", "author@example.invalid"),
+                            ("Synthetic", "not-an-email"), ("Synthetic", "has space@example.invalid"),
+                            ("Synthetic", "author@example.invalid\nInjected")):
+            with self.subTest(name=name, email=email):
+                self.args.author_name, self.args.author_email = name, email
+                with redirect_stdout(io.StringIO()), self.assertRaises(uploader.UploadError):
+                    self.git.prepare_identity(self.args)
+                self.git.clean_index()
+
+    def test_identity_is_frozen_between_preflight_and_commit(self):
+        with redirect_stdout(io.StringIO()):
+            self.git.prepare_identity(self.args)
+        self.raw(self.root, "config", "user.name", "Later Config")
+        self.raw(self.root, "config", "user.email", "later@example.invalid")
+        (self.root / "app.py").write_text("# synthetic frozen identity\n")
+        with redirect_stdout(io.StringIO()):
+            uploader.upload(self.git, self.args, "main", self.head, self.git.changes()[0])
+        self.assertEqual(self.commit_identity(), ["Upload script test", "test@example.invalid"] * 2)
+        self.assertEqual(self.raw(self.root, "config", "user.email"), "later@example.invalid")
+
+    def test_changed_commit_author_is_rejected_before_push(self):
+        (self.root / "app.py").write_text("# synthetic author tamper\n")
+        call = self.git.call
+
+        def tampered_call(*args, **kwargs):
+            if args[0] == "commit":
+                args = (*args, "--author=Unexpected Author <unexpected@example.invalid>")
+            return call(*args, **kwargs)
+
+        with patch.object(self.git, "call", tampered_call), self.assertRaises(uploader.UploadError):
+            self.run_upload()
+        self.assertEqual(self.raw(self.remote, "rev-parse", "main"), self.head)
+        self.assertNotEqual(self.git.text("rev-parse", "HEAD"), self.head)
+
+    def test_no_new_commit_preserves_existing_author_without_rewriting_it(self):
+        self.args.author_name, self.args.author_email = "Future Author", "future@example.invalid"
+        self.run_upload()
+        self.assertEqual(self.git.text("rev-parse", "HEAD"), self.head)
+        self.assertEqual(self.commit_identity(), ["Upload script test", "test@example.invalid"] * 2)
+
+    def test_default_branch_notice_uses_local_remote_head_without_fetching_or_switching(self):
+        self.raw(self.root, "symbolic-ref", "refs/remotes/origin/HEAD", "refs/remotes/origin/main")
+        output = io.StringIO()
+        with redirect_stdout(output):
+            self.git.contribution_notice("origin", "candidate")
+        self.assertIn("main", output.getvalue())
+        self.assertIn("candidate", output.getvalue())
+        self.assertEqual(self.git.text("symbolic-ref", "--short", "HEAD"), "main")
+        self.assertFalse((self.root / ".git/FETCH_HEAD").exists())
 
     def test_commit_and_push_only_selected_files(self):
         (self.root / "app.py").write_text("print('synthetic')\n")
@@ -140,6 +267,20 @@ class RepositoryTests(unittest.TestCase):
         self.assertEqual(git.text("rev-parse", "HEAD"), self.head)
         self.assertEqual(list((self.root / ".git").iterdir()), [])
 
+    def test_explicit_identity_works_with_alternate_git_directory_without_config_writes(self):
+        target = self.root / ".local-deploy/canonical-v5-reviewed.git"
+        target.parent.mkdir()
+        (self.root / ".git").rename(target)
+        (self.root / ".git").mkdir()
+        config = (target / "config").read_bytes()
+        self.git = uploader.Git(self.root)
+        self.args.author_name, self.args.author_email = "Alternate Author", "alternate@example.invalid"
+        (self.root / "app.py").write_text("# synthetic alternate git directory\n")
+        self.run_upload()
+        self.assertEqual(self.commit_identity(), ["Alternate Author", "alternate@example.invalid"] * 2)
+        self.assertEqual((target / "config").read_bytes(), config)
+        self.assertEqual(list((self.root / ".git").iterdir()), [])
+
     def test_same_path_content_change_after_confirmation_refused(self):
         (self.root / "README.md").write_text("reviewed content")
         snapshot = self.git.snapshot(self.git.changes()[0])
@@ -167,6 +308,23 @@ class RepositoryTests(unittest.TestCase):
         self.assertEqual(self.git.text("rev-parse", "HEAD"), self.head)
         self.assertFalse((self.root / ".git/FETCH_HEAD").exists())
         self.git.clean_index()
+
+    def test_check_mode_reports_explicit_identity_without_config_or_index_changes(self):
+        (self.root / "app.py").write_text("# synthetic check identity\n")
+        config = (self.root / ".git/config").read_bytes()
+        index = (self.root / ".git/index").read_bytes()
+        output = io.StringIO()
+        with patch.object(uploader, "ROOT", self.root), \
+             patch.object(uploader, "validate_remote", return_value="example/waf"), \
+             patch.object(uploader, "upload") as upload, redirect_stdout(output), redirect_stderr(io.StringIO()):
+            self.assertEqual(uploader.main(["--check", "--author-name", "Check Author",
+                                            "--author-email", "check@example.invalid"]), 0)
+        self.assertIn("Check Author", output.getvalue())
+        self.assertIn("check@example.invalid", output.getvalue())
+        self.assertEqual((self.root / ".git/config").read_bytes(), config)
+        self.assertEqual((self.root / ".git/index").read_bytes(), index)
+        self.assertFalse((self.root / ".git/FETCH_HEAD").exists())
+        upload.assert_not_called()
 
 
 if __name__ == "__main__":

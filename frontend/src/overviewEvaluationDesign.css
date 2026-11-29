@@ -227,9 +227,10 @@
 .oe-matrix-corner { font-size:10px; color:var(--muted); line-height:1.7; display:flex; align-items:center; }
 .oe-matrix-cell { width:100%; min-height:83px; padding:13px 9px; display:flex; flex-direction:column; align-items:center; justify-content:center; gap:7px; border:1px solid var(--line); border-radius:9px; background:var(--raised); color:var(--muted); box-shadow:none; }
 .oe-matrix-cell strong { font-size:25px; font-variant-numeric:tabular-nums; line-height:1.25; }.oe-matrix-cell span { font-size:10px; }
-.oe-matrix-cell.is-match { color:var(--teal); background:var(--teal-soft); border-color:color-mix(in srgb,var(--teal) 18%,var(--line)); }
-.oe-matrix-cell.is-mismatch { color:var(--warn); background:var(--warn-soft); border-color:color-mix(in srgb,var(--warn) 18%,var(--line)); }
-.oe-matrix-cell:disabled { opacity:1; }.oe-matrix-cell[aria-pressed="true"] { outline:2px solid var(--accent); outline-offset:2px; }
+.oe-matrix-cell.is-match { color:var(--matrix-match-text,var(--teal)); background:var(--matrix-match-soft,var(--teal-soft)); border-color:color-mix(in srgb,var(--matrix-match-text,var(--teal)) 18%,var(--line)); }
+.oe-matrix-cell.is-mismatch { color:var(--matrix-mismatch-text,var(--warn)); background:var(--matrix-mismatch-soft,var(--warn-soft)); border-color:color-mix(in srgb,var(--matrix-mismatch-text,var(--warn)) 18%,var(--line)); }
+.oe-matrix-cell:disabled { opacity:1; }.oe-matrix-cell[aria-pressed="true"] { outline:2px solid var(--matrix-interaction,var(--accent)); outline-offset:2px; }
+:root[data-theme="light"] .oe-matrix-cell:enabled:is(:hover,:focus-visible) { outline:2px solid var(--matrix-interaction); outline-offset:2px; }
 .oe-evaluation-note { color:var(--muted); font-size:11px; line-height:1.75; padding:0 20px; margin:16px 0 20px; }
 .oe-evaluation-scope > dl { margin:0; padding:8px 20px; }.oe-evaluation-scope > dl > div { display:flex; align-items:baseline; justify-content:space-between; gap:12px; padding:11px 0; border-bottom:1px solid var(--line); font-size:12px; }.oe-evaluation-scope dt { color:var(--muted); }.oe-evaluation-scope dd { margin:0; color:var(--text); font-weight:650; font-variant-numeric:tabular-nums; }
 .oe-evaluation-basis { padding:14px 16px; margin:12px 20px; background:var(--raised); border-radius:9px; }.oe-evaluation-basis strong { font-size:11px; }.oe-evaluation-basis p { color:var(--muted); font-size:10px; line-height:1.75; margin:6px 0 0; }

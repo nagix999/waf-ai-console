@@ -63,3 +63,12 @@ export function matrixDrilldown(key) {
   const cell = matrixCells.find(([name]) => name === key);
   return cell ? { reference_verdict: cell[2], verdict: cell[3], evaluation_outcome: cell[4] } : {};
 }
+
+// Both the Test workspace and Production comparison use the same cell meaning.
+// A zero-count off-diagonal cell stays neutral instead of implying an error.
+export function matrixCellTone(key, count) {
+  const cell = matrixCells.find(([name]) => name === key);
+  if (!cell) return "";
+  if (cell[2] === cell[3]) return "is-match";
+  return Number.isFinite(count) && count > 0 ? "is-mismatch" : "";
+}
