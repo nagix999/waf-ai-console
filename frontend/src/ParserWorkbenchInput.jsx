@@ -32,7 +32,7 @@ export default function ParserWorkbenchInput({ catalog, busy, onSubmit }) {
   const ready = !busy && catalog && previewReady && selection.length >= 2 && selection.length <= Number(limit) && (source === "dataset" ? Boolean(sourceVersion) : Boolean(selectedTest)) && Number.isInteger(Number(limit)) && limit >= 2 && limit <= maximum;
   function submit(event) {
     event.preventDefault(); if (!ready) return;
-    onSubmit({ ...(name.trim() ? { name: name.trim() } : {}), source: { ...previewSource, case_ids: selection }, baseline_version_id: baseline, max_cases: Number(limit) });
+    onSubmit({ workbench_version: 2, ...(name.trim() ? { name: name.trim() } : {}), source: { ...previewSource, case_ids: selection }, baseline_version_id: baseline, max_cases: Number(limit) });
   }
   return <form className="panel pw-input-panel" onSubmit={submit}>
     <div className="pw-section-heading"><div><h2>{w("규칙을 만들 입력 선택", "Choose source cases")}</h2><p>{w("고정된 입력에서 형식을 찾습니다. 기대 판정과 분석 결과는 LLM에 전달하지 않습니다.", "Discover formats in fixed inputs. Expected verdicts and analysis results are not sent to the model.")}</p></div></div>

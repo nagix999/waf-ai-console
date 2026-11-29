@@ -57,6 +57,7 @@ function readRoutePath(hash) {
   if (hash === "#operate/feedback") return { page: "feedback" };
   if (hash === "#configure/parsers/new/data") return { page: "settings", tab: "parsers", parserRoute: { view: "new", step: "data" } };
   if (hash === "#configure/parsers/legacy") return { page: "settings", tab: "parsers", parserRoute: { view: "legacy" } };
+  if (hash === "#configure/parsers/normalization") return { page: "settings", tab: "parsers", parserRoute: { view: "normalization" } };
   const parserSession = typeof hash === "string" && hash.match(/^#configure\/parsers\/sessions\/([^/]+)\/(data|formats|verify)$/);
   if (parserSession && uuid.test(parserSession[1])) return { page: "settings", tab: "parsers", parserRoute: { view: "session", sessionId: parserSession[1].toLowerCase(), step: parserSession[2] } };
   const testView = typeof hash === "string" && hash.match(/^#evaluate\/tests\/([^/]+)\/(metrics|statistics)$/);
@@ -131,6 +132,7 @@ function writeRoutePath(state) {
   if (state.page === "settings" && state.settingsTab === "parsers") {
     const route = state.parserRoute;
     if (route?.view === "legacy") return "#configure/parsers/legacy";
+    if (route?.view === "normalization") return "#configure/parsers/normalization";
     if (route?.view === "new") return "#configure/parsers/new/data";
     if (route?.view === "session" && uuid.test(route.sessionId || "") && ["data", "formats", "verify"].includes(route.step)) return `#configure/parsers/sessions/${route.sessionId.toLowerCase()}/${route.step}`;
     return "#configure/parsers";

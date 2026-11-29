@@ -1,0 +1,21 @@
+import { useConsolePreferences } from "./consolePreferences.jsx";
+import TextInspector from "./TextInspector.jsx";
+import { useEffect, useRef, useState } from "react";
+import Dialog from "./Dialog.jsx";
+
+export default function ParserNormalizationContract({ contract, loading, onBack }) {
+  const { locale } = useConsolePreferences(), english = locale === "en", w = (ko, en) => english ? en : ko;
+  const [technical, setTechnical] = useState(false);
+  const heading = useRef(null);
+  useEffect(() => { heading.current?.focus({ preventScroll: true }); }, []);
+  return <div className="page-stack pw-normalization">
+    <div className="pw-page-heading"><div><button className="back" type="button" onClick={onBack}>← {w("규칙 목록", "Rule list")}</button><h2 ref={heading} tabIndex={-1}>{w("정규화 기준", "Normalization contract")}</h2><p>{w("벤더가 달라도 같은 의미의 필드로 읽습니다. 입력 스키마와는 별개의 읽기 전용 기준입니다.", "Read the same fields across vendors. This read-only contract is separate from the Input Schema.")}</p></div>{contract && <button type="button" className="secondary" onClick={() => setTechnical(true)}>{w("버전 정보", "Version details")}</button>}</div>
+    <section className="panel pw-contract-intro"><h3>{w("없는 내용을 만들지 않습니다", "Never invent missing content")}</h3><p>{w("본문만 있는 로그에 메서드나 경로를 채우지 않습니다. 원본은 보존하고 추출값을 원문 위치에 연결합니다.", "Do not invent a method or path for body-only input. Preserve the source and map extracted values to its original positions.")}</p><p>{w("/@/는 실제 값일 수도 있습니다. 해당 로그 형식에서 확인한 경계만 처리하며, 전체 삭제하지 않습니다.", "/@/ may be literal data. Handle only confirmed boundaries for the specific format; never remove it globally.")}</p></section>
+    {!contract ? <p className="pw-empty" role="status">{loading ? w("정규화 기준을 불러오는 중…", "Loading the normalization contract…") : w("정규화 기준을 불러오지 못했습니다. 새로고침 후 확인하세요.", "The normalization contract is unavailable. Refresh to retry.")}</p> : <>
+      <section className="panel"><div className="pw-section-heading"><h3>{w("공통 결과 필드", "Common result fields")}</h3><span className="pw-pill">{w("읽기 전용 / 버전 관리", "Read only / versioned")}</span></div><div className="table-wrap"><table className="console-table pw-contract-table"><thead><tr><th scope="col">{w("필드", "Field")}</th><th scope="col">{w("의미", "Meaning")}</th><th scope="col">{w("형식", "Type")}</th></tr></thead><tbody>{(contract.fields || []).map(field => <tr key={field.name}><th scope="row">{english ? field.label_en || field.name : field.label_ko || field.name}<small>{field.name}</small></th><td>{english ? field.description_en || field.description_ko : field.description_ko || field.description_en}</td><td>{field.type}</td></tr>)}</tbody></table></div></section>
+      <div className="pw-contract-grid"><section className="panel"><h3>{w("필드 상태", "Field states")}</h3><dl className="pw-contract-definitions">{(contract.states || []).map(item => <div key={item.value}><dt>{english ? item.label_en : item.label_ko}</dt><dd>{english ? item.description_en || item.value : item.description_ko || item.value}</dd></div>)}</dl><p className="pw-inline-note">{w("빈 값, 미수집과 추출 실패는 서로 다릅니다. 필드가 보이지 않는다는 이유만으로 미수집이라 표시하지 않습니다.", "Empty, uncollected and failed are different. A missing field does not prove it was not collected.")}</p></section><section className="panel"><h3>{w("수집 범위", "Collection scopes")}</h3><dl className="pw-contract-definitions">{(contract.scopes || []).map(item => <div key={item.value}><dt>{english ? item.label_en : item.label_ko}</dt><dd>{english ? item.description_en || "Required extracted fields" : item.description_ko || "추출이 필요한 필드"}: {(item.required_fields || []).join(", ") || "—"}</dd></div>)}</dl><p className="pw-inline-note">{w("수집 범위는 사람이 확인합니다. LLM 제안이나 필드 누락만으로 확정하지 않습니다.", "A person confirms collection scope. Neither an LLM proposal nor missing fields confirm it.")}</p></section></div>
+      {contract.principles?.length > 0 && <section className="panel"><h3>{w("처리 원칙", "Handling principles")}</h3><ul className="pw-contract-principles">{contract.principles.map((item, index) => <li key={index}>{english ? item.en : item.ko}</li>)}</ul></section>}
+    </>}
+    <Dialog open={technical} title={w("정규화 기준 버전", "Normalization contract version")} onClose={() => setTechnical(false)} className="parser-dialog"><TextInspector value={contract} label={w("버전과 정의", "Version and definition")} /></Dialog>
+  </div>;
+}

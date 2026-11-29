@@ -85,6 +85,12 @@ def _group_input(group, aliases=None):
 
 
 def enqueue_job(db, crypto, identifier, payload, actor, kind):
+    frozen_existing, _ = documents(get_session(db, identifier), crypto)
+    if frozen_existing.get("schema_version") == "parser-workbench-v2":
+        from .parser_workbench_jobs_v2 import enqueue_job as enqueue_v2
+        return enqueue_v2(db, crypto, identifier, payload, actor, kind)
+    if getattr(payload, "group_ids", None) is not None:
+        raise ParserVersionError("parser_workbench_version_mismatch", 422)
     row = edit_session(db, identifier, payload.expected_revision)
     frozen, state = documents(row, crypto)
     if state.get("rules_locked"):
@@ -269,6 +275,11 @@ def _correction_payload(profile, payload, instructions, failure=None):
 
 
 def _validate_frozen_request(document, frozen, state, kind):
+    if document.get("schema_version") == "parser-workbench-job-v2":
+        from .parser_workbench_jobs_v2 import validate_frozen_request
+        return validate_frozen_request(document, frozen, state, kind)
+    if frozen.get("schema_version") == "parser-workbench-v2":
+        raise ParserVersionError("parser_workbench_frozen_request_mismatch")
     expected = _samples(frozen["cases"])
     aliases = {sample["case_id"]: f"c{index + 1:03d}" for index, sample in enumerate(expected)}
     samples = [{**sample, "case_id": aliases[sample["case_id"]]} for sample in expected]
@@ -320,6 +331,9 @@ async def request_completion(profile, key, text, instructions, output_model, che
 
 
 async def _run(engine, crypto, identifier, owner, profile, key, document, kind, check):
+    if document.get("schema_version") == "parser-workbench-job-v2":
+        from .parser_workbench_jobs_v2 import run
+        return await run(engine, crypto, identifier, owner, profile, key, document, kind, check)
     current_attempt, wire_details = None, {}
 
     async def call(text, instructions, model):
@@ -516,6 +530,12 @@ async def process_pending_workbench_job(settings, engine, crypto, *, worker_id="
             if session.revision != job.session_revision:
                 raise ParserVersionError("parser_workbench_revision_conflict")
             frozen, state = documents(session, crypto)
+            if frozen.get("schema_version") == "parser-workbench-v2":
+                from .parser_workbench_jobs_v2 import apply_result
+                apply_result(session, state, result, job, crypto)
+                audit(db, "worker", "complete_parser_workbench_job", identifier, "parser_workbench_job", actor_kind="worker")
+                db.commit()
+                return True
             groups = validate_groups(result["groups"], frozen["cases"])
             for group in groups:
                 group.setdefault("rule_id", str(uuid.uuid5(uuid.UUID(session.id), group["group_id"])))

@@ -1,0 +1,592 @@
+"""Human-reviewed payload normalization authoring; v1 frozen sessions stay v1.
+
+All rules, samples, previews and proposed values live in encrypted documents.
+Read views never execute a model. A preview never exposes holdout samples.
+"""
+from copy import deepcopy
+import json
+import re
+import uuid
+
+from pydantic import TypeAdapter
+from sqlalchemy import select
+
+from ..models import ParserVersion, ParserWorkbenchJob, utcnow
+from ..parser_rule_schemas_v2 import FramingV2, RuleProposalV2
+from . import parser_workbench as old
+from .parser_engine import valid_source_spans
+from .parser_management import audit, parse_version_payload
+from .parser_rule_engine_v3 import inspect_rule, parse_rule_bundle, validate_bundle
+from .parser_versions import ParserVersionError, get_version
+
+SCHEMA = "parser-workbench-v2"
+FIELDS = old.FIELDS
+canonical, digest = old.canonical, old.digest
+
+NORMALIZATION_CONTRACT = {
+    "schema_version": "payload-normalization-v1",
+    "fields": [
+        {"name": name, "label_ko": ko, "label_en": en, "type": typ, "description_ko": description}
+        for name, ko, en, typ, description in (
+            ("method", "메서드", "Method", "string", "원문에서 확인한 HTTP 메서드입니다."),
+            ("uri", "요청 경로", "Request path", "string", "추출한 요청 경로입니다. 쿼리는 별도 필드로 보존합니다."),
+            ("protocol", "HTTP 버전", "HTTP version", "string", "원문에 있는 HTTP 버전만 기록합니다."),
+            ("headers", "헤더", "Headers", "pairs", "반복 헤더의 값과 이름별 순서를 보존합니다. 전체 순서는 원문에서 확인합니다."),
+            ("query", "쿼리", "Query", "pairs", "반복되는 키와 값을 제거하지 않습니다."),
+            ("body", "본문", "Body", "string", "추출한 본문과 실제 원문의 위치를 연결합니다."),
+        )
+    ],
+    "states": [{"value": value, "label_ko": ko, "label_en": en} for value, ko, en in (
+        ("extracted", "추출됨", "Extracted"), ("uncollected", "수집 대상 아님", "Not collected"),
+        ("absent", "값 없음", "Absent"), ("unknown", "확인 필요", "Unknown"), ("failed", "추출 실패", "Failed"))],
+    "scopes": [{"value": value, "label_ko": ko, "label_en": en, "required_fields": required}
+        for value, ko, en, required in (
+            ("http_request", "HTTP 요청", "HTTP request", ["method", "uri"]),
+            ("http_partial", "HTTP 일부", "Partial HTTP", ["method", "uri"]),
+            ("body_only", "본문 전용", "Body only", ["body"]))],
+    "principles": [{"ko": ko, "en": en} for ko, en in (
+        ("원본을 보존하고 없는 필드를 만들지 않습니다.", "Keep the original and never invent missing fields."),
+        ("/@/는 위치나 역할을 가정하지 않고 확인한 형식에서만 처리합니다.",
+         "Do not assume the position or role of /@/; framing requires confirmation."),
+        ("규칙과 정규화 기준은 버전 관리하며 운영 적용에는 별도 승인이 필요합니다.",
+         "Rules and normalization are versioned; Production requires separate approval."))],
+}
+for _field in NORMALIZATION_CONTRACT["fields"]:
+    _field["description_en"] = {
+        "method": "The HTTP method observed in the original input.",
+        "uri": "The observed request path; query values are kept separately.",
+        "protocol": "An HTTP version is recorded only when present in the source.",
+        "headers": "Repeated values and order within each header name are retained; the raw source preserves full ordering.",
+        "query": "Repeated query keys and values are retained.",
+        "body": "The extracted body is linked to its original source positions.",
+    }[_field["name"]]
+for _state in NORMALIZATION_CONTRACT["states"]:
+    _state["description_ko"], _state["description_en"] = {
+        "extracted": ("값과 원문 위치를 확인했습니다.", "A value and its original source positions were identified."),
+        "uncollected": ("사람이 확인한 수집 범위에 이 필드가 포함되지 않습니다.",
+                        "This field is outside the human-confirmed collection scope."),
+        "absent": ("읽을 수 있는 수집 구간에 값이 없음을 확인했습니다.",
+                   "The field is confirmed empty or absent in the recognized collected content."),
+        "unknown": ("미수집인지 읽지 못한 것인지 아직 구분할 수 없습니다.",
+                    "It is not yet known whether this field was collected or could not be read."),
+        "failed": ("필드를 읽는 과정에서 형식을 처리하지 못했습니다.",
+                   "A field-reading step could not process the observed format."),
+    }[_state["value"]]
+for _scope in NORMALIZATION_CONTRACT["scopes"]:
+    _scope["description_ko"], _scope["description_en"] = {
+        "http_request": ("요청 시작 줄과 경로를 읽습니다. 성공해도 원문 수집의 완전성을 보장하지는 않습니다.",
+                         "Recognizes the request line and path; success does not prove capture completeness."),
+        "http_partial": ("메서드와 경로가 확인되는 HTTP 일부를 읽습니다. 헤더만 있는 입력은 아직 지원하지 않습니다.",
+                         "Reads partial HTTP with an observed method and path. Header-only input is not supported yet."),
+        "body_only": ("본문만 수집한 형식임을 사람이 확인합니다. 없는 메서드와 경로를 만들지 않습니다.",
+                      "A person confirms that only the body was captured. Missing methods and paths are never invented."),
+    }[_scope["value"]]
+
+
+def _reader():
+    from .parser_rule_versions_v3 import read_any_rule_bundle
+    return read_any_rule_bundle
+
+
+def create_session(db, crypto, payload, actor):
+    from ..models import ParserWorkbench
+    from .parser_versions import ensure_parser_state
+    from .test_runs import write_lock
+    write_lock(db)
+    configuration = ensure_parser_state(db)
+    baseline = get_version(db, payload.baseline_version_id or configuration.active_version_id)
+    source = payload.source.model_dump(exclude_none=True)
+    kind, cases, summary = old._source_cases(db, crypto, source, payload.max_cases, actor)
+    split = split_cases(cases)
+    frozen = {"schema_version": SCHEMA, "cases": cases, "source_summary": summary,
+              "split_summary": split, "baseline_content_hash": baseline.content_hash}
+    state = {"groups": [], "groups_confirmed": False, "expectations": [], "validation": None,
+             "unclassified_case_ids": [], "group_attempts": [], "preview": None}
+    row = ParserWorkbench(name=payload.name or f"Parser {utcnow().strftime('%Y-%m-%d %H:%M')}",
+        status="draft", revision=1, source_kind=kind, dataset_version_id=source.get("dataset_version_id"),
+        baseline_version_id=baseline.id, input_ciphertext=crypto.encrypt_text(canonical(frozen)),
+        state_ciphertext=crypto.encrypt_text(canonical(state)), encryption_key_version=crypto.key_version,
+        metadata_json={"selected_count": len(cases), **split, "workbench_version": 2,
+                       "normalization_contract_version": NORMALIZATION_CONTRACT["schema_version"]}, created_by=actor)
+    db.add(row)
+    db.flush()
+    audit(db, actor, "create_parser_workbench", row.id, "parser_workbench")
+    return row
+
+
+def _family(raw, vendor):
+    """Keep meaningful body text while collapsing deterministic capture noise.
+
+    Exact duplicates and these normalization-equivalent inputs cannot cross the
+    split. This is not a proof of independent operational model quality.
+    """
+    def text(value):
+        value = value.replace("\\r\\n", "\n").replace("\\n", "\n").replace("\r\n", "\n")
+        value = re.sub(r"\b[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}\b", "UUID", value, flags=re.I)
+        value = re.sub(r"\b\d{4}-\d{2}-\d{2}[T ][0-9:.+Z-]+", "TIMESTAMP", value)
+        value = re.sub(r"\d+", "N", value)
+        return re.sub(r"\s+", " ", value).strip()
+
+    budget = [0]
+    def shape(value, depth=0):
+        budget[0] += 1
+        if depth > 32 or budget[0] > 8192:
+            raise ParserVersionError("parser_source_structure_limit", 422)
+        if isinstance(value, dict):
+            return {key: shape(item, depth + 1) for key, item in sorted(value.items())}
+        if isinstance(value, list):
+            return [shape(item, depth + 1) for item in value]
+        if isinstance(value, str):
+            if re.match(r"^[A-Z]+\s+(?:/|https?://|\*)", value):
+                return {"http_family": old._family(value, vendor)}
+            return text(value)
+        if isinstance(value, (float, int)) and not isinstance(value, bool):
+            return "NUMBER"
+        return value
+    if re.match(r"^[A-Z]+\s+(?:/|https?://|\*)", raw):
+        return old._family(raw, vendor)
+    try:
+        value = json.loads(raw)
+    except (ValueError, RecursionError):
+        value = raw
+    return digest({"vendor": vendor.strip().casefold(), "body_template": shape(value)})
+
+
+def split_cases(cases):
+    families = {}
+    for case in cases:
+        case["family_id"] = _family(case["raw_payload"], case["waf_vendor"])
+        families.setdefault(case["family_id"], []).append(case)
+    if len(families) < 2:
+        raise ParserVersionError("parser_split_requires_distinct_families", 422)
+    keys = sorted(families)
+    holdout = set(keys[::3])
+    for case in cases:
+        case["role"] = "holdout" if case["family_id"] in holdout else "authoring"
+    return {"authoring_count": sum(c["role"] == "authoring" for c in cases),
+        "holdout_count": sum(c["role"] == "holdout" for c in cases), "family_count": len(families),
+        "internal_only_count": sum(c["internal_only"] for c in cases), "strategy": "payload-family-v2",
+        "limitations": ["template_split_is_not_independent_quality_proof"]}
+
+
+def _confirmation(group):
+    value = group.get("format_confirmation") or {"scope": False, "framing": False}
+    if set(value) != {"scope", "framing"} or any(type(v) is not bool for v in value.values()):
+        raise ParserVersionError("parser_format_confirmation_invalid", 422)
+    return dict(value)
+
+
+def validate_groups(groups, cases, unclassified=None):
+    """Every authoring case is either assigned once or explicitly unclassified."""
+    expected = {c["case_id"]: c for c in cases if c["role"] == "authoring"}
+    unknown = unclassified or []
+    if len(unknown) != len(set(unknown)) or not set(unknown) <= set(expected):
+        raise ParserVersionError("parser_group_membership_invalid", 422)
+    if len(groups) > old.MAX_GROUPS:
+        raise ParserVersionError("parser_groups_invalid", 422)
+    seen, identifiers, result = set(unknown), set(), []
+    for raw in groups:
+        group = deepcopy(raw)
+        gid, members, vendor = group["group_id"], group["case_ids"], group["waf_vendor"]
+        if gid in identifiers or not members or len(members) != len(set(members)):
+            raise ParserVersionError("parser_groups_invalid", 422)
+        identifiers.add(gid)
+        for identifier in members:
+            case = expected.get(identifier)
+            if case is None or identifier in seen or case["waf_vendor"].strip().casefold() != vendor.strip().casefold():
+                raise ParserVersionError("parser_group_membership_invalid", 422)
+            seen.add(identifier)
+        group["format_confirmation"] = _confirmation(group)
+        if group.get("framing") is not None:
+            group["framing"] = TypeAdapter(FramingV2).validate_python(group["framing"]).model_dump(mode="json")
+        if group.get("rule") is not None:
+            rule = RuleProposalV2.model_validate(group["rule"]).model_dump(mode="json")
+            group["rule"] = rule
+            # Confirmation belongs to this exact scope/framing declaration,
+            # never to a later model change or a differently edited proposal.
+            if group.get("content_scope") not in (None, rule["content_scope"]):
+                group["format_confirmation"]["scope"] = False
+            if group.get("framing") not in (None, rule["framing"]):
+                group["format_confirmation"]["framing"] = False
+            group["content_scope"], group["framing"] = rule["content_scope"], rule["framing"]
+            validate_bundle(_bundle([{**group, "rule_id": group.get("rule_id", gid)}], validate=False))
+        result.append(group)
+    if seen != set(expected):
+        raise ParserVersionError("parser_group_partition_required", 422)
+    return result
+
+
+def _bundle(groups, *, validate=True):
+    result = {"schema_version": "vendor-parser-bundle-v2", "selection_policy_version": "vendor-rule-selection-v2",
+        "rules": [{"rule_id": g.get("rule_id", g["group_id"]), "rule_version": g.get("rule_version", 1),
+            "waf_vendor": g["waf_vendor"], "name": g["name"], "definition": g["rule"],
+            "format_confirmation": _confirmation(g)} for g in groups if g.get("rule")]}
+    return validate_bundle(result) if validate else result
+
+
+def confirm_groups(db, crypto, identifier, payload, actor):
+    row = old.edit_session(db, identifier, payload.expected_revision)
+    frozen, state = old.documents(row, crypto)
+    if state.get("rules_locked"):
+        raise ParserVersionError("parser_holdout_rules_locked")
+    # A user can create a format manually; no model call is required.
+    groups = validate_groups([g.model_dump(mode="json", exclude_none=True) for g in payload.groups],
+                             frozen["cases"], payload.unclassified_case_ids)
+    baseline = get_version(db, row.baseline_version_id)
+    previous = _reader()(baseline, crypto)
+    old_rules = {r["rule_id"]: r for r in (previous or {}).get("rules", [])}
+    prior_groups = {g["group_id"]: g for g in state.get("groups", [])}
+    targets = set()
+    for group in groups:
+        target = group.get("target_rule_id")
+        if target:
+            prior = old_rules.get(target)
+            if prior is None or prior["waf_vendor"].strip().casefold() != group["waf_vendor"].strip().casefold() or target in targets:
+                raise ParserVersionError("parser_rule_target_invalid", 422)
+            targets.add(target)
+            group["rule_id"], group["rule_version"] = target, prior["rule_version"] + 1
+        else:
+            group["rule_id"], group["rule_version"] = str(uuid.uuid5(uuid.UUID(row.id), group["group_id"])), 1
+        prior = prior_groups.get(group["group_id"])
+        if prior and (prior.get("case_ids") != group["case_ids"] or prior.get("waf_vendor") != group["waf_vendor"]):
+            group["format_confirmation"] = {"scope": False, "framing": False}
+    state.update(groups=groups, unclassified_case_ids=list(payload.unclassified_case_ids), groups_confirmed=True,
+        groups_confirmed_by=actor, groups_confirmed_at=utcnow().isoformat(), validation=None, preview=None, inspection_cache=None)
+    old.store_state(row, crypto, state, status="generated" if groups and all(g.get("rule") for g in groups) else "groups_confirmed")
+    audit(db, actor, "confirm_parser_groups", row.id, "parser_workbench")
+    return row
+
+
+def candidate_bundle(state, baseline, crypto):
+    incoming = _bundle(state["groups"])
+    previous = _reader()(baseline, crypto)
+    if previous:
+        rules = {r["rule_id"]: r for r in previous["rules"]}
+        targets = {g.get("target_rule_id") for g in state["groups"] if g.get("target_rule_id")}
+        for rule in incoming["rules"]:
+            prior = rules.get(rule["rule_id"])
+            if prior and prior != rule and (rule["rule_id"] not in targets
+                    or prior["waf_vendor"].strip().casefold() != rule["waf_vendor"].strip().casefold()
+                    or rule["rule_version"] != prior["rule_version"] + 1):
+                raise ParserVersionError("parser_rule_revision_conflict")
+            rules[rule["rule_id"]] = rule
+        incoming["rules"] = list(rules.values())
+    return validate_bundle(incoming)
+
+
+def _parse_candidate(raw, bundle, baseline, crypto, vendor):
+    from .parser_rule_versions_v3 import DOCUMENT_VERSION, RuntimeRuleSnapshot, apply_rule_snapshot
+    if baseline.engine_version == "vendor-payload-v3":
+        from .parser_rule_versions_v3 import decrypt_rule_document
+        fallback = decrypt_rule_document(baseline.options_json, crypto)["fallback"]
+    elif baseline.engine_version == "vendor-http-v2":
+        from .parser_rule_versions import decrypt_rule_document
+        fallback = decrypt_rule_document(baseline.options_json, crypto)["fallback"]
+    else:
+        fallback = {"engine_version": baseline.engine_version, "options": baseline.options_json,
+                    "content_hash": baseline.content_hash}
+    document = {"schema_version": DOCUMENT_VERSION, "bundle": bundle, "fallback": fallback}
+    return apply_rule_snapshot(raw, RuntimeRuleSnapshot({"options": {"definition_hash": digest(document)}}, document), waf_vendor=vendor)
+
+
+def _fields(parsed):
+    supplied = parsed.get("normalization", {}).get("field_states", {})
+    result = {}
+    for field in FIELDS:
+        status = supplied.get("request_target" if field == "uri" else field)
+        if isinstance(status, dict):
+            status = status.get("state")
+        status = {"not_collected": "uncollected", "needs_confirmation": "unknown", "extraction_failed": "failed"}.get(status, status)
+        value = old.field_value(parsed, field)
+        result[field] = status if status in {"extracted", "uncollected", "absent", "unknown", "failed"} else (
+            "extracted" if value not in (None, "", []) else "unknown")
+    return result
+
+
+def _compare_fields(parsed, expectations):
+    comparisons = old._compare_fields(parsed, expectations)
+    for item in comparisons:
+        if item["field"] == "uri" and parsed.get("raw_source_spans", {}).get("path"):
+            item["source_spans"] = [{"start": start, "end": end} for start, end in parsed["raw_source_spans"]["path"]]
+        if item["expected"]["state"] == "uncollected":
+            item["status"] = "match" if _fields(parsed)[item["field"]] == "uncollected" else "mismatch"
+        elif item["expected"]["state"] == "absent":
+            item["status"] = "match" if _fields(parsed)[item["field"]] == "absent" else "mismatch"
+    return comparisons
+
+
+def save_expectations(db, crypto, identifier, payload, actor):
+    row = old.edit_session(db, identifier, payload.expected_revision)
+    frozen, state = old.documents(row, crypto)
+    cached_items = deepcopy((state.get("validation") or {}).get("items") or
+                            (state.get("preview") or {}).get("items") or state.get("inspection_cache") or [])
+    visible = {c["case_id"] for c in frozen["cases"] if c["role"] == "authoring" or state.get("rules_locked")}
+    for item in payload.items:
+        if item.case_id not in visible:
+            raise ParserVersionError("parser_holdout_hidden", 422)
+        for field, expected in item.fields.items():
+            if expected.state == "uncollected":
+                group = next((g for g in state.get("groups", []) if item.case_id in g["case_ids"]), None)
+                # Holdout group is unknown until a qualified selection exists.
+                if group is None and state.get("rules_locked"):
+                    parsed = next((i.get("candidate", {}) for i in (state.get("validation") or {}).get("items", [])
+                                   if i["case_id"] == item.case_id), {})
+                    permitted = _fields(parsed).get(field) == "uncollected"
+                else:
+                    rule = (group or {}).get("rule") or {}
+                    permitted = (field != "body" and rule.get("content_scope") == "body_only"
+                                 and _confirmation(group or {})["scope"] is True)
+                if not permitted:
+                    raise ParserVersionError("parser_uncollected_not_confirmed", 422)
+    result = old.save_expectations(db, crypto, identifier, payload, actor)
+    _, updated = old.documents(result, crypto)
+    updated["preview"] = None
+    expected = {i["case_id"]: i["fields"] for i in updated.get("expectations", [])}
+    for item in cached_items:
+        item["comparisons"] = _compare_fields(item.get("candidate", {}), expected.get(item["case_id"], {}))
+        if not item.get("valid_source_spans"):
+            for comparison in item["comparisons"]:
+                comparison["source_spans"] = []
+        item["approval_current"] = False
+    updated["inspection_cache"] = cached_items
+    # Avoid a second revision increment for one atomic mutation.
+    text = canonical(updated)
+    if len(text.encode("utf-8")) > old.MAX_STATE_BYTES:
+        raise ParserVersionError("parser_workbench_state_size_limit", 413)
+    result.state_ciphertext = crypto.encrypt_text(text)
+    return result
+
+
+def _case_preview(case, bundle, baseline, crypto, expectations, groups):
+    raw, vendor = case["raw_payload"], case["waf_vendor"]
+    before = parse_version_payload(raw, baseline, crypto, waf_vendor=vendor)
+    after = _parse_candidate(raw, bundle, baseline, crypto, vendor)
+    selection = after.get("capture_selection") or {}
+    selected = selection.get("rule_id") or selection.get("selected_rule_id")
+    proposed = [g["rule_id"] for g in groups if case["case_id"] in g["case_ids"]]
+    diagnostics = [inspect_rule(raw, rule, waf_vendor=vendor) for rule in bundle["rules"]
+                   if rule["waf_vendor"].strip().casefold() == vendor.strip().casefold()]
+    # Do not duplicate a long body once per vendor rule. Keep full draft values
+    # only for this sample's proposed rule and the actual selected rule; all
+    # other rules retain complete match/extraction/recognition/source codes.
+    for diagnostic in diagnostics:
+        if diagnostic["rule_id"] not in {*proposed, selected}:
+            diagnostic["parsed"] = None
+    valid = valid_source_spans(raw, after)
+    comparisons = _compare_fields(after, expectations)
+    if not valid:
+        for field in comparisons:
+            field["source_spans"] = []
+    qualified = {r["rule_id"] for r in selection.get("candidates", []) if r.get("reason_code") == "parser_rule_qualified"}
+    return {"case_id": case["case_id"], "baseline": before, "candidate": after,
+        "proposed_rule_ids": proposed,
+        "selected_rule_id": selected,
+        "rule_diagnostics": diagnostics, "field_states": _fields(after), "comparisons": comparisons,
+        "group_ids": [g["group_id"] for g in groups if g["rule_id"] in qualified] if selection.get("status") in {"matched", "equivalent"} else [],
+        "valid_source_spans": valid, "changed_fields": [f for f in FIELDS if before.get(f) != after.get(f)]}
+
+
+def preview_session(db, crypto, identifier, payload, actor):
+    row = old.edit_session(db, identifier, payload.expected_revision)
+    frozen, state = old.documents(row, crypto)
+    if state.get("rules_locked"):
+        raise ParserVersionError("parser_holdout_rules_locked")
+    groups = [g for g in state.get("groups", []) if g.get("rule")]
+    if not groups:
+        raise ParserVersionError("parser_generated_rules_required")
+    baseline = get_version(db, row.baseline_version_id)
+    bundle = candidate_bundle({**state, "groups": groups}, baseline, crypto)
+    expectations = {i["case_id"]: i["fields"] for i in state.get("expectations", [])}
+    items = [_case_preview(c, bundle, baseline, crypto, expectations.get(c["case_id"], {}), groups)
+             for c in frozen["cases"] if c["role"] == "authoring"]
+    state["preview"] = {"items": items, "authoring_only": True, "bundle_hash": digest(bundle),
+        "created_by": actor, "created_at": utcnow().isoformat()}
+    state["inspection_cache"] = None
+    old.store_state(row, crypto, state)
+    audit(db, actor, "preview_parser_authoring", row.id, "parser_workbench")
+    return row
+
+
+def _ready_rules(state):
+    return (state.get("groups_confirmed") and state.get("groups") and not state.get("unclassified_case_ids")
+            and all(g.get("rule") and g.get("generation_status") != "failed" for g in state["groups"]))
+
+
+def validate_session(db, crypto, identifier, payload, actor):
+    row = old.edit_session(db, identifier, payload.expected_revision)
+    frozen, state = old.documents(row, crypto)
+    if not _ready_rules(state):
+        raise ParserVersionError("parser_generated_rules_required")
+    baseline = get_version(db, row.baseline_version_id)
+    if baseline.content_hash != frozen["baseline_content_hash"]:
+        raise ParserVersionError("parser_baseline_changed")
+    bundle = candidate_bundle(state, baseline, crypto)
+    incoming_rules = _bundle(state["groups"])["rules"]
+    confirmations = all(not inspect_rule("", r, waf_vendor=r["waf_vendor"])["confirmation_required"] for r in incoming_rules)
+    if not confirmations:
+        raise ParserVersionError("parser_format_confirmation_required", 422)
+    expectations = {i["case_id"]: i["fields"] for i in state.get("expectations", [])}
+    items, all_fields, roles, covered = [], [], {"authoring": [], "holdout": []}, set()
+    regressions = source_errors = authoring_unqualified = cross_checks = cross_matches = 0
+    required = {g["rule_id"]: g["rule"] for g in state["groups"]}
+    for case in frozen["cases"]:
+        fields_expected = expectations.get(case["case_id"], {})
+        item = _case_preview(case, bundle, baseline, crypto, fields_expected, state["groups"])
+        items.append(item)
+        fields = item["comparisons"]
+        before = {i["field"]: i for i in _compare_fields(item["baseline"], fields_expected)}
+        regressions += sum(i["status"] == "mismatch" and before[i["field"]]["status"] == "match" for i in fields)
+        source_errors += not item["valid_source_spans"]
+        if case["role"] == "authoring":
+            own = {g["group_id"] for g in state["groups"] if case["case_id"] in g["case_ids"]}
+            authoring_unqualified += not bool(own & set(item["group_ids"]))
+        own_group = next((g["group_id"] for g in state["groups"] if case["case_id"] in g["case_ids"]), None)
+        for group in state["groups"]:
+            if group["group_id"] == own_group or group["waf_vendor"].strip().casefold() != case["waf_vendor"].strip().casefold():
+                continue
+            cross = parse_rule_bundle(case["raw_payload"], _bundle([group]), waf_vendor=case["waf_vendor"])
+            cross_checks += 1
+            cross_matches += cross.get("capture_selection", {}).get("status") in {"matched", "equivalent"}
+        all_fields.extend(fields)
+        roles[case["role"]].extend(fields)
+        selection = item["candidate"].get("capture_selection", {})
+        if (case["role"] != "holdout" or not item["valid_source_spans"]
+                or selection.get("status") not in {"matched", "equivalent"}):
+            continue
+        actual_qualified = {r["rule_id"] for r in selection.get("candidates", []) if r.get("reason_code") == "parser_rule_qualified"}
+        for diag in item["rule_diagnostics"]:
+            rid = diag["rule_id"]
+            if rid not in required or rid not in actual_qualified or not diag.get("runtime_eligible"):
+                continue
+            needed = {"body"} if required[rid]["content_scope"] == "body_only" else {"method", "uri"}
+            if all(fields_expected.get(f, {}).get("state") == "present" for f in needed) and all(
+                    any(i["field"] == f and i["status"] == "match" for i in fields) for f in needed):
+                covered.add(rid)
+    edge_raw = ("", "not an HTTP request", "GET /edge HTTP/1.1\r\nHost: example.invalid\r\n\r\n",
+        '{"request":null}', 'prefix GET /fake HTTP/1.1', '{"request":"one","request":"two"}',
+        '{"message":"literal /@/ remains"}', "arbitrary /@/ middle /@/ content")
+    vendors = {g["waf_vendor"] for g in state["groups"]}
+    edge_failures = sum(not valid_source_spans(raw, _parse_candidate(raw, bundle, baseline, crypto, v))
+                        for raw in edge_raw for v in vendors)
+    summary = {"completed": True, **old._counts(all_fields), **{role: old._counts(fs) for role, fs in roles.items()},
+        "regression_count": regressions, "source_error_count": source_errors, "negative_format_checks": cross_checks,
+        "negative_format_matches": cross_matches, "edge_case_count": len(edge_raw) * len(vendors), "edge_case_failures": edge_failures,
+        "baseline_content_hash": baseline.content_hash, "bundle_hash": digest(bundle), "human_confirmed_fields_only": True,
+        "holdout_rule_count": len(covered), "required_rule_count": len(required),
+        "minimum_holdout_fields_confirmed": set(required) <= covered,
+        "format_confirmations_complete": confirmations, "authoring_unqualified_count": authoring_unqualified,
+        "expectations_amended_after_validation": bool(state.get("expectation_amendments"))}
+    summary["ready"] = bool(summary["field_total"] and summary["holdout"]["field_total"] and confirmations
+        and summary["minimum_holdout_fields_confirmed"] and not summary["field_mismatches"]
+        and not regressions and not source_errors and not edge_failures and not authoring_unqualified)
+    state["validation"] = {"summary": summary, "items": items, "bundle": bundle,
+        "expectations_hash": digest(state.get("expectations", [])), "validated_by": actor, "validated_at": utcnow().isoformat()}
+    state["rules_locked"] = True
+    state["preview"] = None
+    state["inspection_cache"] = None
+    old.store_state(row, crypto, state, status="validated")
+    row.metadata_json = {**row.metadata_json, "validation_ready": summary["ready"], "confirmed_field_count": summary["field_total"]}
+    audit(db, actor, "validate_parser_workbench", row.id, "parser_workbench")
+    return row
+
+
+def save_candidate(db, crypto, identifier, payload, actor):
+    from .parser_rule_versions_v3 import create_rule_bundle_version
+    row = old.edit_session(db, identifier, payload.expected_revision)
+    _, state = old.documents(row, crypto)
+    validation = state.get("validation") or {}
+    summary = validation.get("summary") or {}
+    baseline = get_version(db, row.baseline_version_id)
+    if (not summary.get("ready") or not _ready_rules(state)
+            or summary.get("baseline_content_hash") != baseline.content_hash
+            or validation.get("expectations_hash") != digest(state.get("expectations", []))
+            or summary.get("bundle_hash") != digest(candidate_bundle(state, baseline, crypto))):
+        raise ParserVersionError("parser_workbench_validation_required")
+    if payload.parent_id and payload.parent_id != baseline.id:
+        raise ParserVersionError("parser_workbench_parent_mismatch")
+    version = create_rule_bundle_version(db, crypto, validation["bundle"], name=payload.name, parent_id=baseline.id, actor=actor)
+    row.candidate_version_id = version.id
+    state["validation"]["summary"]["candidate_content_hash"] = version.content_hash
+    old.store_state(row, crypto, state, status="saved")
+    row.metadata_json = {**row.metadata_json, "candidate_content_hash": version.content_hash,
+        "baseline_content_hash": baseline.content_hash, "validation_ready": True, "review_revision": row.revision}
+    audit(db, actor, "save_parser_workbench_candidate", row.id, "parser_workbench")
+    return row
+
+
+def session_detail(db, crypto, identifier, actor):
+    row = old.get_session(db, identifier)
+    frozen, state = old.documents(row, crypto)
+    baseline = get_version(db, row.baseline_version_id)
+    previous = _reader()(baseline, crypto)
+    validation = state.get("validation") or {}
+    comparisons = {i["case_id"]: i for i in validation.get("items", [])}
+    previews = {i["case_id"]: i for i in (state.get("preview") or {}).get("items", [])}
+    cached = {i["case_id"]: i for i in state.get("inspection_cache") or []}
+    cases = []
+    for case in frozen["cases"]:
+        if case["role"] == "holdout" and not state.get("rules_locked"):
+            cases.append({k: case[k] for k in ("case_id", "case_name", "waf_vendor", "role", "internal_only")}
+                         | {"heldout_hidden": True})
+            continue
+        item = {k: v for k, v in case.items() if k not in {"source_ref", "family_id"}}
+        item.update(comparisons.get(case["case_id"], previews.get(case["case_id"], cached.get(case["case_id"], {}))))
+        if "baseline" not in item:
+            item["baseline"] = parse_version_payload(case["raw_payload"], baseline, crypto, waf_vendor=case["waf_vendor"])
+        cases.append(item)
+    jobs = list(db.scalars(select(ParserWorkbenchJob).where(ParserWorkbenchJob.workbench_id == row.id)
+        .order_by(ParserWorkbenchJob.created_at.desc(), ParserWorkbenchJob.id.desc()).limit(20)))
+    group_attempts = state.get("group_attempts", [])
+    progress = None
+    # A hard profile/lease/transport failure cannot mutate the session, but its
+    # completed proposals remain available through this audited encrypted view.
+    latest = jobs[0] if jobs else None
+    if latest is not None and latest.result_ciphertext and latest.session_revision == row.revision:
+        progress = old._decrypt(crypto, latest.result_ciphertext)
+        prior = {a["group_id"]: a for a in group_attempts}
+        prior.update({a["group_id"]: a for a in progress.get("group_attempts", [])})
+        group_attempts = list(prior.values())
+    audit(db, actor, "view_parser_workbench_raw", row.id, "parser_workbench")
+    return {"id": row.id, "name": row.name, "status": row.status, "revision": row.revision, "workbench_version": 2,
+        "normalization_contract": deepcopy(NORMALIZATION_CONTRACT), "baseline_version_id": row.baseline_version_id,
+        "candidate_version_id": row.candidate_version_id, "baseline_rules": [{k: r.get(k) for k in (
+            "rule_id", "name", "waf_vendor", "rule_version")} for r in (previous or {}).get("rules", [])],
+        "source_summary": frozen["source_summary"], "split_summary": frozen["split_summary"],
+        "groups": state.get("groups", []), "groups_confirmed": bool(state.get("groups_confirmed")),
+        "unclassified_case_ids": state.get("unclassified_case_ids", []), "group_attempts": group_attempts,
+        "job_progress": progress,
+        "preview": state.get("preview"), "rules_locked": bool(state.get("rules_locked")),
+        "holdout_revealed": bool(state.get("rules_locked")), "expectations": state.get("expectations", []),
+        "validation_summary": validation.get("summary"), "cases": cases,
+        "jobs": [old.job_summary(j) for j in jobs]}
+
+
+def rule_detail(db, crypto, version_id, rule_id, actor):
+    version = get_version(db, version_id)
+    bundle = _reader()(version, crypto)
+    rule = next((r for r in (bundle or {}).get("rules", []) if r["rule_id"] == rule_id), None)
+    if rule is None:
+        raise ParserVersionError("parser_rule_not_found", 404)
+    audit(db, actor, "view_parser_rule_definition", version.id, "parser_version")
+    return {"version_id": version.id, "version_name": version.name, "rule": rule,
+            "normalization_contract": deepcopy(NORMALIZATION_CONTRACT)}
+
+
+def catalog(db, crypto, actor):
+    result = old.catalog(db, crypto, actor)
+    # The old catalog intentionally remains unchanged for historical callers.
+    versions = list(db.scalars(select(ParserVersion).where(ParserVersion.engine_version == "vendor-payload-v3")
+        .order_by(ParserVersion.created_at.desc(), ParserVersion.id).limit(1)))
+    if result["active_version_id"] not in {v.id for v in versions}:
+        active = get_version(db, result["active_version_id"])
+        if active.engine_version == "vendor-payload-v3":
+            versions.append(active)
+    for version in versions:
+        for rule in (_reader()(version, crypto) or {}).get("rules", []):
+            result["rules"].append({"rule_id": rule["rule_id"], "name": rule.get("name", rule["definition"]["name"]),
+                "waf_vendor": rule["waf_vendor"], "method": rule["definition"]["extract"]["kind"],
+                "content_scope": rule["definition"].get("content_scope", "http_request"),
+                "rule_version": rule["rule_version"], "version_id": version.id, "version_name": version.name,
+                "in_production": version.id == result["active_version_id"]})
+    result.update(normalization_contract=deepcopy(NORMALIZATION_CONTRACT), workbench_versions=[1, 2])
+    return result

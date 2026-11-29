@@ -9,6 +9,7 @@ from sqlalchemy.orm import Session
 from ..database import get_db
 from ..models import ParserWorkbenchJob
 from ..parser_rule_schemas import RuleProposalV1
+from ..parser_rule_schemas_v2 import RuleProposalV2
 from ..security import Principal, require_scope
 from ..services import parser_workbench as service
 from ..services.parser_workbench_jobs import enqueue_job
@@ -45,6 +46,7 @@ class Create(Closed):
     source: Source
     baseline_version_id: str | None = Field(default=None, min_length=1, max_length=36)
     max_cases: StrictInt = Field(default=100, ge=2, le=100)
+    workbench_version: Literal[1, 2] = 1
 
 
 class Revision(Closed):
@@ -61,6 +63,7 @@ class Preview(Closed):
 class JobCreate(Revision):
     profile_id: str = Field(min_length=1, max_length=36)
     internal_data_confirmed: StrictBool
+    group_ids: list[str] | None = Field(default=None, min_length=1, max_length=20)
 
     @model_validator(mode="after")
     def confirmed(self):
@@ -75,11 +78,15 @@ class Group(Closed):
     waf_vendor: str = Field(min_length=1, max_length=120)
     case_ids: list[str] = Field(min_length=1, max_length=100)
     target_rule_id: str | None = Field(default=None, min_length=1, max_length=36)
-    rule: RuleProposalV1 | None = None
+    rule: RuleProposalV1 | RuleProposalV2 | None = None
+    content_scope: Literal["http_request", "http_partial", "body_only"] | None = None
+    framing: dict[str, str] | None = None
+    format_confirmation: dict[str, StrictBool] | None = None
 
 
 class Groups(Revision):
-    groups: list[Group] = Field(min_length=1, max_length=20)
+    groups: list[Group] = Field(min_length=0, max_length=20)
+    unclassified_case_ids: list[str] = Field(default_factory=list, max_length=100)
 
 
 class Pair(Closed):
@@ -88,7 +95,7 @@ class Pair(Closed):
 
 
 class Expected(Closed):
-    state: Literal["present", "absent", "unknown"]
+    state: Literal["present", "absent", "unknown", "uncollected"]
     value: str | list[Pair] | None = None
 
     @model_validator(mode="after")
@@ -131,9 +138,18 @@ def _actor(principal):
     return principal.username or "unknown"
 
 
+def _service(db, crypto, identifier):
+    row = service.get_session(db, identifier)
+    frozen, _ = service.documents(row, crypto)
+    if frozen.get("schema_version") == "parser-workbench-v2":
+        from ..services import parser_workbench_v2
+        return parser_workbench_v2
+    return service
+
+
 def _response(db, request, row, principal):
     db.flush()
-    result = service.session_detail(db, request.app.state.crypto, row.id, _actor(principal))
+    result = _service(db, request.app.state.crypto, row.id).session_detail(db, request.app.state.crypto, row.id, _actor(principal))
     db.commit()
     return result
 
@@ -141,7 +157,8 @@ def _response(db, request, row, principal):
 @router.get("/catalog")
 def catalog(request: Request, db: DbSession, principal: Admin):
     with errors(db):
-        result = service.catalog(db, request.app.state.crypto, _actor(principal))
+        from ..services import parser_workbench_v2
+        result = parser_workbench_v2.catalog(db, request.app.state.crypto, _actor(principal))
         db.commit()
         return result
 
@@ -149,7 +166,11 @@ def catalog(request: Request, db: DbSession, principal: Admin):
 @router.post("/sessions", status_code=201)
 def create(payload: Create, request: Request, db: DbSession, principal: Admin):
     with errors(db):
-        row = service.create_session(db, request.app.state.crypto, payload, _actor(principal))
+        if payload.workbench_version == 2:
+            from ..services import parser_workbench_v2 as target
+        else:
+            target = service
+        row = target.create_session(db, request.app.state.crypto, payload, _actor(principal))
         return _response(db, request, row, principal)
 
 
@@ -180,7 +201,12 @@ def discover(identifier: str, payload: JobCreate, request: Request, db: DbSessio
 @router.post("/sessions/{identifier}/groups")
 def groups(identifier: str, payload: Groups, request: Request, db: DbSession, principal: Admin):
     with errors(db):
-        row = service.confirm_groups(db, request.app.state.crypto, identifier, payload, _actor(principal))
+        target = _service(db, request.app.state.crypto, identifier)
+        if target is service and (not payload.groups or payload.unclassified_case_ids or any(
+                g.content_scope is not None or g.framing is not None or g.format_confirmation is not None
+                or isinstance(g.rule, RuleProposalV2) for g in payload.groups)):
+            raise service.ParserVersionError("parser_workbench_version_mismatch", 422)
+        row = target.confirm_groups(db, request.app.state.crypto, identifier, payload, _actor(principal))
         return _response(db, request, row, principal)
 
 
@@ -196,22 +222,44 @@ def generate(identifier: str, payload: JobCreate, request: Request, db: DbSessio
 @router.put("/sessions/{identifier}/expectations")
 def expectations(identifier: str, payload: Expectations, request: Request, db: DbSession, principal: Admin):
     with errors(db):
-        row = service.save_expectations(db, request.app.state.crypto, identifier, payload, _actor(principal))
+        target = _service(db, request.app.state.crypto, identifier)
+        if target is service and any(e.state == "uncollected" for item in payload.items for e in item.fields.values()):
+            raise service.ParserVersionError("parser_workbench_version_mismatch", 422)
+        row = target.save_expectations(db, request.app.state.crypto, identifier, payload, _actor(principal))
         return _response(db, request, row, principal)
 
 
 @router.post("/sessions/{identifier}/validate")
 def validate(identifier: str, payload: Revision, request: Request, db: DbSession, principal: Admin):
     with errors(db):
-        row = service.validate_session(db, request.app.state.crypto, identifier, payload, _actor(principal))
+        row = _service(db, request.app.state.crypto, identifier).validate_session(db, request.app.state.crypto, identifier, payload, _actor(principal))
         return _response(db, request, row, principal)
 
 
 @router.post("/sessions/{identifier}/save-candidate", status_code=201)
 def save(identifier: str, payload: Save, request: Request, db: DbSession, principal: Admin):
     with errors(db):
-        row = service.save_candidate(db, request.app.state.crypto, identifier, payload, _actor(principal))
+        row = _service(db, request.app.state.crypto, identifier).save_candidate(db, request.app.state.crypto, identifier, payload, _actor(principal))
         return _response(db, request, row, principal)
+
+
+@router.post("/sessions/{identifier}/preview")
+def authoring_preview(identifier: str, payload: Revision, request: Request, db: DbSession, principal: Admin):
+    with errors(db):
+        from ..services import parser_workbench_v2
+        if _service(db, request.app.state.crypto, identifier) is not parser_workbench_v2:
+            raise service.ParserVersionError("parser_workbench_version_mismatch", 422)
+        row = parser_workbench_v2.preview_session(db, request.app.state.crypto, identifier, payload, _actor(principal))
+        return _response(db, request, row, principal)
+
+
+@router.get("/rules/{version_id}/{rule_id}")
+def rule_detail(version_id: str, rule_id: str, request: Request, db: DbSession, principal: Admin):
+    with errors(db):
+        from ..services import parser_workbench_v2
+        result = parser_workbench_v2.rule_detail(db, request.app.state.crypto, version_id, rule_id, _actor(principal))
+        db.commit()
+        return result
 
 
 @router.get("/sessions/{identifier}/jobs")

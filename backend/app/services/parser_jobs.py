@@ -66,7 +66,7 @@ def check_budget(profile, text):
 
 def enqueue_suggestion(db, crypto, payload, actor):
     baseline = get_version(db, payload.baseline_version_id)
-    if baseline.engine_version == "vendor-http-v2":
+    if baseline.engine_version in {"vendor-http-v2", "vendor-payload-v3"}:
         raise ParserVersionError("parser_rule_workbench_required", 409)
     profile = approved_profile(db, payload.profile_id)
     sources, selection = selected_sources(db, crypto, payload, actor)

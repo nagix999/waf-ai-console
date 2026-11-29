@@ -22,10 +22,10 @@ export function codepointSegments(raw, spans = []) {
   return result;
 }
 
-export function expectationDraft(record = {}) {
+export function expectationDraft(record = {}, { allowUncollected = false } = {}) {
   return Object.fromEntries(WORKBENCH_FIELDS.map(field => {
     const value = record[field];
-    return [field, { state: ["present", "absent", "unknown"].includes(value?.state) ? value.state : "unknown",
+    return [field, { state: ["present", "absent", "unknown", ...(allowUncollected ? ["uncollected"] : [])].includes(value?.state) ? value.state : "unknown",
       text: value?.state === "present" ? typeof value.value === "string" ? value.value : JSON.stringify(value.value, null, 2) : "" }];
   }));
 }
@@ -55,10 +55,10 @@ export function verifiedParserSpans(item, field) {
   return spans.map(span => Array.isArray(span) ? { start: span[0], end: span[1] } : span);
 }
 
-export function expectationPayload(draft) {
+export function expectationPayload(draft, { allowUncollected = false } = {}) {
   return Object.fromEntries(WORKBENCH_FIELDS.map(field => {
     const input = draft[field];
-    if (!["present", "absent", "unknown"].includes(input?.state)) throw new Error("invalid_parser_expectation");
+    if (!["present", "absent", "unknown", ...(allowUncollected && field !== "body" ? ["uncollected"] : [])].includes(input?.state)) throw new Error("invalid_parser_expectation");
     if (input.state !== "present") return [field, { state: input.state }];
     let value = input.text;
     if (field === "headers" || field === "query") {
@@ -91,6 +91,11 @@ export function parserWorkbenchError(error, english = false) {
     parser_workbench_job_in_progress: ["모델 작업이 진행 중입니다. 완료한 뒤 변경하세요.", "A model job is in progress. Wait before making changes."],
     parser_workbench_revision_conflict: ["다른 작업으로 내용이 바뀌었습니다. 다시 조회한 뒤 변경하세요.", "The work changed elsewhere. Refresh before editing."],
     parser_holdout_rules_locked: ["검증용 입력을 확인해 규칙이 고정됐습니다. 규칙을 바꾸려면 새 입력으로 작업을 만드세요.", "Rules are locked after opening validation inputs. Use fresh inputs to change rules."],
+    parser_format_confirmation_required: ["수집 범위와 경계 처리를 원문과 대조해 확인하세요.", "Compare the source and confirm the collection scope and boundary handling."],
+    parser_workbench_preview_required: ["수정한 규칙의 추출 미리보기를 먼저 실행하세요.", "Preview extraction with the edited rules first."],
+    parser_uncollected_not_confirmed: ["해당 형식의 수집 범위를 먼저 확인하세요. 없는 필드를 미수집으로 단정할 수 없습니다.", "Confirm the collection scope first. A missing field does not prove it was not collected."],
+    parser_generated_rules_required: ["미분류 입력과 규칙이 없는 형식을 정리한 뒤 검증하세요.", "Resolve unclassified inputs and formats without rules before validation."],
+    parser_generation_selection_empty: ["다시 제안할 형식을 선택하거나 현재 초안의 추출 결과를 확인하세요.", "Select a format to propose again, or review extraction with the current drafts."],
   };
   // Fixed UI messages only: never display an upstream body or arbitrary exception.
   if (messages[code]) return messages[code][english ? 1 : 0];

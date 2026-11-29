@@ -15,6 +15,8 @@ RULE_CODES = frozenset({
     "parser_regex_empty_capture", "parser_regex_invalid", "parser_regex_match_capture_forbidden",
     "parser_regex_no_match", "parser_regex_unavailable", "parser_rule_bundle_invalid",
     "parser_rule_time_limit", "parser_source_invalid", "parser_source_mapping_invalid",
+    "parser_framing_capture_unsupported", "parser_separator_structure_unconfirmed",
+    "parser_terminal_marker_missing",
 })
 VALIDATION_TYPES = frozenset({
     "missing", "extra_forbidden", "literal_error", "string_type", "string_too_long", "string_too_short",
@@ -76,7 +78,11 @@ def output_error(exc, stage, output_model, previous_rule=None):
                                     issues=validation_issues(exc, output_model), previous_rule=previous_rule)
     if isinstance(exc, ParserRuleError):
         code = exc.code if exc.code in RULE_CODES else "parser_workbench_invalid_rule"
-        return WorkbenchOutputError(code, stage, issues=[{"field": "extract", "type": code}],
+        field = "framing" if code in {
+            "parser_framing_capture_unsupported", "parser_separator_structure_unconfirmed",
+            "parser_terminal_marker_missing",
+        } else "extract"
+        return WorkbenchOutputError(code, stage, issues=[{"field": field, "type": code}],
                                     previous_rule=previous_rule)
     return WorkbenchOutputError("parser_workbench_json_invalid" if stage == "json"
                                 else "parser_workbench_schema_invalid", stage)

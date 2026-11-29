@@ -46,7 +46,12 @@ test("unified list has exactly six stable columns without a WAF column or altern
   assert.match(html, /unified-event-title[^>]*>분석 상세 보기/);
   assert.doesNotMatch(html, /unified-event-id|synthetic-complete/);
   const opened = [];
-  const tree = AnalysisTable({ items: [fixture("complete")], onOpen: id => opened.push(id) });
+  let tree;
+  function Probe() {
+    tree = AnalysisTable({ items: [fixture("complete")], onOpen: id => opened.push(id) });
+    return null;
+  }
+  renderToStaticMarkup(createElement(Probe));
   function visit(node) {
     if (Array.isArray(node)) return node.flatMap(visit);
     if (!node || typeof node !== "object") return [];

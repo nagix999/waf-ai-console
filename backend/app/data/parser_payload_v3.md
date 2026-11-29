@@ -1,0 +1,114 @@
+# Payload normalization and parser workbench v2
+
+## Versioned scope
+
+New rule work uses vendor-payload-v3. The input remains the normalized event's
+payload, not device syslog or event-level IP/action mapping. The normalization
+contract is read-only and separate from API input-schema admission. Each vendor
+format maps observed data to the common fields. No ordinary analysis gains a
+rule-generation model call.
+
+Existing vendor-http-v2, capture engines, approved Production and historical
+execution snapshots remain unchanged. New bundles retain old v1 HTTP rule
+definitions without rewriting them. Changed rules require explicit revisions.
+
+## Framing is explicit
+
+The literal /@/ has no special meaning by default, regardless of position,
+repetition or absence. The default framing kind is none.
+
+- terminal_marker excludes one exact configured suffix of an extracted capture
+  only when its role has been confirmed. Other occurrences remain unchanged.
+- reserved_separator supports the explicitly confirmed /@/ HTTP capture format
+  only when the bounded scanner recognizes the request line and header boundary.
+  Ambiguous formats must not enable it. Actual request-target/body values are
+  not globally replaced or concatenated across excluded boundaries.
+- The LLM proposes framing but cannot approve it. Scope and framing confirmation
+  are authenticated user data outside the model proposal.
+
+Body-only scope and non-none framing require their human confirmations before
+runtime use and candidate creation. Original payload and original character
+positions are preserved; derived excluded spans are recorded separately.
+
+## Closed contract
+
+parser-rule-proposal-v2 adds content_scope and framing to bounded match, extract,
+capture, name, reason and limitations. vendor-parser-bundle-v2 fixes
+vendor-rule-selection-v2, server-assigned vendor identity, revisions and format
+confirmations. Python code and arbitrary transformations are not executable.
+
+Scopes:
+
+- http_request keeps the previous full HTTP qualification.
+- http_partial supports an observed method and target with original positions,
+  even without a protocol/header terminator. Arbitrary header-only fragments
+  are not independently normalized in this release.
+- body_only maps an explicitly confirmed body without inventing HTTP fields.
+  An empty JSON string remains outside the pinned extractor's nonempty limit;
+  an explicitly empty HTTP body is still recognized separately.
+
+Internal payload-normalization-v1 distinguishes extracted, absent,
+not_collected, needs_confirmation and extraction_failed. Not finding a field
+does not establish that it was not collected or that extraction failed.
+Repeated header/query entries and original values remain intact. Header values
+retain per-name order; original cross-name ordering is available in raw source,
+not promised by the normalized header map.
+
+Public API v3 fields stay unchanged. The existing parser engine enum additionally
+admits vendor-payload-v3; public parser metadata still exposes only version ID,
+engine ID and content hash. Rules, encrypted options and diagnostic data remain
+administrator-only.
+
+## Authoring and validation
+
+The UI separates input selection, format/extraction review and held-out
+verification. Original/reference verdict isolation, internal vLLM authorization,
+explicit transmission confirmation, egress checks, call slots and lease/revision
+fences remain in force.
+
+Authoring-only local preview does not expose held-out source. It distinguishes
+proposed rules, actual selection and fallback, with independent format,
+extraction, recognition and source-position diagnostics. Independent extraction
+inspection is not runtime eligibility. Viewing records never calls a model.
+The UI places preview before held-out validation. The validation endpoint can
+also perform those authoring checks directly; it never skips qualification or
+human scope/framing confirmation gates.
+
+Complete group proposals and failures are encrypted, not written into plaintext
+job metadata. Successful draft progress is not a qualified candidate.
+Held-out source opens only when rules lock. Subsequent rule edits/generation
+are rejected. Only human-confirmed expected values enter parsing comparisons;
+body-only rules require body expectations, not invented method/URI values.
+
+Candidate saving does not activate Production. Existing approved Ground Truth
+official tests, Production Review and explicit administrator promotion remain
+required. A legacy global comparison review cannot replace generated-rule
+qualification. Parsing answers are not WAF verdict Ground Truth.
+
+## Administrator API additions
+
+The existing /api/v1/admin/parser-workbench namespace keeps its administrator,
+audit and no-store requirements.
+
+- Create with workbench_version=2; omission retains the v1 session contract.
+- GET catalog includes the versioned normalization_contract.
+- POST sessions/{id}/preview accepts expected_revision and performs only local
+  authoring-input inspection, without model calls or held-out source exposure.
+- GET rules/{version_id}/{rule_id} records audited access to the full saved rule.
+- V2 group confirmation accepts explicit unclassified_case_ids and independent
+  scope/framing confirmations. Changing group membership clears confirmations;
+  save the new membership before confirming its scope again.
+- Generation optionally accepts group_ids to retry only selected formats.
+- V2 expectations add uncollected, restricted to confirmed body-only scope for
+  non-body fields. This never means a merely missing field.
+
+## Storage and verification
+
+Existing encrypted workbench/job/state tables are reused. No new DB migration,
+runtime package or deployment action is needed. Historical v1 workbench sessions
+and jobs retain their original contract; new UI sessions explicitly request v2.
+
+Synthetic tests and mocked model calls verify structural behavior and lifecycle,
+not real model generation success, vendor coverage, verdict quality or GPU
+performance. Actual operational-data and paid-model calls require separate
+authorization.

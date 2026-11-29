@@ -3,8 +3,14 @@ import { useConsolePreferences } from "./consolePreferences.jsx";
 import Dialog from "./Dialog.jsx";
 import TextInspector from "./TextInspector.jsx";
 import ParserRuleEditor from "./ParserRuleEditor.jsx";
+import ParserWorkbenchV2Groups from "./ParserWorkbenchV2Groups.jsx";
 
 export default function ParserWorkbenchGroups({ session, busy, onConfirm, onModel, profiles, onDirty }) {
+  const { locale } = useConsolePreferences();
+  return session.workbench_version === 2 ? <details className="pw-format-settings" open={!session.groups?.some(group => group.rule)}><summary>{locale === "en" ? "Formats and rule settings" : "형식과 규칙 설정"}<span>{session.groups?.length || 0}</span></summary><ParserWorkbenchV2Groups {...{ session, busy, onConfirm, onModel, profiles, onDirty }} /></details> : <LegacyGroups {...{ session, busy, onConfirm, onModel, profiles, onDirty }} />;
+}
+
+function LegacyGroups({ session, busy, onConfirm, onModel, profiles, onDirty }) {
   const { locale } = useConsolePreferences(), w = (ko, en) => locale === "en" ? en : ko;
   const [groups, setGroups] = useState(session.groups || []), [dirty, setDirty] = useState(false), [name, setName] = useState(""), [details, setDetails] = useState(null), [editing, setEditing] = useState(null);
   useEffect(() => { setGroups(session.groups || []); setDirty(false); }, [session.groups]);
