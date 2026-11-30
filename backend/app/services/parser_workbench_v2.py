@@ -332,6 +332,30 @@ def select_rules(db, crypto, identifier, payload, actor):
     return row
 
 
+def _preserve_group_generation(group, prior):
+    """Keep server-owned progress only for the same reviewed declaration.
+
+    A rejected proposal may be omitted by the edit form because it is not an
+    eligible rule. Keep that proposal as rejected, never as a prepared draft.
+    """
+    if not prior or any(group.get(key) != prior.get(key) for key in (
+            "case_ids", "waf_vendor", "target_rule_id", "content_scope", "framing", "format_confirmation")):
+        return
+    if group.get("rule") != prior.get("rule"):
+        if group.get("rule") is not None or prior.get("generation_status") != "failed":
+            return
+        # Only a previously rejected proposal can be retained when omitted.
+        # Its schema and current immutable bundle contract still must be valid.
+        rule = prior.get("rule")
+        if rule is not None:
+            TypeAdapter(RuleProposalV2 | RuleProposalV3).validate_python(rule)
+            validate_bundle(_bundle([{**group, "rule": rule}], validate=False))
+            group["rule"] = deepcopy(rule)
+    for key in ("generation_status", "generation_notes", "generation_error"):
+        if key in prior:
+            group[key] = deepcopy(prior[key])
+
+
 def confirm_groups(db, crypto, identifier, payload, actor):
     row = old.edit_session(db, identifier, payload.expected_revision)
     frozen, state = old.documents(row, crypto)
@@ -358,6 +382,7 @@ def confirm_groups(db, crypto, identifier, payload, actor):
         prior = prior_groups.get(group["group_id"])
         if prior and (prior.get("case_ids") != group["case_ids"] or prior.get("waf_vendor") != group["waf_vendor"]):
             group["format_confirmation"] = {"scope": False, "framing": False}
+        _preserve_group_generation(group, prior)
     state.update(groups=groups, unclassified_case_ids=list(payload.unclassified_case_ids), groups_confirmed=True,
         groups_confirmed_by=actor, groups_confirmed_at=utcnow().isoformat(), validation=None, preview=None, inspection_cache=None)
     if (state.get("selected_group_ids") is not None
@@ -365,8 +390,42 @@ def confirm_groups(db, crypto, identifier, payload, actor):
         # Removing/renaming a format requires a fresh explicit selection before
         # a partial candidate can be reviewed; never keep dangling rule IDs.
         state["selected_group_ids"] = None
-    old.store_state(row, crypto, state, status="generated" if groups and all(g.get("rule") for g in groups) else "groups_confirmed")
+    old.store_state(row, crypto, state, status="generated" if groups and all(
+        g.get("rule") and g.get("generation_status") != "failed" for g in groups) else "groups_confirmed")
     audit(db, actor, "confirm_parser_groups", row.id, "parser_workbench")
+    return row
+
+
+def confirm_group(db, crypto, identifier, group_id, payload, actor):
+    """Review this revision's exact declaration without replacing other groups.
+
+    Inline review is a human action, not a model proposal or an extraction
+    answer. Rule edits and membership changes still use their existing paths.
+    """
+    row = old.edit_session(db, identifier, payload.expected_revision)
+    _, state = old.documents(row, crypto)
+    if state.get("rules_locked"):
+        raise ParserVersionError("parser_holdout_rules_locked")
+    group = next((item for item in state.get("groups", []) if item["group_id"] == group_id), None)
+    if group is None:
+        raise ParserVersionError("parser_group_not_found", 404)
+    if (not state.get("groups_confirmed") or not group.get("rule")
+            or group.get("generation_status") == "failed"):
+        raise ParserVersionError("parser_generated_rules_required")
+    confirmation = _confirmation({"format_confirmation": {
+        "scope": payload.scope, "framing": payload.framing}})
+    # Validate the current saved declaration rather than trusting any rule or
+    # scope submitted by the caller. Historical engines are not rewritten.
+    TypeAdapter(RuleProposalV2 | RuleProposalV3).validate_python(group["rule"])
+    reviewed = {**group, "format_confirmation": confirmation}
+    _bundle([reviewed])
+    if _confirmation(group) == confirmation:
+        return row
+    group["format_confirmation"] = confirmation
+    state.update(validation=None, preview=None, inspection_cache=None)
+    old.store_state(row, crypto, state)
+    row.metadata_json = {**row.metadata_json, "validation_ready": False}
+    audit(db, actor, "confirm_parser_group", row.id, "parser_workbench")
     return row
 
 

@@ -129,16 +129,16 @@ test("v2 review shows proposed versus selected rules without exposing hidden val
 test("unified review checks other logs from the same workspace instead of a duplicate validation page", () => {
   const Page = load("./ParserWorkbenchV2Review.jsx"), value = session();
   let html = renderToStaticMarkup(createElement(Page, { session: value, unified: true, onContinue() {}, onManageGroups() {} }));
-  assert.match(html, /다른 로그로 확인/);
+  assert.match(html, /다른 로그로 검사/);
   assert.match(html, /로그 그룹/);
   assert.doesNotMatch(html, /선택한 규칙 검증|HELDOUT_PRIVATE/);
   // A historical verify URL must not expose validation inputs before locking.
   html = renderToStaticMarkup(createElement(Page, { session: value, unified: true, validation: true }));
-  assert.match(html, /다른 로그로 확인/);
+  assert.match(html, /다른 로그로 검사/);
   assert.doesNotMatch(html, /HELDOUT_PRIVATE|비공개 검증용/);
   value.rules_locked = true;
   html = renderToStaticMarkup(createElement(Page, { session: value, unified: true, onBack() {} }));
-  assert.match(html, /다시 확인/);
+  assert.match(html, /검사 다시 실행/);
   assert.doesNotMatch(html, />추출 확인<|선택한 규칙 검증/);
 });
 
@@ -227,10 +227,21 @@ test("new framing draft preserves literal tokens and only normalizes empty edit 
 test("framing summary describes custom tokens without interpreting payload content or approving the draft", () => {
   const Summary = load("./ParserRuleEditor.jsx", "ParserFramingSummary"), framing = { kind: "capture_layout", line_separator: "#015#012", terminal_marker: "/@/" };
   const html = renderToStaticMarkup(createElement(Summary, { framing }));
-  assert.match(html, /수집 표기 검토/); assert.match(html, /줄\/필드 구분/); assert.match(html, /<code>#015#012<\/code>/); assert.match(html, /<code>\/@\/<\/code>/); assert.match(html, /확인 전/);
+  assert.match(html, /수집 표기 검토/); assert.match(html, /줄\/필드 구분/); assert.match(html, /<code>&quot;#015#012&quot;<\/code>/); assert.match(html, /<code>&quot;\/@\/&quot;<\/code>/); assert.match(html, /확인 전/);
   const malicious = renderToStaticMarkup(createElement(Summary, { framing: { ...framing, terminal_marker: "<script>literal</script>" }, confirmed: true }));
   assert.match(malicious, /&lt;script&gt;/); assert.doesNotMatch(malicious, /<script>/); assert.match(malicious, /확인됨/);
   assert.equal(renderToStaticMarkup(createElement(Summary, { framing: { kind: "none" } })), "");
+});
+test("framing summary quotes exact spaces and literal backslashes without changing saved tokens", () => {
+  const Summary = load("./ParserRuleEditor.jsx", "ParserFramingSummary");
+  const framing = { kind: "capture_layout", line_separator: String.raw`\r\n`, terminal_marker: " /@/ " };
+  const before = JSON.stringify(framing), html = renderToStaticMarkup(createElement(Summary, { framing }));
+  assert.ok(html.includes(`<code>&quot;\\\\r\\\\n&quot;</code>`));
+  assert.ok(html.includes("<code>&quot; /@/ &quot;</code>"));
+  assert.equal(JSON.stringify(framing), before);
+  assert.deepEqual(JSON.parse(JSON.stringify(parserFramingPayload(framing))), framing);
+  assert.equal(parserFramingDraftIssue(framing, "http_request"), null);
+  assert.equal(parserFramingDraftIssue({ ...framing, line_separator: "\r\n" }, "http_request"), "capture_layout_invalid_literal");
 });
 test("capture notation edit fields explain device-added framing and keep body-only restrictions explicit", () => {
   const Fields = load("./ParserRuleEditor.jsx", "ParserCaptureLayoutFields");
@@ -238,15 +249,17 @@ test("capture notation edit fields explain device-added framing and keep body-on
   const html = renderToStaticMarkup(createElement(Fields, { framing, scope: "http_request", onChange() {} }));
   assert.match(html, /줄\/필드 구분 표기/); assert.match(html, /value="#015#012"/); assert.match(html, /value="\/@\/"/);
   assert.match(html, /장비가 붙인 구분 표기로 확인한 뒤/); assert.match(html, /끝 표시는 있을 때만 제외/);
+  assert.match(html, /실제 줄바꿈은 별도 표기가 필요 없/); assert.match(html, /문자 \\r\\n은 역슬래시까지/); assert.match(html, /앞뒤 공백까지 입력/);
   const body = renderToStaticMarkup(createElement(Fields, { framing: { ...framing, line_separator: null }, scope: "body_only", onChange() {} }));
   assert.match(body, /본문 전용에서는 끝 표시만 지정/); assert.match(body, /본문의 줄\/필드 구분 표기는 바꾸지/);
+  assert.match(body, /앞뒤 공백도 설정의 일부/);
 });
 test("review shows framing for the displayed rule and distinguishes empty captured body without inventing missing request content", () => {
   const Page = load("./ParserWorkbenchV2Review.jsx"), value = bodyOnlySession("", { confirmed: true, bodyState: "absent" });
   value.groups[0].rule = { ...rule, schema_version: "parser-rule-proposal-v3", framing: { kind: "capture_layout", line_separator: null, terminal_marker: "/@/" } };
   const item = value.cases[0]; item.rule_diagnostics[0].format_confirmation.framing = true;
   const html = renderToStaticMarkup(createElement(Page, { session: value }));
-  assert.match(html, /수집된 본문 내용 없음/); assert.match(html, /pw-framing-summary/); assert.match(html, /끝 표시/); assert.match(html, /<code>\/@\/<\/code>/);
+  assert.match(html, /수집된 본문 내용 없음/); assert.match(html, /pw-framing-summary/); assert.match(html, /끝 표시/); assert.match(html, /<code>&quot;\/@\/&quot;<\/code>/);
   assert.doesNotMatch(html, /원래 요청에 본문이 없|본문이 없는 요청|빈 요청/);
   const actual = { body: "", parse_status: "partial" }; item.candidate = actual; item.proposed_rule_ids = []; item.selected_rule_id = "legacy";
   item.field_states = { body: "unknown" }; item.rule_diagnostics = [{ rule_id: "legacy", content_scope: "http_request", parsed: actual, source: { valid: true } }];
@@ -287,7 +300,7 @@ test("format confirmation supports capture layouts without mislabeling them as l
   const Page = load("./ParserWorkbenchV2Groups.jsx"), value = session();
   value.groups[0].rule = { ...rule, schema_version: "parser-rule-proposal-v3", framing: { kind: "capture_layout", line_separator: "#015#012", terminal_marker: "/@/" } };
   const html = renderToStaticMarkup(createElement(Page, { session: value, profiles: [{ id }] }));
-  assert.match(html, /구분 표기와 끝 표시/); assert.match(html, /<code>#015#012<\/code>/); assert.match(html, /이 로그 형식에서 장비가 붙인 수집 표기/);
+  assert.match(html, /구분 표기와 끝 표시/); assert.match(html, /<code>&quot;#015#012&quot;<\/code>/); assert.match(html, /이 로그 형식에서 장비가 붙인 수집 표기/);
   assert.doesNotMatch(html, /예약 구분자이며 실제 값과 구분됨|checked=""/);
   assert.match(html, /pw-group-layout-facts/); assert.match(html, /<dd><div class="pw-framing-summary"/);
 });

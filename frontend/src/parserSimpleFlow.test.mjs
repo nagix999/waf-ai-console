@@ -1,0 +1,129 @@
+import assert from "node:assert/strict";
+import test from "node:test";
+import { createRequire } from "node:module";
+import { fileURLToPath } from "node:url";
+import { runInNewContext } from "node:vm";
+import { buildSync } from "esbuild";
+import { createElement } from "react";
+import { renderToStaticMarkup } from "react-dom/server";
+import { preparedReviewSelection, reviewableExpectationFields } from "./ParserReadReviewState.js";
+import { parserWorkbenchApi } from "./parserWorkbenchApi.js";
+
+const prepared = { group_id: "ready", name: "읽을 수 있는 로그", generation_status: "generated", rule: { content_scope: "body_only", framing: { kind: "none" } } };
+const failed = { group_id: "failed", name: "다시 만들 로그", generation_status: "failed" };
+const waiting = { group_id: "waiting", name: "아직 만들지 않은 로그" };
+
+test("simple review proposes only prepared whole groups without redefining a server null selection", () => {
+  const value = { groups: [prepared, failed, waiting], selected_group_ids: null, rules_locked: false };
+  assert.deepEqual(preparedReviewSelection(value), { ids: ["ready"], proposed: true });
+  assert.equal(value.selected_group_ids, null, "Showing a proposal must not silently persist selection");
+  assert.equal(preparedReviewSelection({ groups: [] }).ids.length, 0);
+});
+
+test("explicit selection remains authoritative and copied rather than mutated", () => {
+  const value = { groups: [prepared, failed], selected_group_ids: ["ready"], rules_locked: false };
+  const result = preparedReviewSelection(value);
+  assert.deepEqual(result, { ids: ["ready"], proposed: false });
+  result.ids.push("failed"); assert.deepEqual(value.selected_group_ids, ["ready"]);
+  assert.deepEqual(preparedReviewSelection({ ...value, selected_group_ids: [] }), { ids: [], proposed: false });
+});
+
+test("locked historical null selection retains all groups instead of hiding failed or excluded history", () => {
+  assert.deepEqual(preparedReviewSelection({ groups: [prepared, failed], selected_group_ids: null, rules_locked: true }), { ids: ["ready", "failed"], proposed: false });
+});
+
+test("per-log human confirmation accepts source-verified extracted values and preserves unconfirmed missing fields", () => {
+  const values = { method: "GET", uri: "/catalog", protocol: "HTTP/1.1", headers: [], query: [], body: null };
+  const states = { method: "extracted", uri: "extracted", protocol: "extracted", headers: "absent", query: "uncollected", body: "unknown" };
+  const spans = { method: [{ start: 0, end: 3 }], uri: [{ start: 4, end: 12 }], protocol: [{ start: 13, end: 21 }] };
+  const result = reviewableExpectationFields({ values, states, spans, rawLength: 24 });
+  assert.deepEqual(result.accepted, ["method", "uri", "protocol"]);
+  assert.deepEqual(result.fields.method, { state: "present", value: "GET" });
+  for (const field of ["headers", "query", "body"]) assert.deepEqual(result.fields[field], { state: "unknown" });
+});
+
+test("per-log confirmation never approves unverified, out-of-range or zero-width candidates", () => {
+  for (const range of [[], [{ start: -1, end: 4 }], [{ start: 0, end: 21 }], [{ start: 2, end: 2 }], [{ start: 0.5, end: 3 }]]) {
+    const result = reviewableExpectationFields({ values: { body: "text" }, states: { body: "extracted" }, spans: { body: range }, rawLength: 20 });
+    assert.deepEqual(result.accepted, []); assert.equal(result.fields.body.state, "unknown");
+  }
+});
+
+test("per-log confirmation preserves previous manual absent or uncollected answers without inventing new ones", () => {
+  const existing = { method: { state: "uncollected" }, body: { state: "absent" } };
+  const result = reviewableExpectationFields({ values: {}, states: {}, spans: {}, existing, rawLength: 20 });
+  assert.deepEqual(result.fields.method, existing.method); assert.deepEqual(result.fields.body, existing.body);
+  assert.notEqual(result.fields.method, existing.method); assert.deepEqual(result.accepted, []);
+});
+
+test("per-log convenience never overwrites a human correction with a different current extraction", () => {
+  const existing = { uri: { state: "present", value: "/corrected" } };
+  const result = reviewableExpectationFields({ values: { uri: "/wrong" }, states: { uri: "extracted" }, spans: { uri: [{ start: 4, end: 10 }] }, existing, rawLength: 25 });
+  assert.deepEqual(result.fields.uri, existing.uri); assert.deepEqual(result.accepted, []);
+});
+
+test("per-log confirmation copies ordered duplicate header values rather than sharing mutable pairs", () => {
+  const headers = [{ name: "X-Test", value: "one" }, { name: "X-Test", value: "two" }];
+  const result = reviewableExpectationFields({ values: { headers }, states: { headers: "extracted" }, spans: { headers: [{ start: 0, end: 30 }] }, rawLength: 30 });
+  assert.deepEqual(result.accepted, ["headers"]); assert.deepEqual(result.fields.headers.value, headers);
+  result.fields.headers.value[0].value = "changed"; assert.equal(headers[0].value, "one");
+});
+
+test("inline group confirmation is one revisioned no-store request without rewriting other groups", async () => {
+  const previous = globalThis.fetch, calls = [];
+  globalThis.fetch = async (url, options) => { calls.push({ url, options }); return { ok: true, json: async () => ({}), headers: new Headers() }; };
+  try {
+    await parserWorkbenchApi.groupConfirmation("work one", "group / one", { expected_revision: 9, scope: true, framing: false });
+    assert.equal(calls.length, 1);
+    assert.equal(calls[0].url, "/api/v1/admin/parser-workbench/sessions/work%20one/groups/group%20%2F%20one/confirmation");
+    assert.deepEqual(JSON.parse(calls[0].options.body), { expected_revision: 9, scope: true, framing: false });
+    assert.equal(calls[0].options.credentials, "include"); assert.equal(calls[0].options.cache, "no-store");
+  } finally { globalThis.fetch = previous; }
+});
+
+function load(file, exportName = "default") {
+  const source = buildSync({ entryPoints: [fileURLToPath(new URL(file, import.meta.url))], bundle: true, write: false, platform: "node", format: "cjs", packages: "external", jsx: "automatic", loader: { ".css": "empty" }, logLevel: "silent" }).outputFiles[0].text;
+  const module = { exports: {} }; runInNewContext(source, { module, exports: module.exports, require: createRequire(import.meta.url), console, URL, setTimeout, clearTimeout, AbortController }); return module.exports[exportName];
+}
+
+test("advanced edits preserve another failed group's declared scope, framing and confirmation", () => {
+  const payload = load("./ParserAdvancedEdit.jsx", "parserAdvancedGroupsPayload");
+  const rule = { schema_version: "parser-rule-proposal-v2", name: "본문 추출", content_scope: "body_only", framing: { kind: "none" }, match: { all: [{ kind: "starts_with", value: "{" }] }, extract: { kind: "raw_payload" } };
+  const failedGroup = { group_id: "failed", name: "다시 만들 그룹", waf_vendor: "Vendor A", case_ids: ["case-b"], generation_status: "failed", content_scope: "body_only", framing: { kind: "terminal_marker", value: "/@/" }, format_confirmation: { scope: true, framing: true } };
+  const value = { groups: [{ group_id: "edited", name: "수정할 그룹", waf_vendor: "Vendor A", case_ids: ["case-a"], rule, format_confirmation: { scope: true, framing: true } }, failedGroup],
+    cases: [{ case_id: "case-a", role: "authoring", waf_vendor: "Vendor A" }, { case_id: "case-b", role: "authoring", waf_vendor: "Vendor A" }], unclassified_case_ids: [] };
+  const changedRule = { ...rule, name: "수정한 본문 추출" };
+  const result = JSON.parse(JSON.stringify(payload(value, "edited", changedRule, "prior-rule")));
+  const edited = result.groups.find(group => group.group_id === "edited"), retained = result.groups.find(group => group.group_id === "failed");
+  assert.deepEqual(edited.rule, changedRule); assert.equal(edited.target_rule_id, "prior-rule");
+  assert.deepEqual(edited.format_confirmation, { scope: false, framing: false });
+  assert.equal(retained.content_scope, failedGroup.content_scope); assert.deepEqual(retained.framing, failedGroup.framing);
+  assert.deepEqual(retained.format_confirmation, failedGroup.format_confirmation);
+  assert.equal(Object.hasOwn(retained, "rule"), false); assert.equal(Object.hasOwn(retained, "generation_status"), false);
+  assert.deepEqual(value.groups[0].format_confirmation, { scope: true, framing: true }, "Serializing edits must not mutate the original session");
+});
+
+function reviewSession() {
+  return { id: "11111111-1111-4111-8111-111111111111", workbench_version: 2, revision: 3, groups_confirmed: true, rules_locked: false,
+    selected_group_ids: null, groups: [{ ...prepared, rule_id: "ready", case_ids: ["visible"], format_confirmation: { scope: false, framing: false } }, { ...failed, case_ids: ["failed-log"] }],
+    cases: [{ case_id: "visible", case_name: "확인할 본문", role: "authoring", raw_payload: "body text", candidate: { body: "body text" }, field_states: { body: "extracted" } },
+      { case_id: "failed-log", case_name: "다시 만들 본문", role: "authoring", raw_payload: "unread" },
+      { case_id: "heldout", case_name: "HIDDEN_CASE_NAME", role: "holdout", heldout_hidden: true, raw_payload: "HIDDEN_RAW_PAYLOAD" }], expectations: [] };
+}
+
+test("simple review exposes needed confirmation and contextual actions without requiring a settings popup", () => {
+  const Page = load("./ParserWorkbenchV2Review.jsx"), value = reviewSession();
+  const html = renderToStaticMarkup(createElement(Page, { session: value, unified: true, onConfirmGroup() {}, onSelectGroups() {}, onModel() {}, onManageFormats() {} }));
+  assert.match(html, /이번에 저장할 그룹/); assert.match(html, /이 그룹에는 HTTP 본문만 담겨 있습니다/);
+  assert.doesNotMatch(html, /이 로그는 맞게 읽음/, "An unverified model value must not offer one-click confirmation");
+  assert.match(html, /다른 로그로 검사/); assert.match(html, /고급 편집/);
+  assert.doesNotMatch(html, /확인할 설정 선택|완료하지 못한 설정 다시 만들기|>파싱 설정<|HIDDEN_CASE_NAME|HIDDEN_RAW_PAYLOAD/);
+});
+
+test("simple review offers per-log confirmation only for source-verified extracted values", () => {
+  const Page = load("./ParserWorkbenchV2Review.jsx"), value = reviewSession();
+  value.cases[0].valid_source_spans = true;
+  value.cases[0].candidate.raw_source_spans = { body: [[0, 9]] };
+  const html = renderToStaticMarkup(createElement(Page, { session: value, unified: true, onSaveExpectation() {} }));
+  assert.match(html, /이 로그는 맞게 읽음/);
+});

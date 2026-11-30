@@ -109,6 +109,11 @@ class Groups(Revision):
     unclassified_case_ids: list[str] = Field(default_factory=list, max_length=100)
 
 
+class GroupConfirmation(Revision):
+    scope: StrictBool
+    framing: StrictBool
+
+
 class Pair(Closed):
     name: str = Field(max_length=65536)
     value: str = Field(max_length=65536)
@@ -227,6 +232,18 @@ def groups(identifier: str, payload: Groups, request: Request, db: DbSession, pr
                 or isinstance(g.rule, (RuleProposalV2, RuleProposalV3)) for g in payload.groups)):
             raise service.ParserVersionError("parser_workbench_version_mismatch", 422)
         row = target.confirm_groups(db, request.app.state.crypto, identifier, payload, _actor(principal))
+        return _response(db, request, row, principal)
+
+
+@router.post("/sessions/{identifier}/groups/{group_id}/confirmation")
+def group_confirmation(identifier: str, group_id: str, payload: GroupConfirmation,
+                       request: Request, db: DbSession, principal: Admin):
+    with errors(db):
+        from ..services import parser_workbench_v2
+        if _service(db, request.app.state.crypto, identifier) is not parser_workbench_v2:
+            raise service.ParserVersionError("parser_workbench_version_mismatch", 422)
+        row = parser_workbench_v2.confirm_group(db, request.app.state.crypto, identifier,
+            group_id, payload, _actor(principal))
         return _response(db, request, row, principal)
 
 

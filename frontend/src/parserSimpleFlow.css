@@ -1,0 +1,97 @@
+/* The normal creation path is a bounded comparison workspace, not a settings
+   document. Keep technical controls out of its primary visual hierarchy. */
+.pw-simple-progress { grid-template-columns: repeat(4, minmax(0, 1fr)); }
+.parser-group-build-status { display: flex; align-items: center; justify-content: space-between; gap: 8px; min-height: 24px; color: var(--muted); font-size: 11px; }
+.parser-group-build-status .text-button { min-height: 24px; padding: 2px 4px; font-size: 11px; }
+.pw-advanced-editor { display: grid; gap: 14px; min-width: 0; }
+.pw-advanced-editor > label, .pw-advanced-editor > div > label { display: grid; gap: 6px; font-size: 12px; }
+.pw-advanced-editor select { width: 100%; }
+.pw-simple-review { display: flex; flex-direction: column; gap: 10px; }
+.pw-simple-review > :not(.pw-focus-compare) { flex-shrink: 0; }
+.pw-simple-review > .pw-focus-compare { flex: 1 1 0; }
+.pw-simple-topline { display: flex; align-items: center; justify-content: space-between; gap: 10px 20px; }
+.pw-simple-topline h2 { margin: 0; font-size: 17px; line-height: 1.4; }
+.pw-simple-topline p { margin: 4px 0 0; color: var(--muted); font-size: 12px; line-height: 1.5; }
+.pw-simple-advanced-tools { display: flex; flex-wrap: wrap; align-items: center; justify-content: flex-end; gap: 6px 10px; }
+.pw-simple-advanced-tools button { min-height: 30px; padding: 4px 8px; font-size: 11px; }
+.pw-simple-groups { display: flex; align-items: center; flex-wrap: wrap; gap: 8px 12px; min-width: 0; max-height: 102px; overflow: auto; padding: 9px 12px; border: 1px solid var(--line); border-radius: 9px; background: var(--panel); }
+.pw-simple-groups > strong, .pw-simple-groups legend { color: var(--muted); font-size: 11px; }
+.pw-simple-group-heading { display: flex; align-items: baseline; flex-wrap: wrap; gap: 6px 12px; font-size: 11px; }
+.pw-simple-group-heading > span { color: var(--muted); }
+.pw-simple-group-list { display: flex; flex-wrap: wrap; gap: 7px; min-width: 0; }
+.pw-simple-group { display: flex; align-items: center; flex-wrap: wrap; gap: 5px 8px; min-width: 0; padding: 5px 8px; border: 1px solid var(--line); border-radius: 7px; font-size: 11px; }
+.pw-simple-group:has(input:checked) { border-color: color-mix(in srgb, var(--accent) 45%, var(--line)); background: var(--pw-soft); }
+.pw-simple-group label { display: inline-flex; align-items: center; gap: 6px; cursor: pointer; min-width: 0; }
+.pw-simple-group input { margin: 0; width: 14px; height: 14px; min-height: 0; accent-color: var(--accent); }
+.pw-simple-group button { min-height: 24px; padding: 2px 5px; font-size: 11px; }
+.pw-simple-group span { overflow-wrap: anywhere; }
+.pw-simple-checks { display: flex; flex-direction: column; gap: 7px; padding: 9px 12px; background: color-mix(in srgb, var(--accent) 5%, var(--panel)); border: 1px solid color-mix(in srgb, var(--accent) 25%, var(--line)); border-radius: 8px; }
+.pw-simple-check { display: flex; align-items: center; justify-content: space-between; flex-wrap: wrap; gap: 6px 12px; color: var(--text); font-size: 12px; }
+.pw-simple-check > div { display: flex; align-items: center; flex-wrap: wrap; gap: 6px; }
+.pw-simple-check button { min-height: 28px; padding: 4px 9px; font-size: 11px; }
+.pw-simple-check .pw-framing-summary { display: inline-flex; }
+.pw-simple-field-actions { display: flex; align-items: center; justify-content: space-between; gap: 8px; color: var(--muted); font-size: 11px; }
+.pw-simple-field-actions button { min-height: 28px; padding: 4px 7px; font-size: 11px; }
+.pw-simple-review .pw-selected-field-heading { position: static; width: auto; height: auto; padding: 0; margin: 0; border: 0; overflow: visible; clip: auto; clip-path: none; white-space: normal; flex-shrink: 0; }
+.pw-simple-log-confirm { display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: 7px 12px; padding-top: 8px; border-top: 1px solid var(--line); font-size: 11px; color: var(--muted); flex-shrink: 0; }
+.pw-simple-log-confirm > span { flex: 1 1 180px; }
+.pw-simple-log-confirm button { min-height: 32px; padding: 6px 12px; font-size: 12px; }
+.pw-simple-review .pw-field-expected-preview { display: none; }
+.pw-simple-review .pw-pair-editor { flex: 1 1 0; min-height: 70px; overflow: auto; align-content: start; gap: 8px; padding: 2px 5px 3px 2px; }
+.pw-simple-review .pw-pair-row { gap: 8px; }
+.pw-simple-review .pw-pair-row label { display: grid; gap: 4px; min-width: 0; font-size: 11px; }
+.pw-simple-review .pw-pair-row input { width: 100%; min-width: 0; min-height: 30px; height: 30px; padding: 4px 6px; font-size: 11px; }
+.pw-simple-review .pw-normalized-fields :is(th, td) { white-space: normal; overflow-wrap: anywhere; }
+.pw-simple-review .pw-workspace-selectors { flex-wrap: nowrap; }
+.pw-simple-review .pw-workspace-selectors label { width: 170px; }
+.pw-simple-review .pw-workspace-selectors .pw-log-select-label { flex: 1 1 0; }
+.pw-simple-review :is(button, input, select, textarea):focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; }
+.pw-value-edit-dialog { width: min(1200px, calc(100vw - 40px)); max-width: none; }
+.pw-value-edit-dialog .ux-dialog-body { height: min(650px, calc(100dvh - 150px)); padding: 16px; }
+.pw-value-edit-layout { height: 100%; min-height: 0; display: grid; grid-template-columns: minmax(0, 1fr) minmax(0, 1fr); gap: 18px; }
+.pw-value-edit-layout > section { display: flex; flex-direction: column; gap: 10px; min-height: 0; min-width: 0; }
+.pw-value-edit-layout h3 { margin: 0; font-size: 13px; }
+.pw-value-edit-form > .pw-field-expectation-editor { flex: 1 1 0; display: flex; flex-direction: column; min-height: 0; }
+.pw-value-edit-form .pw-expectation-value { flex: 1 1 0; min-height: 0; display: flex; flex-direction: column; }
+.pw-value-edit-form .pw-expectation-value > textarea { flex: 1 1 0; height: 100%; min-height: 90px; max-height: none; }
+.pw-value-edit-form .pw-pair-editor { flex: 1 1 0; min-height: 80px; overflow: auto; align-content: start; gap: 9px; padding: 3px; }
+.pw-value-edit-form .pw-pair-row { gap: 8px; }
+.pw-value-edit-form .pw-pair-row label { display: grid; gap: 5px; min-width: 0; font-size: 11px; }
+.pw-value-edit-form .pw-pair-row input { width: 100%; min-width: 0; }
+@media (max-width: 900px) {
+  .pw-simple-topline { flex-wrap: wrap; }
+  .pw-simple-review .pw-workspace-selectors { flex-wrap: wrap; }
+  .pw-simple-review .pw-workspace-selectors label { flex: 1 1 130px; }
+  .pw-simple-advanced-tools { justify-content: flex-start; }
+}
+@media (max-width: 650px) {
+  .pw-simple-progress { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+  .pw-viewport-workbench .pw-simple-progress button { min-height: 36px; display: flex; padding: 6px 8px; font-size: 11px; }
+  .parser-workbench.pw-viewport-workbench { height: auto; min-height: var(--pw-workspace-height, 720px); }
+  .pw-viewport-workbench > .pw-simple-review { flex: none; }
+  .pw-simple-review > .pw-focus-compare { grid-template-columns: minmax(0, 1fr); flex: none; }
+  .pw-simple-review .pw-compare-pane { height: 460px; min-height: 460px; }
+  .pw-simple-review .pw-v2-fields { height: 540px; min-height: 540px; }
+  .pw-simple-review .pw-workspace-footer { flex-wrap: wrap; }
+  .parser-log-groups-workspace { grid-template-columns: minmax(0, 1fr); }
+  .parser-log-group-board, .parser-group-source { min-height: 340px; }
+  .pw-value-edit-dialog { width: calc(100vw - 24px); }
+  .pw-value-edit-layout { grid-template-columns: minmax(0, 1fr); grid-template-rows: minmax(150px, .7fr) minmax(280px, 1.3fr); overflow: auto; }
+}
+@media (max-height: 820px) and (min-width: 900px) {
+  .pw-simple-review { gap: 7px; }
+  .pw-simple-review .pw-focus-compare > .pw-compare-pane { padding-top: 8px; padding-bottom: 8px; }
+  .pw-simple-topline h2 { font-size: 15px; }
+  .pw-simple-groups { max-height: 74px; padding: 6px 9px; }
+  .pw-simple-checks { padding: 4px 8px; gap: 4px; }
+  .pw-simple-check { font-size: 11px; }
+  .pw-simple-check button { height: 24px; min-height: 24px; padding: 2px 6px; }
+  .pw-simple-log-confirm { padding-top: 3px; }
+  .pw-simple-log-confirm button { min-height: 28px; padding: 4px 9px; font-size: 11px; }
+  .pw-simple-review .pw-field-summary tbody { grid-template-columns: repeat(6, minmax(0, 1fr)); }
+  .pw-simple-review .pw-field-summary tbody > tr { grid-template-columns: minmax(0, 1fr); grid-template-rows: 22px; height: 32px; min-height: 0; padding: 4px 5px; overflow: hidden; }
+  .pw-simple-review .pw-field-summary tbody > tr > td:last-child { display: none; }
+  .pw-simple-review .pw-field-summary tbody > tr > th { min-height: 0; height: 22px; display: flex; align-items: center; }
+  .pw-simple-review .pw-field-summary .text-button { white-space: nowrap; overflow: hidden; text-overflow: ellipsis; max-width: 100%; font-size: 10px; }
+  .pw-simple-review .pw-field-summary tbody > tr > td:nth-child(2) { display: none; }
+}

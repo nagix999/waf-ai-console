@@ -143,22 +143,30 @@ before extraction settings are generated. Each log can move to a compatible
 vendor group using drag and drop or a keyboard-accessible dropdown. The group
 board never includes held-out cases. Moving a log invalidates the draft rule
 and scope/framing confirmations of both affected groups; unchanged groups and
-original payloads remain intact. Saving grouping is a separate explicit user
-action and never generates rules or approves extraction values automatically.
+original payloads remain intact. The Create parser action saves group changes,
+then opens explicit model-transfer consent. Saving alone never calls a model
+or approves extraction values automatically.
 
 Model choice and explicit raw-data transfer confirmation are shown after source
 selection, before the first grouping model request. Canceling leaves the source
 selection saved and the group board available without a model call. Generated
 grouping appears in place, not inside a modal the user must reopen. Successful
 rule generation leads directly to the source/extracted-value comparison.
-Group membership and names are edited only on the Log groups screen. The
-secondary Parsing settings dialog retains extraction options, scope/framing
-confirmations, prepared-group selection, regeneration and technical records,
-but never duplicates group creation, reassignment or AI regrouping controls.
+Group membership and names are edited only on the Organize groups screen.
+Review extraction shows short scope/framing confirmations beside source and
+extracted values, visible group checkboxes, and contextual Retry actions.
+The optional Advanced edit dialog contains technical matching/extraction edits,
+not mandatory approvals. No separate settings-selection or confirmation-save
+screen is needed. Per-log confirmation records only human-reviewed extracted
+values with valid source spans; it never infers absent or uncollected fields.
 
 Extraction inspection and the held-out check share one comparison workspace.
-"Check other logs" opens the explicit lock confirmation and performs the actual
-validation request, rather than navigating to a duplicate validation page.
+"Check other logs" opens the explicit lock confirmation, saves the visible
+selected group IDs if needed, and validates using the returned revision. These
+remain distinct revision-fenced operations, not a claimed atomic transaction.
+Check results appears only after the check; held-out raw stays hidden until
+the server locks the rules. Failed groups remain available for new improvement
+work without dropping their baseline or cross-format regression checks.
 Historical validation URLs remain readable; they do not bypass the lock gate.
 Original/reference verdict isolation, internal vLLM authorization,
 explicit transmission confirmation, egress checks, call slots and lease/revision
@@ -172,15 +180,45 @@ The UI places preview before held-out validation. The validation endpoint can
 also perform those authoring checks directly; it never skips qualification or
 human scope/framing confirmation gates.
 
-New jobs freeze `rule_contract_version=3` in the encrypted request. Older jobs
-without this field retain their previous authoring instructions; unknown contract
-versions fail closed. Models identify structural roles across the already
-admitted authoring samples. Bounded, authoring-only observations highlight known
-stored separator forms (`#015#012`, `#012`, `/@/`) without copying HTTP values
-into diagnostics. The schema also allows other exact literal tokens proposed
-by the model. Observations are suggestions, never proof of framing or approval.
+New jobs freeze `rule_contract_version=4` in the encrypted request. Contract 3
+and older jobs without this field retain their previous instructions and
+observation helpers; unknown contract versions fail closed. The runtime engine,
+rule schema and historical artifact hashes are unchanged.
+
+Before grouping and rule generation, bounded code and fixed HTTP regular
+expressions inspect the already-admitted authoring samples. They distinguish
+actual CRLF/LF, literal `\r\n`/`\n`, `#015#012`, `#012` and exact `/@/` framing,
+including surrounding spaces such as ` /@/ `. Actual HTTP lines take precedence
+over lookalike body text. Whitespace is preserved, not trimmed, and unsupported
+control-character framing is not suggested. These observations are candidates,
+never proof of framing, collection scope or approval.
+
+`format_observations.request_candidates` supplies request-local case IDs,
+method, request target, path, HTTP version and header name/value candidates with
+original Unicode character spans. JSON string values are explicitly identified
+as decoded representations; their spans still point to the original JSON
+tokens. Custom headers and duplicates retain source order. Multipart part
+headers and header-looking body lines are not promoted to HTTP headers. An
+unobserved HTTP version or body boundary is not invented.
+
+Code candidates contain unmasked request data and may only enter the existing
+encrypted request/response history and the same authorized internal model
+input. They must never enter plaintext diagnostics, logs or metrics. The
+content-free layout hints remain separately bounded at 4 KiB; the combined
+optional pre-analysis block is at most 12 KiB, 16 candidates and 12 headers per
+candidate. Values over 512 characters are explicitly omitted, never truncated
+into a new value. Limits, coverage and omissions are indicated. Context-budget
+fallback can omit the optional block, never the original selected samples.
+Only authoring inputs are inspected; held-out inputs and reference verdicts do
+not enter this stage. New candidates do not approve an extraction answer or
+generate executable code and do not add model calls to ordinary analysis.
+
+The model compares the observations with the original samples and proposes a
+declarative rule. The unchanged code-based reader then checks that proposal.
+The schema also allows other exact literal tokens proposed by the model.
 The UI displays the proposed separator and end marker beside the raw source,
-with confirmed/draft state; rule execution still requires held-out checks and
+including quoted whitespace/backslashes, with confirmed/draft state. Rule
+execution still requires human scope/framing confirmation, held-out checks and
 the existing official evaluation and Production Review path.
 
 Complete group proposals and failures are encrypted, not written into plaintext
@@ -250,6 +288,21 @@ audit and no-store requirements.
 - V2 group confirmation accepts explicit unclassified_case_ids and independent
   scope/framing confirmations. Changing group membership clears confirmations;
   save the new membership before confirming its scope again.
+  Editing another group preserves server-owned generation progress for exact
+  unchanged declarations. An omitted, previously rejected proposal may be
+  retained only with its failed status; it never becomes a prepared rule.
+  Changes to the rule, scope, framing, confirmations, vendor, membership or
+  target do not inherit that old generation progress.
+- POST sessions/{id}/groups/{group_id}/confirmation accepts expected_revision
+  plus required strict boolean scope and framing. It reviews only that exact
+  saved declaration, without replacing group membership, rule definitions,
+  generation progress, other approvals or the selected groups. An actual
+  approval change clears preview and validation; submitting the same approval
+  is a no-op. The response is the usual session detail, and local preview can
+  be requested with its returned revision. Missing/unprepared groups, v1
+  sessions, active jobs, stale revisions and locked rules are rejected. This
+  human action never confirms expected extraction values, calls a model,
+  opens held-out source or applies to Production.
 - Generation optionally accepts group_ids to retry only selected formats.
 - POST sessions/{id}/selection accepts expected_revision and nonempty,
   duplicate-free selected_group_ids for prepared groups. Unknown or failed
@@ -284,14 +337,16 @@ positions. Field selection and search scroll only their source pane; unchanged
 refreshes preserve reading positions. Display never changes the frozen payload
 or source positions. Technical job/rule records keep display-only paging.
 The source chooser is a short wizard. Group editing has its own URL so browser
-navigation can return to it; technical format settings and job details remain
-available in secondary modal views. Refreshes retain the selected case and field.
+navigation can return to it. Scope and device notation corrections use small
+focused dialogs; JSON and regex editing remains optional in Advanced edit.
+Changing a declaration invalidates its human approval and the check. Unchanged
+groups retain their generation metadata, including rejected proposals that
+remain failed, not eligible rules. Refreshes retain the selected case and field;
+stale technical drafts cannot overwrite newer saved revisions.
 
-Offline verification commands include `node scripts/parser-workbench-v2-smoke.mjs`
-for source links, layout and holdout handling, and
-`node scripts/parser-workbench-partial-smoke.mjs` for partial generation,
-confirmed expectations, candidate saving and isolated failed-format retry.
-`node scripts/parser-workbench-body-text-smoke.mjs` checks full plain-text and
-multipart body display, verified source links and confirmed versus draft scope.
-Run these from frontend with the existing development browser. They use only
-synthetic API fixtures and do not contact a service, model or operational DB.
+Run `node scripts/parser-simple-flow-smoke.mjs` from frontend with the existing
+development browser for the current creation flow, source links, partial
+generation, explicit confirmations, held-out locking, checks and candidate
+saving. It uses synthetic API fixtures only and does not contact a service,
+model or operational DB. Earlier parser-workbench browser scripts preserve
+historical screen assumptions and are not the verification command for this UI.

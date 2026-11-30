@@ -95,6 +95,7 @@ export function parserWorkbenchError(error, english = false) {
     parser_workbench_preview_required: ["수정한 규칙의 추출 미리보기를 먼저 실행하세요.", "Preview extraction with the edited rules first."],
     parser_uncollected_not_confirmed: ["해당 형식의 수집 범위를 먼저 확인하세요. 없는 필드를 미수집으로 단정할 수 없습니다.", "Confirm the collection scope first. A missing field does not prove it was not collected."],
     parser_generated_rules_required: ["미분류 입력과 규칙이 없는 형식을 정리한 뒤 검증하세요.", "Resolve unclassified inputs and formats without rules before validation."],
+    parser_group_not_found: ["선택한 그룹이 없습니다. 새로고침한 뒤 다시 선택하세요.", "The selected group no longer exists. Refresh and select it again."],
     parser_generation_selection_empty: ["다시 제안할 형식을 선택하거나 현재 초안의 추출 결과를 확인하세요.", "Select a format to propose again, or review extraction with the current drafts."],
     parser_rule_selection_invalid: ["현재 작업에서 생성에 성공한 형식을 선택하세요.", "Choose successfully generated formats in this work."],
     parser_improvement_source_invalid: ["이전 작업을 다시 연 뒤 새 개선 작업을 시작하세요.", "Reopen the prior work, then start a new improvement."],

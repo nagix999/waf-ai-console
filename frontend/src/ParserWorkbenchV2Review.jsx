@@ -3,9 +3,11 @@ import { useConsolePreferences } from "./consolePreferences.jsx";
 import Dialog from "./Dialog.jsx";
 import ParserSourcePager from "./ParserSourcePager.jsx";
 import ParserSourceViewer from "./ParserSourceViewer.jsx";
+import ParserPairEditor from "./ParserPairEditor.jsx";
 import { ParserFramingSummary } from "./ParserRuleEditor.jsx";
 import { WORKBENCH_FIELDS, expectationDraft, expectationPayload, parserFieldValue, parserValueText } from "./parserWorkbench.js";
 import { NORMALIZATION_FIELDS, FIELD_STATE_WORDS, SCOPE_WORDS, workbenchV2Cases, groupForCase, ruleName, caseSelection, normalizationState, proposedFieldSpans, actualFieldSpans, explicitUncollected, confirmedExcludedSpans, fixedRuleFailure, latestGroupProposal } from "./parserWorkbenchV2.js";
+import ParserReadReview from "./ParserReadReview.jsx";
 
 export function RuleStageChecks({ diagnostic }) {
   const { locale } = useConsolePreferences(), w = (ko, en) => locale === "en" ? en : ko;
@@ -17,43 +19,59 @@ export function RuleStageChecks({ diagnostic }) {
   })}<div data-result={diagnostic.source?.valid === true ? "passed" : "unknown"}><span className="pw-stage-dot" aria-hidden="true" /><strong>{w("원문 위치", "Source positions")}</strong><span>{diagnostic.source?.valid === true ? w("검사 통과", "Check passed") : w("확인 필요", "Needs confirmation")}</span></div></div>;
 }
 
-function FieldExpectation({ item, field, group, expectation, value, busy, onSave }) {
+function FieldExpectation({ item, field, group, expectation, value, busy, onSave, open = false, onClose }) {
   const { locale } = useConsolePreferences(), w = (ko, en) => locale === "en" ? en : ko;
   const [editing, setEditing] = useState(false), [draft, setDraft] = useState({ state: "unknown", text: "" }), [error, setError] = useState("");
   const expectationKey = JSON.stringify(expectation?.fields || {});
   useEffect(() => { setEditing(false); setError(""); setDraft(expectationDraft(expectation?.fields, { allowUncollected: true })[field]); }, [item.case_id, field, expectationKey]);
+  useEffect(() => {
+    if (!open) return;
+    setEditing(true);
+    if ((!expectation?.fields?.[field] || expectation.fields[field].state === "unknown") && value != null) {
+      // Visible editable draft only: keep unknown until the user chooses and
+      // submits a confirmation state. Merely opening Edit never saves a value.
+      setDraft({ state: "unknown", text: typeof value === "string" ? value : JSON.stringify(value, null, 2), copied: true });
+    }
+  }, [open, item.case_id, field]);
   const canUncollected = explicitUncollected(group, field) || field !== "body" && item.role === "holdout" && item.field_states?.[field] === "uncollected";
   async function save(event) {
     event.preventDefault(); setError("");
+    if (busy || draft.state === "unknown" && (!expectation?.fields?.[field] || expectation.fields[field].state === "unknown")) return;
     const complete = { ...expectationDraft(expectation?.fields, { allowUncollected: true }), [field]: draft };
     let fields;
     try { fields = expectationPayload(complete, { allowUncollected: true }); }
-    catch { setError(w("헤더와 쿼리는 name/value 배열로 입력하세요.", "Enter headers and query as name/value arrays.")); return; }
-    if (await onSave([{ case_id: item.case_id, fields }])) setEditing(false);
+    catch { setError(w("이름과 값을 모두 문자로 입력하세요. 같은 항목이 반복되면 별도 행으로 남겨 주세요.", "Enter text names and values. Keep repeated items in separate rows.")); return; }
+    if (await onSave([{ case_id: item.case_id, fields }])) { setEditing(false); onClose?.(); }
   }
   const confirmed = expectation?.fields?.[field];
-  if (!editing) return <div className="pw-field-expectation-summary"><span>{w("기대값", "Expected value")}: {confirmed && confirmed.state !== "unknown" ? w("확인됨", "Confirmed") : w("미확인", "Not confirmed")}</span><button type="button" className="text-button" disabled={busy} onClick={() => setEditing(true)}>{w("원문과 대조해 확인", "Review against source")}</button></div>;
+  if (!editing) return <div className="pw-field-expectation-summary"><span>{confirmed && confirmed.state !== "unknown" ? w("확인한 값 있음", "Reviewed value saved") : w("아직 확인하지 않은 값", "Not reviewed yet")}</span><button type="button" className="text-button" disabled={busy} onClick={() => setEditing(true)}>{w("수정", "Edit")}</button></div>;
   return <form className="pw-field-expectation-editor" onSubmit={save}>
     <div className="pw-field-expectation-heading">
-      <label>{w("기대값 상태", "Expectation state")}<select value={draft.state} disabled={busy} onChange={event => setDraft(current => ({ ...current, state: event.target.value }))}>
+      <label>{w("원문에서 확인한 내용", "What the source shows")}<select value={draft.state} disabled={busy} onChange={event => setDraft(current => ({ ...current, state: event.target.value }))}>
         <option value="unknown">{w("미확인", "Not confirmed")}</option>
         <option value="present">{w("값을 확인함", "Value confirmed")}</option>
         <option value="absent">{w("수집된 구간에 없음 확인", "Confirmed absent in collected content")}</option>
         {(canUncollected || draft.state === "uncollected") && <option value="uncollected" disabled={!canUncollected}>{w("수집 대상 아님 확인", "Confirmed outside collection scope")}</option>}
       </select></label>
-      <button type="button" className="text-button" disabled={busy || value == null} onClick={() => setDraft({ state: "unknown", text: typeof value === "string" ? value : JSON.stringify(value, null, 2), copied: true })}>{w("추출값으로 초안 채우기", "Draft from extracted value")}</button>
+      <button type="button" className="text-button" disabled={busy || value == null} onClick={() => setDraft({ state: "unknown", text: typeof value === "string" ? value : JSON.stringify(value, null, 2), copied: true })}>{w("읽은 값 채우기", "Copy extracted value")}</button>
     </div>
     {(draft.state === "present" || draft.copied) && <div className="pw-expectation-value">
-      <span>{w("기대 추출값", "Expected extraction")}</span>
-      <textarea aria-label={w("기대 추출값", "Expected extraction")} spellCheck={false} rows={3} disabled={busy} value={draft.text} onChange={event => setDraft(current => ({ ...current, text: event.target.value }))} />
+      <span>{w("원문에서 확인한 값", "Value verified in the source")}</span>
+      {["headers", "query"].includes(field) ? <ParserPairEditor text={draft.text} disabled={busy} onChange={text => setDraft(current => ({ ...current, text }))} />
+        : <textarea aria-label={w("기대 추출값", "Expected extraction")} spellCheck={false} rows={3} disabled={busy} value={draft.text} onChange={event => setDraft(current => ({ ...current, text: event.target.value }))} />}
     </div>}
-    <p className="pw-inline-note">{w("원문과 대조한 뒤 확인 상태를 선택하세요. 복사만으로 정답이 되지 않습니다.", "Compare with the source, then choose a confirmation state. A copied value is not automatically correct.")}</p>
+    <p className="pw-inline-note">{w("원문에서 확인한 값을 기록합니다. 파서 자체는 바뀌지 않습니다. 복사한 값도 원문과 대조하세요.", "Record the value verified in the source. This does not change the parser. Check copied values against the source too.")}</p>
+    {draft.state === "unknown" && (!confirmed || confirmed.state === "unknown") && <p className="pw-inline-note">{w("위에서 원문에 값이 있는지 먼저 선택하세요.", "First select whether the value is present in the source.")}</p>}
     {error && <p className="error" role="alert">{error}</p>}
-    <div className="parser-actions"><button type="submit" className="secondary" disabled={busy}>{w("이 필드 확인 저장", "Save this field")}</button><button type="button" className="text-button" disabled={busy} onClick={() => setEditing(false)}>{w("취소", "Cancel")}</button></div>
+    <div className="parser-actions"><button type="submit" className="secondary" disabled={busy || draft.state === "unknown" && (!confirmed || confirmed.state === "unknown")}>{draft.state === "unknown" && confirmed && confirmed.state !== "unknown" ? w("이 항목 확인 취소", "Clear this field review") : w("이 값으로 저장", "Save this value")}</button><button type="button" className="text-button" disabled={busy} onClick={() => { setEditing(false); onClose?.(); }}>{w("취소", "Cancel")}</button></div>
   </form>;
 }
 
-export default function ParserWorkbenchV2Review({ session, busy, validation: separateValidation = false, unified = false, onPreview, onSaveExpectation, onValidate, onSaveCandidate, onManageFormats, onManageGroups, onJobs, onContinue, onBack }) {
+export default function ParserWorkbenchV2Review(props) {
+  return props.unified ? <ParserReadReview {...props} FieldExpectation={FieldExpectation} RuleStageChecks={RuleStageChecks} /> : <LegacyParserWorkbenchV2Review {...props} />;
+}
+
+function LegacyParserWorkbenchV2Review({ session, busy, validation: separateValidation = false, unified = false, onPreview, onSaveExpectation, onValidate, onSaveCandidate, onManageFormats, onManageGroups, onJobs, onContinue, onBack }) {
   const { locale } = useConsolePreferences(), english = locale === "en", w = (ko, en) => english ? en : ko;
   const validation = unified ? session.rules_locked === true : separateValidation;
   const [selected, setSelected] = useState(""), [field, setField] = useState("body"), [filter, setFilter] = useState("all"), [search, setSearch] = useState(""), [displayMode, setDisplayMode] = useState("proposed"), [format, setFormat] = useState(""), [vendor, setVendor] = useState("");

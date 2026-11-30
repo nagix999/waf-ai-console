@@ -8,8 +8,8 @@ export function ParserFramingSummary({ framing, confirmed = false }) {
   const line = framing.kind === "capture_layout" ? framing.line_separator : framing.kind === "reserved_separator" ? framing.value : null;
   const terminal = framing.kind === "capture_layout" ? framing.terminal_marker : framing.kind === "terminal_marker" ? framing.value : null;
   return <div className="pw-framing-summary" role="group" aria-label={w("수집 표기 검토", "Review capture notation")}>
-    {line && <span>{w("줄/필드 구분", "Line/field separator")} <code>{line}</code></span>}
-    {terminal && <span>{w("끝 표시", "End marker")} <code>{terminal}</code></span>}
+    {line && <span>{w("줄/필드 구분", "Line/field separator")} <code>{JSON.stringify(line)}</code></span>}
+    {terminal && <span>{w("끝 표시", "End marker")} <code>{JSON.stringify(terminal)}</code></span>}
     <span className="pw-framing-confirmation">{confirmed ? w("확인됨", "Confirmed") : w("확인 전", "Not confirmed")}</span>
   </div>;
 }
@@ -20,8 +20,8 @@ export function ParserCaptureLayoutFields({ framing, scope, onChange }) {
     <div className="pw-field-pair"><label>{w("줄/필드 구분 표기", "Line/field separator")}<input maxLength={64} spellCheck={false} autoComplete="off" value={framing.line_separator ?? ""} onChange={event => onChange({ ...framing, line_separator: event.target.value || null })} placeholder={w("예: #015#012", "e.g. #015#012")} /></label>
       <label>{w("끝 표시", "End marker")}<input maxLength={256} spellCheck={false} autoComplete="off" value={framing.terminal_marker ?? ""} onChange={event => onChange({ ...framing, terminal_marker: event.target.value || null })} placeholder={w("예: /@/", "e.g. /@/")} /></label></div>
     <p className="pw-inline-note">{scope === "body_only"
-      ? w("본문 전용에서는 끝 표시만 지정하세요. 본문의 줄/필드 구분 표기는 바꾸지 않습니다.", "For body-only content, specify only an end marker. Do not replace line/field notation within the body.")
-      : w("모델이 제안한 표기를 원문과 대조하세요. 이 로그 형식에서 장비가 붙인 구분 표기로 확인한 뒤 처리합니다. 끝 표시는 있을 때만 제외합니다.", "Compare the model's proposed notation with the source. Process it only after confirming it is device-added framing for this log format. Remove an end marker only when present.")}</p>
+      ? w("본문 전용에서는 끝 표시만 지정하세요. 본문의 줄/필드 구분 표기는 바꾸지 않습니다. ' /@/ '의 앞뒤 공백도 설정의 일부입니다.", "For body-only content, specify only an end marker. Do not replace line/field notation within the body. Leading and trailing spaces in ' /@/ ' are part of the setting.")
+      : w("장비가 붙인 구분 표기로 확인한 뒤 처리합니다. 실제 줄바꿈은 별도 표기가 필요 없고, 문자 \\r\\n은 역슬래시까지, ' /@/ '는 앞뒤 공백까지 입력하세요. 끝 표시는 있을 때만 제외합니다.", "Confirm the notation is device-added framing for this log format. Actual line breaks need no separator token. Preserve the backslashes in literal \\r\\n and the spaces in ' /@/ '. Remove an end marker only when present.")}</p>
   </div>;
 }
 

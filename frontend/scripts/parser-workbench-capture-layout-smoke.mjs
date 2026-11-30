@@ -89,7 +89,7 @@ try {
     assert.ok(geometry.scrollWidth <= geometry.width && geometry.scrollHeight <= geometry.height + 2, JSON.stringify(geometry));
   };
   await refresh();
-  assert.deepEqual(await notation().locator("code").allTextContents(), [separator, terminal], "Both model-proposed tokens must be visible without opening technical JSON");
+  assert.deepEqual(await notation().locator("code").allTextContents(), [JSON.stringify(separator), JSON.stringify(terminal)], "Both model-proposed tokens must be visible without opening technical JSON");
   assert.match(await notation().innerText(), /확인 전/);
   assert.equal(await raw().textContent(), populatedRaw, "Encoded separators and terminal marker must remain in immutable raw text");
   assert.equal(await extracted().textContent(), body, "Proposed body removes only server-confirmed framing, not literal body /@/");
@@ -175,7 +175,7 @@ try {
   await page.getByRole("button", { name: "파싱 설정", exact: true }).click();
   const formats = page.getByRole("dialog", { name: "파싱 설정", exact: true }); await formats.waitFor();
   await formats.getByRole("combobox", { name: "로그 그룹", exact: true }).selectOption("layout-populated");
-  assert.deepEqual(await formats.locator(".pw-framing-summary code").allTextContents(), [separator, terminal]);
+  assert.deepEqual(await formats.locator(".pw-framing-summary code").allTextContents(), [JSON.stringify(separator), JSON.stringify(terminal)]);
   await formats.getByRole("button", { name: "고급 편집", exact: true }).click();
   await formats.getByRole("button", { name: "3. 수집 범위와 경계", exact: true }).click();
   const layout = formats.getByRole("combobox", { name: "수집 경계 처리", exact: true });

@@ -8,7 +8,7 @@ import "./parserLogGroups.css";
 
 const DRAG_TYPE = "application/x-waf-parser-group-log";
 
-export default function ParserLogGroups({ session, busy = false, profiles = [], onDirty, onModel, onConfirm, onContinue, draftStore }) {
+export default function ParserLogGroups({ session, busy = false, profiles = [], onDirty, onModel, onConfirm, onBuildParser, onContinue, draftStore }) {
   const { locale } = useConsolePreferences(), w = (ko, en) => locale === "en" ? en : ko;
   const cases = useMemo(() => parserAuthoringCases(session), [session]);
   const incomingGroups = useMemo(() => parserLogGroupDraft(session), [session]);
@@ -27,7 +27,8 @@ export default function ParserLogGroups({ session, busy = false, profiles = [], 
   const current = cases.find(item => item.case_id === selected) || cases[0];
   const unclassified = parserLogGroupMembers(groups, cases, UNCLASSIFIED_PARSER_GROUP);
   const ready = parserLogGroupsReady(groups, cases), needsSave = dirty || session.groups_confirmed !== true;
-  const prepared = groups.length > 0 && groups.every(group => group.rule && group.generation_status !== "failed");
+  const preparedCount = groups.filter(group => group.rule && group.generation_status !== "failed").length;
+  const prepared = groups.length > 0 && preparedCount === groups.length;
   const canModel = !readOnly && !dirty && profiles.length > 0 && Boolean(onModel);
 
   function adopt(snapshot) {
@@ -103,7 +104,7 @@ export default function ParserLogGroups({ session, busy = false, profiles = [], 
   }
   async function save() {
     if (readOnly || !ready || !needsSave || !onConfirm) return;
-    const payload = parserLogGroupsPayload(groups, cases);
+    const payload = parserLogGroupsPayload(groups, cases, { preserveFailedDeclarations: true });
     pendingSave.current = true; setSaving(true); setNotice("");
     try {
       if (await onConfirm(payload.groups, payload.unclassified)) {
@@ -117,6 +118,17 @@ export default function ParserLogGroups({ session, busy = false, profiles = [], 
     } catch { setNotice(w("그룹을 저장하지 못했습니다. 옮긴 내용은 화면에 남아 있습니다.", "Groups were not saved. Your moves remain on this screen.")); }
     finally { pendingSave.current = false; setSaving(false); }
   }
+  async function build() {
+    if (readOnly || !ready || !onBuildParser) return;
+    const payload = needsSave ? parserLogGroupsPayload(groups, cases, { preserveFailedDeclarations: true }) : null;
+    pendingSave.current = true; setSaving(true); setNotice("");
+    try {
+      if (await onBuildParser(payload?.groups, payload?.unclassified)) {
+        draftStore?.delete?.(session.id); setDirty(false); setStale(false);
+        if (latest.current.key !== accepted.current.key) adopt(latest.current);
+      }
+    } finally { pendingSave.current = false; setSaving(false); }
+  }
   function renderCard(group) {
     const id = group?.group_id || UNCLASSIFIED_PARSER_GROUP, rows = group ? parserLogGroupMembers(groups, cases, id) : unclassified;
     const name = group?.name || w("미분류", "Unclassified");
@@ -127,6 +139,8 @@ export default function ParserLogGroups({ session, busy = false, profiles = [], 
         onChange={event => update(groups.map(row => row.group_id === id ? { ...row, name: event.target.value } : row))} /> : <h3>{w("미분류", "Unclassified")}</h3>}<span>{rows.length}{w("건", " logs")}</span>
         {group && !rows.length && <button type="button" className="text-button" disabled={readOnly} aria-label={w(`${name} 빈 그룹 삭제`, `Delete empty group ${name}`)} onClick={() => update(groups.filter(row => row.group_id !== id))}>{w("삭제", "Delete")}</button>}</div>
       <p className="parser-log-group-vendor">{group ? group.waf_vendor || w("첫 로그의 벤더로 정해집니다.", "The first log sets the vendor.") : w("다른 그룹으로 옮기거나 미분류로 남길 수 있습니다.", "Move these logs into a group or leave them unclassified.")}</p>
+      {group && <div className="parser-group-build-status"><span>{group.generation_status === "failed" ? w("생성 실패", "Generation failed") : group.rule ? w("파서 생성됨", "Parser created") : w("아직 파서 없음", "No parser yet")}</span>
+        {group.generation_status === "failed" && <button type="button" className="text-button" disabled={!canModel} onClick={() => onModel("generate", [id])}>{w("다시 시도", "Retry")}</button>}</div>}
       <ul className="parser-log-group-rows">{rows.map(item => <li key={item.case_id} className={`parser-group-log${current?.case_id === item.case_id ? " is-selected" : ""}`} data-case-id={item.case_id} draggable={!readOnly}
         onDragStart={event => startDrag(event, item)} onDragEnd={() => { drag.current = null; setOver(null); }}>
         <button type="button" className="parser-group-log-select" title={item.case_name || undefined} aria-pressed={current?.case_id === item.case_id} onClick={() => setSelected(item.case_id)}><span className="parser-group-drag-handle" aria-hidden="true">⠿</span><span>{item.case_name || w("이름 없는 로그", "Unnamed log")}</span></button>
@@ -136,7 +150,7 @@ export default function ParserLogGroups({ session, busy = false, profiles = [], 
     </section>;
   }
   return <section className="parser-log-groups" aria-label={w("로그 그룹 나누기", "Organize log groups")} aria-busy={busy || saving}>
-    <header className="parser-log-groups-title"><div><h2>{w("비슷한 로그를 함께 묶어 주세요", "Group logs that look alike")}</h2><p>{w("드래그하거나 로그 옆에서 그룹을 고르세요. 그룹을 바꾸면 해당 그룹의 파싱 설정을 다시 만듭니다.", "Drag a log or choose its group beside it. Moving logs requires new parsing settings for the affected groups.")}</p></div><div className="parser-actions">
+    <header className="parser-log-groups-title"><div><h2>{w("비슷한 로그를 함께 묶어 주세요", "Group logs that look alike")}</h2><p>{w("그룹마다 파서를 하나 만듭니다. 잘못 묶인 로그만 드래그하거나 옆의 그룹을 바꿔 주세요.", "Each group gets one parser. Drag a misplaced log or choose another group beside it.")}</p></div><div className="parser-actions">
       {groups.length > 0 && <button type="button" className="secondary" disabled={!canModel} onClick={() => onModel("discover")}>{w("AI로 다시 묶기", "Regroup with AI")}</button>}
       <button type="button" className="secondary" disabled={readOnly || groups.length >= PARSER_LOG_GROUP_LIMIT} onClick={addGroup}>{w("새 그룹", "New group")}</button></div></header>
     {locked && <p className="parser-group-notice">{w("검증을 위해 고정한 그룹입니다. 원문은 확인할 수 있지만 그룹은 바꿀 수 없습니다.", "These groups are locked for validation. You can review the source but cannot change grouping.")}</p>}
@@ -151,13 +165,12 @@ export default function ParserLogGroups({ session, busy = false, profiles = [], 
       <ParserSourceViewer value={current?.raw_payload} label={w("선택한 로그 원문", "Selected log source")} resetKey={current?.case_id} searchable />
       <p>{w("원문은 바꾸지 않습니다. 별도 검증용 로그는 여기서 보여주지 않습니다.", "The source is unchanged. Separate validation logs are not shown here.")}</p></section></div>
     <footer className="parser-log-groups-footer"><div><span>{w("선택한 로그", "Selected logs")} <strong>{cases.length}</strong></span><span>{w("그룹", "Groups")} <strong>{groups.length}</strong></span><span>{w("미분류", "Unclassified")} <strong>{unclassified.length}</strong></span>
-      {dirty ? <span>{w("변경 내용 저장 필요", "Unsaved changes")}</span> : session.groups_confirmed && <span>{w("그룹 확인됨", "Groups confirmed")}</span>}
+      {dirty ? <span>{w("파서를 만들 때 그룹 변경도 저장됩니다.", "Group changes are saved when you create the parser.")}</span> : session.groups_confirmed && <span>{w("그룹 확인됨", "Groups confirmed")}</span>}
+      {preparedCount > 0 && <span>{w(`${groups.length}개 그룹 중 ${preparedCount}개 생성됨`, `${preparedCount} of ${groups.length} groups created`)}</span>}
       {groups.some(group => !group.case_ids.length) && <span>{w("빈 그룹은 로그를 넣거나 삭제하세요.", "Add logs to empty groups or delete them.")}</span>}
-    </div><div className="parser-actions">{!groups.length ? <button type="button" className="primary" disabled={!canModel} onClick={() => onModel("discover")}>{w("AI로 비슷한 로그 묶기", "Group similar logs with AI")}</button>
-      : needsSave ? <button type="button" className="primary" disabled={readOnly || !ready} onClick={save}>{w("그룹 확인하고 저장", "Confirm and save groups")}</button>
-        : prepared && onContinue ? <button type="button" className="primary" disabled={busy || saving || stale} onClick={onContinue}>{w("추출 결과 보기", "View extraction results")} →</button>
-          : <button type="button" className="primary" disabled={!canModel || !ready} onClick={() => onModel("generate")}>{w("이 그룹으로 파싱 설정 만들기", "Create parsing settings for these groups")} →</button>}
-      {(!prepared || needsSave) && groups.some(group => group.rule && group.generation_status !== "failed") && onContinue && <button type="button" className="secondary" disabled={busy || saving || stale || dirty || session.groups_confirmed !== true} onClick={onContinue}>{w("추출 결과 보기", "View extraction results")}</button>}
+    </div><div className="parser-actions">{!profiles.length && groups.length > 0 && needsSave && <button type="button" className="secondary" disabled={readOnly || !ready} onClick={save}>{w("그룹만 저장", "Save groups only")}</button>}{!groups.length ? <button type="button" className="primary" disabled={!canModel} onClick={() => onModel("discover")}>{w("AI로 비슷한 로그 묶기", "Group similar logs with AI")}</button>
+      : !needsSave && preparedCount > 0 && onContinue ? <button type="button" className="primary" disabled={busy || saving || stale} onClick={onContinue}>{prepared ? w("읽은 내용 확인", "Review extraction") : w(`${preparedCount}개 그룹으로 계속`, `Continue with ${preparedCount} groups`)} →</button>
+        : <button type="button" className="primary" disabled={onBuildParser ? readOnly || !ready || !prepared && !profiles.length : readOnly || !ready} onClick={onBuildParser ? build : save}>{saving ? w("저장 중…", "Saving…") : w("파서 만들기", "Create parser")} →</button>}
     </div></footer><p className="sr-only parser-group-announcement" role="status" aria-live="polite">{announcement}</p>
   </section>;
 }

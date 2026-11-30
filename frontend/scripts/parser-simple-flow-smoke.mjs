@@ -1,0 +1,266 @@
+// Real React/App and styles with synthetic, in-memory API fixtures only.
+// No service, database, live parser, model, external traffic or Production writes.
+import assert from "node:assert/strict";
+import { existsSync, readdirSync, mkdtempSync } from "node:fs";
+import { homedir, tmpdir } from "node:os";
+import { join } from "node:path";
+import { fileURLToPath, pathToFileURL } from "node:url";
+import { build } from "esbuild";
+import { parserWorkbenchV2Fixture } from "./parser-workbench-v2-fixture.mjs";
+
+const output = mkdtempSync(join(tmpdir(), "waf-parser-simple-flow-"));
+const longRaw = JSON.stringify({ message: "before /@/ after", text: '<script>window.SIMPLE_FLOW_SOURCE_EXECUTED = true</script><img src="https://external.invalid/source">', padding: "원문 보존😀 ".repeat(1100) }, null, 2);
+const offlineApi = parserWorkbenchV2Fixture({ partial: true })
+  .replace("export async function request(path,options={})", "async function originalSimpleRequest(path,options={})") + `
+v2Cases[0].raw_payload=${JSON.stringify(longRaw)};
+export async function request(path,options={}){
+ const payload=options.body?JSON.parse(options.body):{};
+ const found=path.match(/\\/groups\\/([^/]+)\\/confirmation$/);
+ if(found){
+  const s=wb.session;if(payload.expected_revision!==s.revision)v2Error('parser_workbench_revision_conflict');
+  if(s.rules_locked)v2Error('parser_holdout_rules_locked');
+  const g=s.groups.find(g=>g.group_id===decodeURIComponent(found[1]));if(!g)v2Error('parser_group_membership_invalid',422);
+  wb.writes.push({path,payload});g.format_confirmation={scope:payload.scope===true,framing:payload.framing===true};
+  s.preview=null;s.validation_summary=null;s.revision++;return v2Read();
+ }
+ return originalSimpleRequest(path,options);
+}
+`;
+const bundle = await build({
+  stdin: { contents: `import {createRoot} from 'react-dom/client';import App from './App.jsx';import './styles.css';import './console.css';import './lifecycle.css';import './r3.css';import './workspacePolish.css';createRoot(document.getElementById('root')).render(<App/>);`, loader: "jsx", resolveDir: fileURLToPath(new URL("../src", import.meta.url)) },
+  plugins: [{ name: "offline-api", setup(builder) { builder.onLoad({ filter: /\/api\.js$/ }, () => ({ contents: offlineApi, loader: "js" })); } }],
+  bundle: true, write: false, outfile: join(output, "bundle.js"), platform: "browser", format: "iife", jsx: "automatic", define: { "process.env.NODE_ENV": '"production"' }, loader: { ".md": "text", ".woff2": "dataurl" }, logLevel: "silent",
+});
+const archive = join(homedir(), ".cache/uv/archive-v0");
+const driver = process.env.PLAYWRIGHT_MODULE || readdirSync(archive).map(name => join(archive, name, "playwright/driver/package/index.mjs")).find(existsSync);
+assert.ok(driver, "Use the existing installed Playwright; never download one");
+const { chromium } = await import(pathToFileURL(driver).href);
+const browser = await chromium.launch({ executablePath: process.env.CHROMIUM_PATH || join(homedir(), ".cache/ms-playwright/chromium-1208/chrome-linux64/chrome"), headless: true, args: ["--no-sandbox"] });
+const errors = [], network = [], screenshots = [], layoutFailures = [];
+let page;
+try {
+  page = await browser.newPage({ viewport: { width: 1600, height: 1050 }, reducedMotion: "reduce" });
+  page.setDefaultTimeout(10000); page.on("pageerror", error => errors.push(error.message));
+  await page.route("**/*", route => route.request().url().split("#")[0] === "https://fixture.invalid/"
+    ? route.fulfill({ contentType: "text/html", body: '<html lang="ko"><head><meta name="viewport" content="width=device-width,initial-scale=1"></head><body><div id="root"></div></body></html>' })
+    : (network.push(route.request().url()), route.abort()));
+  await page.goto("https://fixture.invalid/");
+  await page.evaluate(() => { localStorage.setItem("waf-console-theme", "light"); localStorage.setItem("waf-console-locale", "ko"); });
+  await page.addStyleTag({ content: bundle.outputFiles.find(file => file.path.endsWith(".css")).text });
+  await page.addScriptTag({ content: bundle.outputFiles.find(file => file.path.endsWith(".js")).text });
+  await page.locator(".r3-overview").waitFor();
+  await page.evaluate(() => { location.hash = "#configure/parsers"; });
+  await page.getByRole("button", { name: "파서 만들기", exact: true }).click();
+  await page.getByRole("combobox", { name: "평가 데이터셋", exact: true }).selectOption("00000620-1111-4111-8111-111111111111");
+  await page.getByRole("combobox", { name: "고정 버전", exact: true }).selectOption("00000621-1111-4111-8111-111111111111");
+  await page.locator(".pw-input-footer").getByRole("button", { name: "다음", exact: true }).click();
+  await page.locator(".pw-source-preview .tabulator-row").first().waitFor();
+  await page.locator(".pw-input-footer").getByRole("button", { name: "다음", exact: true }).click();
+  await page.getByRole("button", { name: /^(로그 묶기|로그 선택하고 그룹 나누기|입력 고정 후 계속)$/, exact: true }).click();
+  const consent = () => page.getByRole("dialog").filter({ has: page.getByRole("combobox", { name: "검증된 내부 vLLM", exact: true }) });
+  const modelSubmit = () => consent().getByRole("button", { name: /^(그룹 나누기|로그 묶기|파서 만들기|파싱 설정 만들기)$/, exact: true });
+  const countWrites = pattern => page.evaluate(pattern => fixture.workbench.writes.filter(call => new RegExp(pattern).test(call.path)).length, pattern);
+  const snap = async name => {
+    // Allow the existing ResizeObserver workspace sizing to settle after a
+    // viewport/locale change before taking a full-page image.
+    await page.evaluate(() => new Promise(resolve => requestAnimationFrame(() => requestAnimationFrame(resolve))));
+    const path = join(output, `${name}.png`); await page.screenshot({ path, fullPage: true, animations: "disabled", timeout: 20000 }); screenshots.push(path);
+    const box = await page.evaluate(() => ({ width: innerWidth, height: innerHeight, scrollWidth: document.documentElement.scrollWidth, scrollHeight: document.documentElement.scrollHeight }));
+    if (box.scrollWidth > box.width + 2) layoutFailures.push({ name, ...box });
+    if (box.width >= 1000) {
+      if (box.scrollHeight > box.height + 2) layoutFailures.push({ name, ...box });
+      const readers = await page.locator(".pw-simple-review .pw-source-viewer pre").evaluateAll(nodes => nodes.filter(node => node.getClientRects().length > 0).map(node => ({ label: node.getAttribute("aria-label"), height: node.clientHeight })));
+      for (const reader of readers) if (reader.height < 100) layoutFailures.push({ name, ...reader });
+    }
+    const editor = await page.locator(".pw-field-expectation-editor").evaluateAll(forms => forms.filter(form => form.getClientRects().length > 0).map(form => {
+      const pair = form.querySelector(".pw-pair-row"), submit = form.querySelector('button[type="submit"]');
+      return pair && submit ? { pairBottom: pair.getBoundingClientRect().bottom, submitTop: submit.getBoundingClientRect().top } : null;
+    }).filter(Boolean));
+    for (const bounds of editor) if (bounds.pairBottom > bounds.submitTop + 2) layoutFailures.push({ name, editorOverlap: bounds });
+  };
+  async function approveModel() {
+    await consent().waitFor(); assert.equal(await modelSubmit().isDisabled(), true);
+    await consent().getByRole("combobox").selectOption("00000001-1111-4111-8111-111111111111");
+    assert.equal(await modelSubmit().isDisabled(), true, "Choosing a model alone is not raw-data transfer consent");
+    await consent().getByRole("checkbox").check(); await modelSubmit().click(); await consent().waitFor({ state: "hidden" });
+  }
+  assert.equal(await countWrites("/discover$|/generate$"), 0);
+  await approveModel();
+  const board = () => page.locator(".parser-log-groups");
+  await board().waitFor(); assert.equal(await countWrites("/discover$"), 1);
+  assert.doesNotMatch(await board().innerText(), /HELDOUT_SECRET|별도 본문 검증|별도 HTTP 검증/);
+  await snap("simple-flow-groups-Light-KR-1600");
+  // Parent implementation continues from reviewed groups with one clear action.
+  await board().getByRole("button", { name: /^파서 만들기/ }).click();
+  await consent().waitFor(); assert.equal(await countWrites("/generate$"), 0, "Opening consent never starts generation");
+  await approveModel();
+  await page.locator(".pw-focus-review").waitFor();
+  const review = () => page.locator(".pw-focus-review"), raw = () => review().locator('pre[aria-label="선택한 payload 원문"]');
+  assert.equal(await countWrites("/generate$"), 1);
+  assert.equal(await page.getByRole("dialog", { name: "파싱 설정", exact: true }).count(), 0, "Normal review never requires a hidden settings modal");
+  assert.doesNotMatch(await review().innerText(), /확인할 설정 선택|완료하지 못한 설정 다시 만들기|HELDOUT_SECRET/);
+  assert.equal(await page.evaluate(() => fixture.workbench.session.rules_locked), false);
+  assert.equal(await countWrites("/validate$|/save-candidate$"), 0);
+  assert.equal(await page.locator(".pw-simple-progress li").count(), 4);
+  const groupRow = name => review().locator(".pw-simple-group").filter({ has: page.locator("label", { hasText: name }) });
+  assert.equal(await review().locator('.pw-simple-group input[type="checkbox"]:checked').count(), 2, "The visible proposal includes prepared groups only");
+  assert.equal(await review().locator('.pw-simple-group input[type="checkbox"]:disabled').count(), 1, "A failed group is kept visible but cannot be selected");
+  assert.equal(await page.evaluate(() => fixture.workbench.session.selected_group_ids), null, "A proposed checkbox state is not a persisted all-groups selection");
+  assert.equal(await review().getByRole("button", { name: "다른 로그로 검사", exact: true }).isDisabled(), true);
+  assert.match(await review().locator(".pw-footer-guidance").innerText(), /본문만 수집했는지/);
+  assert.equal(await page.evaluate(() => fixture.workbench.session.expectations.length), 0, "Showing candidates never confirms answers");
+  const originalRaw = await raw().textContent();
+  assert.match(originalRaw, /before \/@\/ after/);
+  assert.equal(await raw().locator("script,img").count(), 0, "Payload is escaped text, not executable markup");
+  await snap("simple-flow-partial-review-Light-KR-1600");
+  await page.setViewportSize({ width: 1366, height: 768 }); await snap("simple-flow-unreviewed-Light-KR-1366");
+  await page.setViewportSize({ width: 1600, height: 1050 });
+  await review().locator(".pw-simple-check").getByRole("button", { name: "수정", exact: true }).click();
+  const scopeEdit = page.getByRole("dialog", { name: "수집된 내용 수정", exact: true }); await scopeEdit.waitFor();
+  assert.equal(await scopeEdit.locator("textarea").count(), 0, "Ordinary scope correction does not require JSON or regex editing");
+  await scopeEdit.getByRole("combobox", { name: "이 그룹의 로그에는 무엇이 담겨 있나요?", exact: true }).selectOption("http_request");
+  await scopeEdit.getByRole("button", { name: "취소", exact: true }).click(); await scopeEdit.waitFor({ state: "hidden" });
+  assert.equal(await countWrites("/groups$"), 1); assert.equal(await countWrites("/confirmation$"), 0);
+  assert.equal(await page.evaluate(() => fixture.workbench.session.groups.find(g => g.group_id === "body-literal").rule.content_scope), "body_only");
+  await review().locator(".pw-simple-check").getByRole("button", { name: "맞음", exact: true }).click();
+  await page.waitForFunction(() => fixture.workbench.session.groups.find(g => g.group_id === "body-literal").format_confirmation.scope === true);
+  assert.equal(await countWrites("/confirmation$"), 1);
+  assert.equal(await countWrites("/groups$"), 1, "An inline answer does not rewrite all grouping metadata");
+  assert.equal(await page.evaluate(() => fixture.workbench.session.expectations.length), 0, "Scope confirmation does not approve extracted values");
+  await review().getByRole("button", { name: "본문", exact: true }).click();
+  assert.ok(await raw().locator("mark:not(.pw-excluded-source)").count() > 0, "Field selection highlights a verified original span");
+  const extracted = () => review().locator('pre[aria-label="본문 추출값"]');
+  await raw().focus(); await raw().press("Control+End");
+  await page.waitForFunction(() => { const node = document.querySelector('pre[aria-label="선택한 payload 원문"]'); return node.scrollTop > 0 && node.scrollTop + node.clientHeight >= node.scrollHeight - 2; });
+  assert.equal(await extracted().evaluate(node => node.scrollTop), 0);
+  const rawScroll = await raw().evaluate(node => node.scrollTop);
+  await extracted().focus(); await extracted().press("Control+End");
+  await page.waitForFunction(() => { const node = document.querySelector('pre[aria-label="본문 추출값"]'); return node.scrollTop > 0 && node.scrollTop + node.clientHeight >= node.scrollHeight - 2; });
+  assert.equal(await raw().evaluate(node => node.scrollTop), rawScroll, "The two source/value readers scroll independently");
+  assert.equal(await page.evaluate(() => scrollY), 0, "Reader keyboard scrolling must not move the page");
+  await raw().press("Control+Home"); await extracted().press("Control+Home");
+  assert.equal(await page.evaluate(() => window.SIMPLE_FLOW_SOURCE_EXECUTED), undefined);
+  await review().getByRole("button", { name: "이 로그는 맞게 읽음", exact: true }).click();
+  await page.waitForFunction(() => fixture.workbench.session.expectations.length === 1);
+  const authoringAnswer = await page.evaluate(() => fixture.workbench.session.expectations[0]);
+  assert.equal(authoringAnswer.case_id, "00000651-1111-4111-8111-111111111111");
+  assert.equal(authoringAnswer.fields.body.state, "present");
+  assert.equal(authoringAnswer.fields.body.value, originalRaw);
+  assert.equal(authoringAnswer.fields.method.state, "unknown", "The simple confirmation does not invent absence or non-collection");
+  await review().getByRole("combobox", { name: "로그 그룹", exact: true }).selectOption("http");
+  await review().getByRole("button", { name: "헤더", exact: true }).click();
+  await review().locator(".pw-selected-field-heading").getByRole("button", { name: "수정", exact: true }).click();
+  const valueDialog = page.getByRole("dialog", { name: "헤더 확인한 값 수정", exact: true }); await valueDialog.waitFor();
+  const fieldEditor = page.locator(".pw-field-expectation-editor"); await fieldEditor.waitFor();
+  assert.match(await valueDialog.locator('pre[aria-label="값 수정용 payload 원문"]').textContent(), /^GET \/catalog/);
+  assert.equal(await fieldEditor.locator("textarea").count(), 0, "Header correction uses name/value rows, never a JSON textarea");
+  assert.equal(await fieldEditor.getByRole("textbox", { name: "항목 1 이름", exact: true }).inputValue(), "Host");
+  assert.equal(await fieldEditor.getByRole("textbox", { name: "항목 1 값", exact: true }).inputValue(), "example.invalid");
+  assert.equal(await fieldEditor.getByRole("button", { name: "이 값으로 저장", exact: true }).isDisabled(), true, "Opening a copied draft does not silently confirm it");
+  await fieldEditor.getByRole("combobox", { name: "원문에서 확인한 내용", exact: true }).selectOption("present");
+  assert.equal(await fieldEditor.getByRole("button", { name: "이 값으로 저장", exact: true }).isDisabled(), false);
+  await fieldEditor.getByRole("textbox", { name: "항목 1 값", exact: true }).fill("draft.invalid");
+  await page.setViewportSize({ width: 1366, height: 768 }); await snap("simple-flow-header-edit-Light-KR-1366");
+  await page.setViewportSize({ width: 1600, height: 1050 });
+  await fieldEditor.getByRole("button", { name: "취소", exact: true }).click(); await fieldEditor.waitFor({ state: "hidden" });
+  assert.equal(await page.evaluate(() => fixture.workbench.session.expectations.length), 1, "Canceling value correction never records an expected answer");
+
+  // A failed group's Retry acts only on that group and still asks for consent.
+  const failedRow = groupRow("본문 / 확인할 끝 표시");
+  await failedRow.getByRole("button", { name: /파서 다시 만들기$/ }).click();
+  await consent().waitFor(); await consent().getByRole("button", { name: "취소", exact: true }).click();
+  assert.equal(await countWrites("/generate$"), 1, "Canceling Retry must not submit a model job");
+  await failedRow.getByRole("button", { name: /파서 다시 만들기$/ }).click();
+  await approveModel();
+  await page.waitForFunction(() => fixture.workbench.session.groups.find(g => g.group_id === "body-tail").generation_status === "generated");
+  assert.deepEqual(await page.evaluate(() => fixture.workbench.writes.filter(c => c.path.endsWith("/generate")).at(-1).payload.group_ids), ["body-tail"]);
+  await page.waitForFunction(() => fixture.workbench.session.preview?.items.some(item => item.case_id === "00000653-1111-4111-8111-111111111111" && item.proposed_rule_ids?.includes("body-tail")));
+  await review().getByRole("combobox", { name: "로그 그룹", exact: true }).selectOption("body-tail");
+  await review().locator(".pw-simple-checks").waitFor();
+  assert.equal(await review().locator(".pw-simple-checks").getByRole("button", { name: "맞음", exact: true }).count(), 2);
+  assert.deepEqual(await review().locator(".pw-simple-checks .pw-framing-summary code").allTextContents(), [JSON.stringify("/@/")]);
+  assert.equal(await raw().locator("mark.pw-excluded-source").count(), 0, "A model proposal alone must not mark text excluded");
+  await snap("simple-flow-framing-draft-Light-KR-1600");
+  await review().locator(".pw-simple-check").last().getByRole("button", { name: "수정", exact: true }).click();
+  const framingEdit = page.getByRole("dialog", { name: "장비 표시 수정", exact: true }); await framingEdit.waitFor();
+  assert.equal(await framingEdit.getByRole("textbox", { name: "맨 끝에 붙는 장비 표시", exact: true }).inputValue(), "/@/");
+  await framingEdit.getByRole("textbox", { name: "줄을 나누는 장비 표기", exact: true }).fill("#015#012");
+  await framingEdit.getByRole("button", { name: "취소", exact: true }).click(); await framingEdit.waitFor({ state: "hidden" });
+  assert.equal(await countWrites("/groups$"), 1);
+  assert.equal(await page.evaluate(() => fixture.workbench.session.groups.find(g => g.group_id === "body-tail").format_confirmation.framing), false);
+  await review().locator(".pw-simple-checks").getByRole("button", { name: "맞음", exact: true }).first().click();
+  await page.waitForFunction(() => fixture.workbench.session.groups.find(g => g.group_id === "body-tail").format_confirmation.scope === true);
+  assert.equal(await page.evaluate(() => fixture.workbench.session.groups.find(g => g.group_id === "body-tail").format_confirmation.framing), false);
+  await review().locator(".pw-simple-checks").getByRole("button", { name: "맞음", exact: true }).click();
+  await page.waitForFunction(() => fixture.workbench.session.groups.find(g => g.group_id === "body-tail").format_confirmation.framing === true);
+  await review().getByRole("button", { name: "로그 다시 읽기", exact: true }).click();
+  await review().getByRole("button", { name: "본문", exact: true }).click();
+  assert.equal(await raw().locator("mark.pw-excluded-source").textContent(), "/@/");
+  const tailRaw = await raw().textContent(); assert.ok(tailRaw.endsWith("/@/"), "Excluded notation remains in the frozen original");
+  assert.equal(await review().locator('pre[aria-label="본문 추출값"]').textContent(), tailRaw.slice(0, -3));
+  // Keep the newly retried format for later improvement rather than pretending
+  // that another group's held-out case covers it.
+  await groupRow("본문 / 확인할 끝 표시").getByRole("checkbox").uncheck();
+  await review().getByRole("combobox", { name: "로그 그룹", exact: true }).selectOption("body-literal");
+  assert.equal(await review().getByRole("button", { name: "다른 로그로 검사", exact: true }).isDisabled(), false);
+  assert.equal(await countWrites("/selection$"), 0, "Group checkbox edits are local until the explicit check action");
+  assert.equal(await page.evaluate(() => fixture.workbench.session.rules_locked), false);
+
+  for (const theme of ["SK", "Light", "Dark"]) {
+    await page.getByRole("button", { name: /^(테마|Theme)$/ }).click(); await page.getByRole("button", { name: theme, exact: true }).click();
+    for (const locale of ["KR", "EN"]) {
+      await page.getByRole("button", { name: locale, exact: true }).click();
+      for (const [width, height] of [[1600, 1050], [1366, 768]]) {
+        await page.setViewportSize({ width, height }); await snap(`simple-flow-review-${theme}-${locale}-${width}`);
+      }
+    }
+  }
+  await page.getByRole("button", { name: "KR", exact: true }).click();
+  await page.getByRole("button", { name: /^(테마|Theme)$/ }).click(); await page.getByRole("button", { name: "Light", exact: true }).click();
+  await page.setViewportSize({ width: 390, height: 844 }); await snap("simple-flow-review-Light-KR-mobile");
+  await page.getByRole("button", { name: "EN", exact: true }).click(); await snap("simple-flow-review-Light-EN-mobile");
+  await page.setViewportSize({ width: 1600, height: 1050 }); await page.getByRole("button", { name: "KR", exact: true }).click();
+  await review().getByRole("button", { name: "다른 로그로 검사", exact: true }).focus();
+  assert.equal(await page.evaluate(() => document.activeElement?.textContent), "다른 로그로 검사");
+  await page.keyboard.press("Enter");
+  const lock = () => page.getByRole("dialog", { name: "다른 로그로 검사할까요?", exact: true });
+  await lock().waitFor(); assert.equal(await countWrites("/validate$"), 0);
+  assert.equal(await page.evaluate(() => fixture.workbench.session.rules_locked), false);
+  await page.keyboard.press("Escape"); await lock().waitFor({ state: "hidden" });
+  assert.equal(await countWrites("/selection$"), 0, "Canceling the lock dialog preserves the uncommitted selection");
+  await review().getByRole("button", { name: "다른 로그로 검사", exact: true }).click();
+  await lock().getByRole("button", { name: "파서 고정하고 검사", exact: true }).click();
+  await lock().waitFor({ state: "hidden" });
+  await page.waitForFunction(() => fixture.workbench.session.rules_locked === true);
+  assert.deepEqual(await page.evaluate(() => fixture.workbench.session.selected_group_ids), ["body-literal", "http"]);
+  assert.equal(await countWrites("/selection$"), 1); assert.equal(await countWrites("/validate$"), 1);
+  const validationWrites = await page.evaluate(() => fixture.workbench.writes.filter(c => /\/(selection|validate)$/.test(c.path)));
+  assert.equal(validationWrites[1].payload.expected_revision, validationWrites[0].payload.expected_revision + 1, "Validation uses the newly returned selection revision");
+  assert.equal(await review().locator('.pw-simple-group input[type="checkbox"]:enabled').count(), 0, "Validation source opens only after parser and selection lock");
+  assert.match(await raw().textContent(), /HELDOUT_SECRET/);
+  assert.equal(await review().getByRole("button", { name: "파서 저장", exact: true }).count(), 0, "Unconfirmed held-out values cannot be saved as a qualified parser");
+  await snap("simple-flow-holdout-review-Light-KR-1600");
+  await review().getByRole("button", { name: "이 로그는 맞게 읽음", exact: true }).click();
+  await review().getByRole("combobox", { name: "로그 목록 페이지", exact: true }).selectOption("00000657-1111-4111-8111-111111111111");
+  assert.match(await raw().textContent(), /GET \/holdout/);
+  await review().getByRole("button", { name: "요청 경로", exact: true }).click();
+  assert.match(await raw().locator("mark").allTextContents().then(values => values.join("")), /\/holdout/);
+  await review().getByRole("button", { name: "이 로그는 맞게 읽음", exact: true }).click();
+  await review().getByRole("button", { name: "검사 다시 실행", exact: true }).click();
+  await review().getByRole("button", { name: "파서 저장", exact: true }).waitFor();
+  assert.equal(await page.evaluate(() => fixture.workbench.session.validation_summary.ready), true);
+  await review().getByRole("button", { name: "파서 저장", exact: true }).click();
+  const save = page.getByRole("dialog", { name: "파서 저장", exact: true }); await save.waitFor();
+  await save.getByRole("textbox", { name: "파서 이름", exact: true }).fill("합성 로그 읽기 확인");
+  await save.getByRole("button", { name: "파서 저장", exact: true }).click(); await save.waitFor({ state: "hidden" });
+  await review().getByRole("link", { name: /^공식 테스트 만들기/ }).waitFor();
+  assert.equal(await countWrites("/save-candidate$"), 1);
+  assert.equal(await countWrites("/activate|/promote|/production"), 0);
+  assert.deepEqual(errors, []); assert.deepEqual(network, []);
+  await snap("simple-flow-parser-saved-Light-KR-1600");
+  assert.deepEqual(layoutFailures, [], "Reader minimum height, page containment and horizontal overflow checks");
+  console.log(JSON.stringify({ output, screenshots, errors, externalTraffic: network.length, checks: "actual App/CSS; one group action; separate explicit model-transfer consent; partial success and isolated retry; inline body/framing human confirmations; no auto expected values; exact quoted framing; original source retained; field highlights; explicit selected whole groups; lock canceled safely then commits returned revision; hidden holdout until lock; fresh-log review required before save; candidate only, no Production writes; keyboard Enter/Escape; desktop1366/1600 and mobile390; SK/Light/Dark; KR/EN; no real service/model/network" }));
+} catch (error) {
+  await page?.screenshot({ path: join(output, "failure.png"), fullPage: true });
+  console.error(JSON.stringify({ output, failureScreenshot: join(output, "failure.png") })); throw error;
+} finally { await browser.close(); }

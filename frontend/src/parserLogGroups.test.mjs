@@ -108,6 +108,21 @@ test("confirmation payload keeps eligible rules but never resubmits failed propo
   for (const group of payload.groups) assert.ok(Object.keys(group).every(key => ["group_id", "name", "waf_vendor", "case_ids", "target_rule_id", "rule", "format_confirmation"].includes(key)));
   assert.deepEqual(payload.unclassified, ["b1"]);
 });
+test("group save preserves untouched failed declarations but never sends their rejected rule as prepared", () => {
+  const args = input();
+  Object.assign(args.groups[1], { generation_status: "failed", content_scope: "body_only", framing: { kind: "terminal_marker", value: "/@/" } });
+  const payload = parserLogGroupsPayload(args.groups, args.cases, { preserveFailedDeclarations: true });
+  assert.equal(payload.groups[1].rule, undefined);
+  assert.equal(payload.groups[1].content_scope, "body_only");
+  assert.deepEqual(payload.groups[1].framing, args.groups[1].framing);
+  assert.deepEqual(payload.groups[1].format_confirmation, { scope: true, framing: true });
+  assert.equal(payload.groups[1].generation_status, undefined);
+  const moved = moveParserLog({ ...args, caseId: "a2", targetGroupId: "b" });
+  const changed = parserLogGroupsPayload(moved.groups, args.cases, { preserveFailedDeclarations: true });
+  assert.equal(changed.groups[1].content_scope, undefined);
+  assert.equal(changed.groups[1].framing, undefined);
+  assert.deepEqual(changed.groups[1].format_confirmation, { scope: false, framing: false });
+});
 test("memory draft cache contains group edits only, restores invalidated rules correctly and is bounded to five sessions", () => {
   const value = sample(), args = input(value), key = parserLogGroupSnapshotKey(value, args.groups, args.cases);
   const moved = moveParserLog({ ...args, caseId: "a2", targetGroupId: "b" });
@@ -140,7 +155,7 @@ function Page() {
 }
 test("group board exposes accessible move controls, selected raw text and one confirmation action without model calls", () => {
   let calls = 0; const html = renderToStaticMarkup(createElement(Page(), { session: sample(), profiles: [{ id: "synthetic-model" }], onModel() { calls++; } }));
-  assert.equal(calls, 0); assert.match(html, /그룹 확인하고 저장/); assert.match(html, /첫 로그 그룹 이동/); assert.match(html, /draggable="true"/);
+  assert.equal(calls, 0); assert.match(html, /파서 만들기/); assert.match(html, /첫 로그 그룹 이동/); assert.match(html, /draggable="true"/);
   assert.match(html, /role="status" aria-live="polite"/); assert.match(html, /선택한 로그 원문/); assert.match(html, /synthetic/);
   assert.doesNotMatch(html, /HOLDOUT_PRIVATE|HIDDEN_CASE_NAME/);
 });
@@ -153,7 +168,7 @@ test("group board escapes labels and payload while keeping the original text unc
 test("locked groups stay read-only and the board explains why model actions are unavailable", () => {
   const value = sample(); value.rules_locked = true; value.groups_confirmed = true;
   const html = renderToStaticMarkup(createElement(Page(), { session: value, onContinue() {} }));
-  assert.match(html, /고정한 그룹/); assert.doesNotMatch(html, /draggable="true"/); assert.match(html, /추출 결과 보기/);
+  assert.match(html, /고정한 그룹/); assert.doesNotMatch(html, /draggable="true"/); assert.match(html, /읽은 내용 확인/);
   const withoutModel = renderToStaticMarkup(createElement(Page(), { session: sample() }));
   assert.match(withoutModel, /검증된 내부 vLLM 프로필이 필요/);
 });
@@ -162,7 +177,7 @@ test("re-entering the board restores an in-memory draft and blocks it when the s
   const moved = moveParserLog({ ...args, caseId: "a2", targetGroupId: "b" }); moved.groups[0].name = "복원한 그룹";
   const store = new Map([[value.id, parserLogGroupCacheEntry(key, moved.groups, args.groups)]]);
   const html = renderToStaticMarkup(createElement(Page(), { session: value, draftStore: store }));
-  assert.match(html, /복원한 그룹/); assert.match(html, /변경 내용 저장 필요/); assert.doesNotMatch(html, /저장된 작업이 변경되었습니다/);
+  assert.match(html, /복원한 그룹/); assert.match(html, /파서를 만들 때 그룹 변경도 저장됩니다/); assert.doesNotMatch(html, /저장된 작업이 변경되었습니다/);
   const stale = renderToStaticMarkup(createElement(Page(), { session: { ...value, revision: 5 }, draftStore: store }));
   assert.match(stale, /복원한 그룹/); assert.match(stale, /저장된 작업이 변경되었습니다/); assert.match(stale, /최신 그룹 다시 불러오기/);
   assert.doesNotMatch(stale, /draggable="true"/);

@@ -92,15 +92,18 @@ export function parserLogGroupsReady(groups, cases) {
     });
   });
 }
-export function parserLogGroupsPayload(groups, cases) {
+export function parserLogGroupsPayload(groups, cases, { preserveFailedDeclarations = false } = {}) {
   if (!parserLogGroupsReady(groups, cases)) throw new Error("invalid_parser_log_groups");
   const byId = new Map(cases.map(item => [item.case_id, item]));
   const payload = groups.map(group => {
     const validRule = group.rule && group.generation_status !== "failed";
+    const preserveFailed = preserveFailedDeclarations && group.generation_status === "failed";
     return { group_id: group.group_id, name: group.name.trim(), waf_vendor: group.waf_vendor || byId.get(group.case_ids[0]).waf_vendor,
       case_ids: [...group.case_ids], ...(group.target_rule_id ? { target_rule_id: group.target_rule_id } : {}),
       ...(validRule ? { rule: group.rule } : {}),
-      format_confirmation: validRule ? { scope: group.format_confirmation?.scope === true, framing: group.format_confirmation?.framing === true } : { scope: false, framing: false } };
+      ...(preserveFailed && group.content_scope ? { content_scope: group.content_scope } : {}),
+      ...(preserveFailed && group.framing ? { framing: group.framing } : {}),
+      format_confirmation: validRule || preserveFailed ? { scope: group.format_confirmation?.scope === true, framing: group.format_confirmation?.framing === true } : { scope: false, framing: false } };
   });
   return { groups: payload, unclassified: parserLogGroupMembers(groups, cases, UNCLASSIFIED_PARSER_GROUP).map(item => item.case_id) };
 }
