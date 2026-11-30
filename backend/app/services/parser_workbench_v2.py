@@ -12,11 +12,12 @@ from pydantic import TypeAdapter
 from sqlalchemy import select
 
 from ..models import ParserVersion, ParserWorkbenchJob, utcnow
-from ..parser_rule_schemas_v2 import FramingV2, RuleProposalV2
+from ..parser_rule_schemas_v2 import RuleProposalV2
+from ..parser_rule_schemas_v3 import FramingV3, RuleProposalV3
 from . import parser_workbench as old
 from .parser_engine import valid_source_spans
 from .parser_management import audit, parse_version_payload
-from .parser_rule_engine_v3 import inspect_rule, parse_rule_bundle, validate_bundle
+from .parser_rule_engine_v4 import inspect_rule, parse_rule_bundle, validate_bundle
 from .parser_versions import ParserVersionError, get_version
 
 SCHEMA = "parser-workbench-v2"
@@ -46,8 +47,8 @@ NORMALIZATION_CONTRACT = {
             ("body_only", "본문 전용", "Body only", ["body"]))],
     "principles": [{"ko": ko, "en": en} for ko, en in (
         ("원본을 보존하고 없는 필드를 만들지 않습니다.", "Keep the original and never invent missing fields."),
-        ("/@/는 위치나 역할을 가정하지 않고 확인한 형식에서만 처리합니다.",
-         "Do not assume the position or role of /@/; framing requires confirmation."),
+        ("장비가 붙인 구분 표기와 끝 표시를 제안하고 확인한 로그 형식에만 적용합니다.",
+         "Propose device-added separators and end markers; apply them only to confirmed log formats."),
         ("규칙과 정규화 기준은 버전 관리하며 운영 적용에는 별도 승인이 필요합니다.",
          "Rules and normalization are versioned; Production requires separate approval."))],
 }
@@ -84,7 +85,7 @@ for _scope in NORMALIZATION_CONTRACT["scopes"]:
 
 
 def _reader():
-    from .parser_rule_versions_v3 import read_any_rule_bundle
+    from .parser_rule_versions_v4 import read_any_rule_bundle
     return read_any_rule_bundle
 
 
@@ -241,9 +242,9 @@ def validate_groups(groups, cases, unclassified=None):
             seen.add(identifier)
         group["format_confirmation"] = _confirmation(group)
         if group.get("framing") is not None:
-            group["framing"] = TypeAdapter(FramingV2).validate_python(group["framing"]).model_dump(mode="json")
+            group["framing"] = TypeAdapter(FramingV3).validate_python(group["framing"]).model_dump(mode="json")
         if group.get("rule") is not None:
-            rule = RuleProposalV2.model_validate(group["rule"]).model_dump(mode="json")
+            rule = TypeAdapter(RuleProposalV2 | RuleProposalV3).validate_python(group["rule"]).model_dump(mode="json")
             group["rule"] = rule
             # Confirmation belongs to this exact scope/framing declaration,
             # never to a later model change or a differently edited proposal.
@@ -260,7 +261,7 @@ def validate_groups(groups, cases, unclassified=None):
 
 
 def _bundle(groups, *, validate=True):
-    result = {"schema_version": "vendor-parser-bundle-v2", "selection_policy_version": "vendor-rule-selection-v2",
+    result = {"schema_version": "vendor-parser-bundle-v3", "selection_policy_version": "vendor-rule-selection-v3",
         "rules": [{"rule_id": g.get("rule_id", g["group_id"]), "rule_version": g.get("rule_version", 1),
             "waf_vendor": g["waf_vendor"], "name": g["name"], "definition": g["rule"],
             "format_confirmation": _confirmation(g)} for g in groups if g.get("rule")]}
@@ -388,16 +389,10 @@ def candidate_bundle(state, baseline, crypto):
 
 
 def _parse_candidate(raw, bundle, baseline, crypto, vendor):
-    from .parser_rule_versions_v3 import DOCUMENT_VERSION, RuntimeRuleSnapshot, apply_rule_snapshot
-    if baseline.engine_version == "vendor-payload-v3":
-        from .parser_rule_versions_v3 import decrypt_rule_document
-        fallback = decrypt_rule_document(baseline.options_json, crypto)["fallback"]
-    elif baseline.engine_version == "vendor-http-v2":
-        from .parser_rule_versions import decrypt_rule_document
-        fallback = decrypt_rule_document(baseline.options_json, crypto)["fallback"]
-    else:
-        fallback = {"engine_version": baseline.engine_version, "options": baseline.options_json,
-                    "content_hash": baseline.content_hash}
+    from .parser_rule_versions_v4 import (
+        DOCUMENT_VERSION, RuntimeRuleSnapshot, apply_rule_snapshot, baseline_document,
+    )
+    fallback = baseline_document(baseline, crypto)["fallback"]
     document = {"schema_version": DOCUMENT_VERSION, "bundle": bundle, "fallback": fallback}
     return apply_rule_snapshot(raw, RuntimeRuleSnapshot({"options": {"definition_hash": digest(document)}}, document), waf_vendor=vendor)
 
@@ -641,7 +636,7 @@ def validate_session(db, crypto, identifier, payload, actor):
 
 
 def save_candidate(db, crypto, identifier, payload, actor):
-    from .parser_rule_versions_v3 import create_rule_bundle_version
+    from .parser_rule_versions_v4 import create_rule_bundle_version
     row = old.edit_session(db, identifier, payload.expected_revision)
     frozen, state = old.documents(row, crypto)
     validation = state.get("validation") or {}
@@ -735,11 +730,12 @@ def rule_detail(db, crypto, version_id, rule_id, actor):
 def catalog(db, crypto, actor):
     result = old.catalog(db, crypto, actor)
     # The old catalog intentionally remains unchanged for historical callers.
-    versions = list(db.scalars(select(ParserVersion).where(ParserVersion.engine_version == "vendor-payload-v3")
+    versions = list(db.scalars(select(ParserVersion).where(ParserVersion.engine_version.in_(
+        ("vendor-payload-v3", "vendor-payload-v4")))
         .order_by(ParserVersion.created_at.desc(), ParserVersion.id).limit(1)))
     if result["active_version_id"] not in {v.id for v in versions}:
         active = get_version(db, result["active_version_id"])
-        if active.engine_version == "vendor-payload-v3":
+        if active.engine_version in {"vendor-payload-v3", "vendor-payload-v4"}:
             versions.append(active)
     for version in versions:
         for rule in (_reader()(version, crypto) or {}).get("rules", []):

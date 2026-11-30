@@ -43,6 +43,23 @@ export function normalizationState(parsed, field) {
   if (state && typeof state === "object") state = state.state;
   return ({ not_collected: "uncollected", needs_confirmation: "unknown", extraction_failed: "failed" })[state] || state || "unknown";
 }
+// Edit only explicit rule draft fields. Never detect framing from payload text.
+export function parserFramingPayload(framing) {
+  if (framing?.kind !== "capture_layout") return framing;
+  return { kind: "capture_layout", line_separator: framing.line_separator === "" ? null : framing.line_separator ?? null,
+    terminal_marker: framing.terminal_marker === "" ? null : framing.terminal_marker ?? null };
+}
+export function parserFramingDraftIssue(framing, scope) {
+  if (framing?.kind !== "capture_layout") return null;
+  const value = parserFramingPayload(framing), line = value.line_separator, terminal = value.terminal_marker;
+  if (!line && !terminal) return "capture_layout_empty";
+  if (scope === "body_only" && line != null) return "capture_layout_body_separator";
+  const invalid = (text, limit) => text != null && (typeof text !== "string" || !text || /^\p{White_Space}+$/u.test(text)
+    || Array.from(text).length > limit || /[\p{Cc}\p{Cs}\p{Zl}\p{Zp}]/u.test(text));
+  if (invalid(line, 64) || invalid(terminal, 256)) return "capture_layout_invalid_literal";
+  if (line && terminal && line !== terminal && (line.includes(terminal) || terminal.includes(line))) return "capture_layout_ambiguous";
+  return null;
+}
 export function proposedFieldSpans(diagnostic, field) {
   if (diagnostic?.source?.valid !== true) return [];
   const spans = diagnostic.parsed?.raw_source_spans || {};
@@ -89,6 +106,12 @@ export function fixedRuleFailure(code, english = false) {
     parser_terminal_marker_missing: ["지정한 끝 표시가 없음", "Specified terminal marker is missing"],
     parser_separator_structure_unconfirmed: ["예약 구분자 경계를 확인할 수 없음", "Reserved separator boundaries cannot be established"],
     parser_framing_capture_unsupported: ["수집 범위와 경계 옵션 조합 확인 필요", "Review the scope and boundary option combination"],
+    parser_capture_layout_empty: ["수집 구분 표기 또는 끝 표시 필요", "Capture separator notation or end marker is required"],
+    parser_capture_layout_token_invalid: ["수집 표기의 문자와 길이 확인 필요", "Review capture notation characters and length"],
+    parser_capture_layout_tokens_ambiguous: ["구분 표기와 끝 표시가 겹침", "Separator notation and end marker overlap"],
+    parser_capture_layout_ambiguous: ["수집 구분 표기의 경계를 확인할 수 없음", "Capture notation boundaries are ambiguous"],
+    parser_capture_layout_limit: ["수집 구분 표기 처리 한도 초과", "Capture notation processing limit exceeded"],
+    parser_capture_layout_unrecognized: ["지정한 구분 표기로 HTTP 구조를 읽지 못함", "Cannot read HTTP structure with the specified notation"],
     parser_json_pointer_missing: ["지정한 JSON 키가 없음", "Specified JSON key is missing"],
     parser_marker_ambiguous: ["표식 구간이 여러 개여서 선택할 수 없음", "Multiple marker regions cannot be selected safely"],
     parser_regex_ambiguous: ["정규식 추출 구간이 여러 개임", "The regex matches multiple extraction regions"],

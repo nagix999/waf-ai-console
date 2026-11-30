@@ -109,7 +109,7 @@ def compare(db, crypto, payload, actor):
 
 def parse_version_payload(raw, version, crypto, *, waf_vendor=None):
     """Resolve encrypted rule snapshots without changing old comparison paths."""
-    if version.engine_version not in {"vendor-http-v2", "vendor-payload-v3"}:
+    if version.engine_version not in {"vendor-http-v2", "vendor-payload-v3", "vendor-payload-v4"}:
         return parse_capture_payload(raw, version.engine_version, version.options_json, waf_vendor=waf_vendor)
     from types import SimpleNamespace
     target = SimpleNamespace(parser_version_id=version.id, parser_snapshot_json={

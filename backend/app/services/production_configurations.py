@@ -220,7 +220,7 @@ def preflight(db, crypto, settings, identifier):
                     and type(count) is int and count > 0):
                 parser_reviewed = True
                 break
-        if candidate_parser.get("engine_version") in {"vendor-http-v2", "vendor-payload-v3"}:
+        if candidate_parser.get("engine_version") in {"vendor-http-v2", "vendor-payload-v3", "vendor-payload-v4"}:
             # A legacy global confirmation cannot qualify generated rules.
             from .parser_workbench import workbench_parser_review_ready
             parser_reviewed = workbench_parser_review_ready(

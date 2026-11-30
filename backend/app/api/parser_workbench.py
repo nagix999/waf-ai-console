@@ -10,6 +10,7 @@ from ..database import get_db
 from ..models import ParserWorkbenchJob
 from ..parser_rule_schemas import RuleProposalV1
 from ..parser_rule_schemas_v2 import RuleProposalV2
+from ..parser_rule_schemas_v3 import FramingV3, RuleProposalV3
 from ..security import Principal, require_scope
 from ..services import parser_workbench as service
 from ..services.parser_workbench_jobs import enqueue_job
@@ -97,9 +98,9 @@ class Group(Closed):
     waf_vendor: str = Field(min_length=1, max_length=120)
     case_ids: list[str] = Field(min_length=1, max_length=100)
     target_rule_id: str | None = Field(default=None, min_length=1, max_length=36)
-    rule: RuleProposalV1 | RuleProposalV2 | None = None
+    rule: RuleProposalV1 | RuleProposalV2 | RuleProposalV3 | None = None
     content_scope: Literal["http_request", "http_partial", "body_only"] | None = None
-    framing: dict[str, str] | None = None
+    framing: FramingV3 | None = None
     format_confirmation: dict[str, StrictBool] | None = None
 
 
@@ -223,7 +224,7 @@ def groups(identifier: str, payload: Groups, request: Request, db: DbSession, pr
         target = _service(db, request.app.state.crypto, identifier)
         if target is service and (not payload.groups or payload.unclassified_case_ids or any(
                 g.content_scope is not None or g.framing is not None or g.format_confirmation is not None
-                or isinstance(g.rule, RuleProposalV2) for g in payload.groups)):
+                or isinstance(g.rule, (RuleProposalV2, RuleProposalV3)) for g in payload.groups)):
             raise service.ParserVersionError("parser_workbench_version_mismatch", 422)
         row = target.confirm_groups(db, request.app.state.crypto, identifier, payload, _actor(principal))
         return _response(db, request, row, principal)

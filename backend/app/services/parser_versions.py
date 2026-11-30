@@ -17,6 +17,9 @@ BASELINE_ID = LEGACY_ENGINE
 
 
 def _options(engine, options):
+    if engine == "vendor-payload-v4":
+        from .parser_rule_versions_v4 import validate_rule_options
+        return validate_rule_options(options)
     if engine == "vendor-payload-v3":
         from .parser_rule_versions_v3 import validate_rule_options
         return validate_rule_options(options)
@@ -34,6 +37,9 @@ class ParserVersionError(ValueError):
 
 @cache
 def engine_artifact_hash(engine):
+    if engine == "vendor-payload-v4":
+        from .parser_rule_versions_v4 import rule_engine_artifact_hash
+        return rule_engine_artifact_hash()
     if engine == "vendor-payload-v3":
         from .parser_rule_versions_v3 import rule_engine_artifact_hash
         return rule_engine_artifact_hash()
@@ -103,7 +109,10 @@ def create_version(db, crypto, *, name, engine_version=CAPTURE_ENGINE, options=N
         raise ParserVersionError("parser_definition_invalid", 422) from None
     if not isinstance(name, str) or not name.strip() or len(name) > 120:
         raise ParserVersionError("parser_name_invalid", 422)
-    if engine_version == "vendor-payload-v3":
+    if engine_version == "vendor-payload-v4":
+        from .parser_rule_versions_v4 import decrypt_rule_document
+        decrypt_rule_document(clean, crypto)
+    elif engine_version == "vendor-payload-v3":
         from .parser_rule_versions_v3 import decrypt_rule_document
         decrypt_rule_document(clean, crypto)
     elif engine_version == "vendor-http-v2":
@@ -119,7 +128,7 @@ def create_version(db, crypto, *, name, engine_version=CAPTURE_ENGINE, options=N
 
 def version_summary(row):
     options = row.options_json
-    if row.engine_version in {"vendor-http-v2", "vendor-payload-v3"}:
+    if row.engine_version in {"vendor-http-v2", "vendor-payload-v3", "vendor-payload-v4"}:
         options = {key: value for key, value in options.items() if key != "definition_ciphertext"}
     return {"id": row.id, "name": row.name, "engine_version": row.engine_version,
             "options": options, "content_hash": row.content_hash, "parent_id": row.parent_id,
@@ -157,6 +166,9 @@ def read_parser_snapshot(crypto, target, allow_legacy=True):
     snapshot = _validated(value)
     if snapshot["version_id"] != identifier:
         raise ParserVersionError("parser_snapshot_invalid")
+    if snapshot["engine_version"] == "vendor-payload-v4" and crypto is not None:
+        from .parser_rule_versions_v4 import bind_runtime
+        return bind_runtime(snapshot, crypto)
     if snapshot["engine_version"] == "vendor-payload-v3" and crypto is not None:
         from .parser_rule_versions_v3 import bind_runtime
         return bind_runtime(snapshot, crypto)
@@ -191,6 +203,9 @@ def parser_metadata(snapshot):
 
 def apply_parser_snapshot(raw_payload, snapshot, *, waf_vendor=None):
     value = _validated(snapshot)
+    if value["engine_version"] == "vendor-payload-v4":
+        from .parser_rule_versions_v4 import apply_rule_snapshot
+        return apply_rule_snapshot(raw_payload, snapshot, waf_vendor=waf_vendor)
     if value["engine_version"] == "vendor-payload-v3":
         from .parser_rule_versions_v3 import apply_rule_snapshot
         return apply_rule_snapshot(raw_payload, snapshot, waf_vendor=waf_vendor)

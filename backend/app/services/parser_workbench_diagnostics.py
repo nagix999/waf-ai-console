@@ -17,6 +17,7 @@ RULE_CODES = frozenset({
     "parser_rule_time_limit", "parser_source_invalid", "parser_source_mapping_invalid",
     "parser_framing_capture_unsupported", "parser_separator_structure_unconfirmed",
     "parser_terminal_marker_missing",
+    "parser_capture_layout_ambiguous", "parser_capture_layout_unrecognized", "parser_capture_layout_limit",
 })
 VALIDATION_TYPES = frozenset({
     "missing", "extra_forbidden", "literal_error", "string_type", "string_too_long", "string_too_short",
@@ -81,6 +82,7 @@ def output_error(exc, stage, output_model, previous_rule=None):
         field = "framing" if code in {
             "parser_framing_capture_unsupported", "parser_separator_structure_unconfirmed",
             "parser_terminal_marker_missing",
+            "parser_capture_layout_ambiguous", "parser_capture_layout_unrecognized", "parser_capture_layout_limit",
         } else "extract"
         return WorkbenchOutputError(code, stage, issues=[{"field": field, "type": code}],
                                     previous_rule=previous_rule)

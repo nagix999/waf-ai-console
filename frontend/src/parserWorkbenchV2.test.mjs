@@ -7,7 +7,7 @@ import { buildSync } from "esbuild";
 import { createElement } from "react";
 import { renderToStaticMarkup } from "react-dom/server";
 import { expectationDraft, expectationPayload } from "./parserWorkbench.js";
-import { explicitUncollected, workbenchV2Cases, parserLogPage, confirmedExcludedSpans, sourceSegments, latestGroupProposal, fixedRuleFailure, groupForCase, proposedFieldSpans, actualFieldSpans } from "./parserWorkbenchV2.js";
+import { explicitUncollected, workbenchV2Cases, parserLogPage, confirmedExcludedSpans, sourceSegments, latestGroupProposal, fixedRuleFailure, groupForCase, proposedFieldSpans, actualFieldSpans, parserFramingPayload, parserFramingDraftIssue } from "./parserWorkbenchV2.js";
 import { parserWorkbenchApi } from "./parserWorkbenchApi.js";
 import { readAppHash, writeAppHash } from "./appRoutes.js";
 import { parserDraft, parserSuggestionDraft } from "./parserManagement.js";
@@ -131,6 +131,114 @@ test("raw HTML payload is escaped in normalized values and original text", () =>
   const html = renderToStaticMarkup(createElement(Page, { session: value }));
   assert.match(html, /&lt;script&gt;/); assert.doesNotMatch(html, /<script>/);
 });
+function bodyOnlySession(raw, { confirmed = false, bodyState = "extracted", parseStatus = "partial" } = {}) {
+  const value = session(), item = value.cases[0];
+  const states = { method: confirmed ? "not_collected" : "needs_confirmation", body: bodyState };
+  const parsed = { parse_status: parseStatus, method: null, uri: null, protocol: null, headers: {}, query: [], body: raw,
+    normalization: { content_scope: "body_only", scope_confirmed: confirmed, field_states: states } };
+  value.groups[0].format_confirmation = { scope: confirmed, framing: false };
+  Object.assign(item, { raw_payload: raw, candidate: parsed, proposed_rule_ids: ["rule-a"], selected_rule_id: confirmed ? "rule-a" : null,
+    field_states: { method: confirmed ? "uncollected" : "unknown", body: bodyState },
+    rule_diagnostics: [{ rule_id: "rule-a", content_scope: "body_only", format_confirmation: { scope: confirmed },
+      source: { valid: true }, runtime_eligible: confirmed, parsed }] });
+  return value;
+}
+test("body-only review preserves a long non-JSON multipart body in both text viewers without parsing inner part headers as HTTP fields", () => {
+  const Page = load("./ParserWorkbenchV2Review.jsx");
+  const raw = '------SyntheticBoundary\r\nContent-Disposition: form-data; name="sample"\r\n\r\n' + "가🙂A".repeat(1600) + '<script>literal only</script>/@/';
+  const value = bodyOnlySession(raw), html = renderToStaticMarkup(createElement(Page, { session: value }));
+  const escaped = renderToStaticMarkup(createElement("span", null, raw)).slice(6, -7);
+  const literal = `<span data-source-start="0">${escaped}</span>`;
+  assert.equal(html.split(literal).length - 1, 2);
+  assert.match(html, /본문 전용 초안입니다/); assert.match(html, /텍스트와 multipart도 가능/);
+  assert.doesNotMatch(html, /<script>|수집 대상 아님 확인|HTTP 정보 미수집과 본문 추출 실패는 구분합니다/);
+  assert.equal(value.groups[0].format_confirmation.scope, false);
+  assert.equal(value.cases[0].candidate.headers && Object.keys(value.cases[0].candidate.headers).length, 0);
+});
+test("confirmed body-only extraction explains incomplete HTTP context without relabeling every partial result", () => {
+  const Page = load("./ParserWorkbenchV2Review.jsx"), value = bodyOnlySession("plain body /@/ 그대로", { confirmed: true });
+  const html = renderToStaticMarkup(createElement(Page, { session: value }));
+  assert.match(html, /본문 전용입니다/); assert.match(html, /텍스트와 multipart 본문도 그대로/);
+  assert.match(html, /HTTP 정보 미수집과 본문 추출 실패는 구분합니다/);
+  assert.match(html, /수집 대상 아님 확인/);
+  const failed = bodyOnlySession("plain body", { confirmed: true, bodyState: "extraction_failed" });
+  const failedHtml = renderToStaticMarkup(createElement(Page, { session: failed }));
+  assert.match(failedHtml, /추출 실패/);
+  assert.doesNotMatch(failedHtml, /HTTP 정보 미수집과 본문 추출 실패는 구분합니다/);
+});
+test("body-only hints follow the displayed rule rather than a different group draft", () => {
+  const Page = load("./ParserWorkbenchV2Review.jsx"), value = bodyOnlySession("GET /sample HTTP/1.1\r\n\r\n", { confirmed: true });
+  const item = value.cases[0], parsed = { method: "GET", uri: "/sample", protocol: "HTTP/1.1", body: "", parse_status: "partial" };
+  Object.assign(item, { proposed_rule_ids: [], selected_rule_id: "http-rule", candidate: parsed,
+    rule_diagnostics: [{ rule_id: "http-rule", content_scope: "http_request", source: { valid: true }, parsed }] });
+  const html = renderToStaticMarkup(createElement(Page, { session: value }));
+  assert.doesNotMatch(html, /pw-body-only-guidance|본문 전용입니다|본문 전용 초안입니다|HTTP 정보 미수집과 본문 추출 실패는 구분합니다/);
+  assert.match(html, /GET/);
+});
+test("new framing draft preserves literal tokens and only normalizes empty edit controls to null", () => {
+  const layout = { kind: "capture_layout", line_separator: "#015#012", terminal_marker: "/@/" };
+  assert.deepEqual(parserFramingPayload(layout), layout);
+  assert.equal(parserFramingDraftIssue(layout, "http_request"), null);
+  assert.deepEqual(parserFramingPayload({ kind: "capture_layout", line_separator: "", terminal_marker: "/@/" }), { kind: "capture_layout", line_separator: null, terminal_marker: "/@/" });
+  const legacy = { kind: "terminal_marker", value: "/@/" };
+  assert.equal(parserFramingPayload(legacy), legacy); assert.equal(parserFramingDraftIssue(legacy, "body_only"), null);
+  assert.equal(parserFramingDraftIssue({ ...layout, line_separator: "/@/" }, "http_request"), null);
+  assert.equal(parserFramingDraftIssue({ ...layout, line_separator: null }, "body_only"), null);
+  assert.equal(parserFramingDraftIssue(layout, "body_only"), "capture_layout_body_separator");
+  assert.equal(parserFramingDraftIssue({ ...layout, line_separator: "", terminal_marker: "" }, "http_request"), "capture_layout_empty");
+  for (const line_separator of [" #015#012", "#015#012 "]) {
+    assert.equal(parserFramingDraftIssue({ ...layout, line_separator }, "http_request"), null);
+    assert.equal(parserFramingPayload({ ...layout, line_separator }).line_separator, line_separator);
+  }
+  for (const line_separator of ["\r\n", " ", "\u2028", "\ud800", "x".repeat(65)]) {
+    assert.equal(parserFramingDraftIssue({ ...layout, line_separator }, "http_request"), "capture_layout_invalid_literal");
+  }
+  assert.equal(parserFramingDraftIssue({ ...layout, terminal_marker: "x".repeat(257) }, "http_request"), "capture_layout_invalid_literal");
+  assert.equal(parserFramingDraftIssue({ ...layout, line_separator: "@" }, "http_request"), "capture_layout_ambiguous");
+});
+test("framing summary describes custom tokens without interpreting payload content or approving the draft", () => {
+  const Summary = load("./ParserRuleEditor.jsx", "ParserFramingSummary"), framing = { kind: "capture_layout", line_separator: "#015#012", terminal_marker: "/@/" };
+  const html = renderToStaticMarkup(createElement(Summary, { framing }));
+  assert.match(html, /수집 표기 검토/); assert.match(html, /줄\/필드 구분/); assert.match(html, /<code>#015#012<\/code>/); assert.match(html, /<code>\/@\/<\/code>/); assert.match(html, /확인 전/);
+  const malicious = renderToStaticMarkup(createElement(Summary, { framing: { ...framing, terminal_marker: "<script>literal</script>" }, confirmed: true }));
+  assert.match(malicious, /&lt;script&gt;/); assert.doesNotMatch(malicious, /<script>/); assert.match(malicious, /확인됨/);
+  assert.equal(renderToStaticMarkup(createElement(Summary, { framing: { kind: "none" } })), "");
+});
+test("capture notation edit fields explain device-added framing and keep body-only restrictions explicit", () => {
+  const Fields = load("./ParserRuleEditor.jsx", "ParserCaptureLayoutFields");
+  const framing = { kind: "capture_layout", line_separator: "#015#012", terminal_marker: "/@/" };
+  const html = renderToStaticMarkup(createElement(Fields, { framing, scope: "http_request", onChange() {} }));
+  assert.match(html, /줄\/필드 구분 표기/); assert.match(html, /value="#015#012"/); assert.match(html, /value="\/@\/"/);
+  assert.match(html, /장비가 붙인 구분 표기로 확인한 뒤/); assert.match(html, /끝 표시는 있을 때만 제외/);
+  const body = renderToStaticMarkup(createElement(Fields, { framing: { ...framing, line_separator: null }, scope: "body_only", onChange() {} }));
+  assert.match(body, /본문 전용에서는 끝 표시만 지정/); assert.match(body, /본문의 줄\/필드 구분 표기는 바꾸지/);
+});
+test("review shows framing for the displayed rule and distinguishes empty captured body without inventing missing request content", () => {
+  const Page = load("./ParserWorkbenchV2Review.jsx"), value = bodyOnlySession("", { confirmed: true, bodyState: "absent" });
+  value.groups[0].rule = { ...rule, schema_version: "parser-rule-proposal-v3", framing: { kind: "capture_layout", line_separator: null, terminal_marker: "/@/" } };
+  const item = value.cases[0]; item.rule_diagnostics[0].format_confirmation.framing = true;
+  const html = renderToStaticMarkup(createElement(Page, { session: value }));
+  assert.match(html, /수집된 본문 내용 없음/); assert.match(html, /pw-framing-summary/); assert.match(html, /끝 표시/); assert.match(html, /<code>\/@\/<\/code>/);
+  assert.doesNotMatch(html, /원래 요청에 본문이 없|본문이 없는 요청|빈 요청/);
+  const actual = { body: "", parse_status: "partial" }; item.candidate = actual; item.proposed_rule_ids = []; item.selected_rule_id = "legacy";
+  item.field_states = { body: "unknown" }; item.rule_diagnostics = [{ rule_id: "legacy", content_scope: "http_request", parsed: actual, source: { valid: true } }];
+  const fallback = renderToStaticMarkup(createElement(Page, { session: value }));
+  assert.doesNotMatch(fallback, /pw-framing-summary|수집된 본문 내용 없음/);
+});
+test("extraction help distinguishes raw body text from actual JSON envelopes without auto-confirming scope", () => {
+  const Help = load("./ParserRuleEditor.jsx", "ParserExtractionHelp");
+  const raw = renderToStaticMarkup(createElement(Help, { kind: "raw_payload", scope: "body_only", isV2: true }));
+  assert.match(raw, /일반 텍스트와 multipart 본문도 지원/); assert.match(raw, /JSON으로 바꾸지 않고/); assert.match(raw, /확인은 별도로 저장/);
+  const json = renderToStaticMarkup(createElement(Help, { kind: "json_string", scope: "body_only", isV2: true }));
+  assert.match(json, /실제 JSON이고 요청 문자열이 키 안에 있을 때만/); assert.match(json, /본문이 텍스트라면 payload 전체/);
+  const http = renderToStaticMarkup(createElement(Help, { kind: "raw_payload", scope: "http_request", isV2: true }));
+  assert.doesNotMatch(http, /본문 전용|수집 대상 아님/);
+  assert.equal(renderToStaticMarkup(createElement(Help, { kind: "between_markers", scope: "body_only", isV2: true })), "");
+});
+test("source chooser makes clear that payload content need not be JSON", () => {
+  const Page = load("./ParserWorkbenchInput.jsx"), html = renderToStaticMarkup(createElement(Page, { catalog: { parser_versions: [], dataset_versions: [], test_runs: [] } }));
+  assert.match(html, /payload는 JSON이 아니어도 됩니다/); assert.match(html, /일반 텍스트와 multipart 본문도 사용할 수 있습니다/);
+});
 test("proposed extraction never borrows the actually selected rule's parsed content", () => {
   const Page = load("./ParserWorkbenchV2Review.jsx"), value = session(), item = value.cases[0];
   item.proposed_rule_ids = ["rule-a"]; item.selected_rule_id = "other-rule";
@@ -144,7 +252,16 @@ test("v2 format confirmations are independent unchecked controls, not inferred f
   const Page = load("./ParserWorkbenchV2Groups.jsx"), value = session(); value.groups[0].rule = { ...rule, framing: { kind: "terminal_marker", value: "/@/" } };
   const html = renderToStaticMarkup(createElement(Page, { session: value, profiles: [{ id }] }));
   assert.equal((html.match(/type="checkbox"/g) || []).length, 2);
-  assert.doesNotMatch(html, /checked=""/); assert.match(html, /실제 값이 아닌 수집 경계/); assert.match(html, /구분자나 끝 표시라고 가정하지 않습니다/);
+  assert.doesNotMatch(html, /checked=""/); assert.match(html, /실제 값이 아닌 수집 경계/); assert.match(html, /이 로그 형식에서 장비가 붙인 구분 표기로 확인한 뒤 처리/);
+  assert.doesNotMatch(html, /pw-framing-summary/);
+});
+test("format confirmation supports capture layouts without mislabeling them as legacy reserved separators", () => {
+  const Page = load("./ParserWorkbenchV2Groups.jsx"), value = session();
+  value.groups[0].rule = { ...rule, schema_version: "parser-rule-proposal-v3", framing: { kind: "capture_layout", line_separator: "#015#012", terminal_marker: "/@/" } };
+  const html = renderToStaticMarkup(createElement(Page, { session: value, profiles: [{ id }] }));
+  assert.match(html, /구분 표기와 끝 표시/); assert.match(html, /<code>#015#012<\/code>/); assert.match(html, /이 로그 형식에서 장비가 붙인 수집 표기/);
+  assert.doesNotMatch(html, /예약 구분자이며 실제 값과 구분됨|checked=""/);
+  assert.match(html, /pw-group-layout-facts/); assert.match(html, /<dd><div class="pw-framing-summary"/);
 });
 test("v3 bundles cannot be cloned or suggested by the legacy v1 options editor", () => {
   const version = { engine_version: "vendor-payload-v3", options: { rule_count: 2 } };

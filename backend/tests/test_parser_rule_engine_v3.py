@@ -110,6 +110,51 @@ def test_confirmed_body_only_keeps_every_literal_marker(raw):
     assert EvidenceSourceResolver(raw, {}, result).matches("payload.body", raw)
 
 
+NON_JSON_BODIES = [
+    ("plain text with 한글 😀\r\nsecond line", "plain text"),
+    ("/@/plain text with literal framing", "/@/plain text"),
+    ("plain text /@/ in the middle /@/", "plain text"),
+    ("------WebKitFormBoundaryalpha\r\nContent-Disposition: form-data; name=\"junk\"\r\n\r\n" + "A" * 257,
+     "------WebKitFormBoundary"),
+    ("------WebKitFormBoundarybeta\r\nContent-Disposition: form-data; name=\"message\"\r\n\r\n한글 😀/@/\r\n"
+     "------WebKitFormBoundarybeta--", "------WebKitFormBoundary"),
+    ("------WebKitFormBoundrygamma\r\nContent-Disposition: form-data; name=\"junk\"\r\n\r\n" + "A" * 129 + "/@/",
+     "------WebKitFormBoundry"),
+]
+
+
+@pytest.mark.parametrize("raw,prefix", NON_JSON_BODIES)
+def test_confirmed_non_json_body_preserves_full_text_without_invented_http(raw, prefix):
+    item = body_rule(match={"all": [{"kind": "starts_with", "value": prefix}]},
+        confirmations={"scope": True, "framing": False})
+    result = parse(raw, bundle(item))
+    assert result["capture_selection"]["status"] == "matched"
+    assert result["body"] == raw
+    assert result["raw_source_spans"] == {"body": [[0, len(raw)]]}
+    assert result["method"] is None and result["uri"] is None and result["protocol"] is None
+    assert result["headers"] == {} and result["query"] == [] and result["request_line"] == ""
+    assert result["normalization"]["field_states"] == {
+        "method": "not_collected", "request_target": "not_collected", "protocol": "not_collected",
+        "headers": "not_collected", "query": "not_collected", "body": "extracted"}
+    # Body recognition neither validates multipart completeness nor diagnoses
+    # truncation or maliciousness. Part headers remain inside the original body.
+    assert result["parse_status"] == "partial" and result["warnings"] == ["capture_body_only"]
+    assert result["normalization"]["framing"]["excluded_spans"] == []
+    assert valid_source_spans(raw, result)
+    assert EvidenceSourceResolver(raw, {}, result).matches("payload.body", raw)
+
+
+@pytest.mark.parametrize("raw,prefix", NON_JSON_BODIES)
+def test_non_json_body_preview_never_grants_missing_human_scope_confirmation(raw, prefix):
+    item = body_rule(match={"all": [{"kind": "starts_with", "value": prefix}]})
+    diagnostic = engine.inspect_rule(raw, item, waf_vendor="Vendor A")
+    assert diagnostic["parsed"]["body"] == raw
+    assert diagnostic["source"]["valid"] and diagnostic["recognition"]["status"] == "qualified"
+    assert diagnostic["confirmation_required"] == ["scope"] and not diagnostic["runtime_eligible"]
+    assert diagnostic["parsed"]["normalization"]["field_states"]["method"] == "needs_confirmation"
+    assert_fallback(raw, parse(raw, bundle(item)), "parser_no_qualified_rule")
+
+
 def test_body_only_does_not_upgrade_http_looking_body_content():
     raw = "POST /looks-like HTTP/1.1\r\nHost: body-text\r\n\r\ncontent"
     item = body_rule(match={"all": [{"kind": "starts_with", "value": "POST "}]},

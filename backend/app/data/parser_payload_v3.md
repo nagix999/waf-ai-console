@@ -2,13 +2,13 @@
 
 ## Versioned scope
 
-New rule work uses vendor-payload-v3. The input remains the normalized event's
+New rule work uses vendor-payload-v4. The input remains the normalized event's
 payload, not device syslog or event-level IP/action mapping. The normalization
 contract is read-only and separate from API input-schema admission. Each vendor
 format maps observed data to the common fields. No ordinary analysis gains a
 rule-generation model call.
 
-Existing vendor-http-v2, capture engines, approved Production and historical
+Existing vendor-http-v2, vendor-payload-v3, capture engines, approved Production and historical
 execution snapshots remain unchanged. New bundles retain old v1 HTTP rule
 definitions without rewriting them. Changed rules require explicit revisions.
 
@@ -16,6 +16,10 @@ definitions without rewriting them. Changed rules require explicit revisions.
 
 The literal /@/ has no special meaning by default, regardless of position,
 repetition or absence. The default framing kind is none.
+This unchanged default protects previous rules and unknown formats. In the
+agreed device log format, `/@/` is a collection token rather than request data;
+new model authoring proposes its positions and roles. The confirmed rule, not
+that authoring assumption alone, authorizes runtime boundary handling.
 
 - terminal_marker excludes one exact configured suffix of an extracted capture
   only when its role has been confirmed. Other occurrences remain unchanged.
@@ -30,9 +34,59 @@ Body-only scope and non-none framing require their human confirmations before
 runtime use and candidate creation. Original payload and original character
 positions are preserved; derived excluded spans are recorded separately.
 
+### Stored separators and optional end markers
+
+New `parser-rule-proposal-v3` rules add `capture_layout` framing. This describes
+roles directly, without requiring the operator to classify a token as an escape
+encoding or write a regular expression:
+
+```json
+{
+  "kind": "capture_layout",
+  "line_separator": "#015#012",
+  "terminal_marker": "/@/"
+}
+```
+
+`line_separator` is an exact literal string up to 64 characters, not executable
+code or a regex. `terminal_marker` is an exact literal suffix up to 256
+characters. Either may be null, but not both. The same `/@/` token may have both
+roles. Different tokens containing one another, control characters, surrogate
+characters, Unicode line/paragraph separators and whitespace-only tokens are
+rejected. Meaningful leading/trailing spaces are preserved, never trimmed.
+
+The terminal marker is excluded once when present; its absence is permitted.
+When the same token serves both roles, an established HTTP head boundary takes
+precedence. A final head separator is not consumed as an additional end marker;
+only a trailing occurrence outside that boundary is excluded as a suffix.
+This differs deliberately from the previous, strict `terminal_marker` framing,
+whose behavior remains unchanged. Structured HTTP head separators are interpreted
+as derived line boundaries, never deleted and concatenated. Actual HTTP line
+breaks take precedence, and unresolved mixed or ambiguous structures fall back
+without rewriting the original. `capture_layout` requires the default capture
+options, and human framing confirmation before runtime use or candidate saving.
+
+For HTTP captures ending with an otherwise empty body followed by `/@/`, the
+confirmed suffix is excluded and the collected body is `""`/`absent`, with a
+zero-width original source span. The UI says “수집된 본문 내용 없음”. This does
+not prove that the original network request had no body or was fully captured.
+A marker-only input is not accepted as proof of an empty body-only capture.
+
+Body-only scope permits an optional end marker but no HTTP line separator.
+The body remains a single unmodified original-source value, minus the confirmed
+terminal suffix. Multipart inner-part splitting, arbitrary field remapping and
+body escape decoding are not introduced. Intermediate body text is not globally
+removed or silently joined across boundaries.
+
+New rules use `vendor-parser-bundle-v3` and `vendor-rule-selection-v3`. Earlier
+v1/v2 definitions and their confirmations are carried forward unchanged and
+execute with their historical semantics. The separate `vendor-payload-v4`
+artifact includes its new schema plus the previous engine artifact. Previous
+engine files and hashes, queued analyses and approved Production are untouched.
+
 ## Closed contract
 
-parser-rule-proposal-v2 adds content_scope and framing to bounded match, extract,
+The preceding parser-rule-proposal-v2 adds content_scope and framing to bounded match, extract,
 capture, name, reason and limitations. vendor-parser-bundle-v2 fixes
 vendor-rule-selection-v2, server-assigned vendor identity, revisions and format
 confirmations. Python code and arbitrary transformations are not executable.
@@ -47,6 +101,29 @@ Scopes:
   An empty JSON string remains outside the pinned extractor's nonempty limit;
   an explicitly empty HTTP body is still recognized separately.
 
+### Plain text and multipart bodies
+
+Payload content need not be JSON. A confirmed body-only format may contain
+plain text, XML, form data or multipart-looking text, including a partial body.
+When the whole payload is the body, use `body_only` and `extract.kind=raw_payload`
+rather than inventing a JSON key or requiring an HTTP request line. Preserve
+every received character, including repeated padding, literal `/@/`, part
+headers and an unfinished ending. Body-only scope still needs human confirmation;
+non-JSON content alone does not prove which HTTP fields were not collected.
+
+For a successful body-only capture, the existing `parse_status=partial` describes
+the limited collection scope, not a failed body extraction. Check per-field
+normalization and source-position diagnostics separately. Multipart part headers
+are not HTTP request headers.
+This scope preserves the body as a single value; it does not split parts,
+validate multipart completeness or reconstruct a missing ending.
+
+Rule proposals must use structure shared across the selected samples, not a
+specific boundary's random suffix or the repeated characters of one body.
+Unknown structure remains unclassified or falls back to the baseline rather
+than using an unconditional match. Rule generation and extraction do not decide
+whether the request is malicious or whether the device truncated it.
+
 Internal payload-normalization-v1 distinguishes extracted, absent,
 not_collected, needs_confirmation and extraction_failed. Not finding a field
 does not establish that it was not collected or that extraction failed.
@@ -55,7 +132,7 @@ retain per-name order; original cross-name ordering is available in raw source,
 not promised by the normalized header map.
 
 Public API v3 fields stay unchanged. The existing parser engine enum additionally
-admits vendor-payload-v3; public parser metadata still exposes only version ID,
+admits vendor-payload-v3 and vendor-payload-v4; public parser metadata still exposes only version ID,
 engine ID and content hash. Rules, encrypted options and diagnostic data remain
 administrator-only.
 
@@ -73,6 +150,17 @@ inspection is not runtime eligibility. Viewing records never calls a model.
 The UI places preview before held-out validation. The validation endpoint can
 also perform those authoring checks directly; it never skips qualification or
 human scope/framing confirmation gates.
+
+New jobs freeze `rule_contract_version=3` in the encrypted request. Older jobs
+without this field retain their previous authoring instructions; unknown contract
+versions fail closed. Models identify structural roles across the already
+admitted authoring samples. Bounded, authoring-only observations highlight known
+stored separator forms (`#015#012`, `#012`, `/@/`) without copying HTTP values
+into diagnostics. The schema also allows other exact literal tokens proposed
+by the model. Observations are suggestions, never proof of framing or approval.
+The UI displays the proposed separator and end marker beside the raw source,
+with confirmed/draft state; rule execution still requires held-out checks and
+the existing official evaluation and Production Review path.
 
 Complete group proposals and failures are encrypted, not written into plaintext
 job metadata. Successful draft progress is not a qualified candidate.
@@ -168,8 +256,12 @@ performance. Actual operational-data and paid-model calls require separate
 authorization.
 
 The authoring UI keeps raw input beside a compact six-field overview and the
-selected value. Long values use display-only Unicode code-point segments and
-literal search; paging never changes the frozen payload or source positions.
+selected value. Raw input and extracted values are displayed in full in
+independent scroll areas; expected values are edited in a scrollable text area.
+Literal search and server-verified source highlights use Unicode code-point
+positions. Field selection and search scroll only their source pane; unchanged
+refreshes preserve reading positions. Display never changes the frozen payload
+or source positions. Technical job/rule records keep display-only paging.
 The source chooser is a short wizard, format settings and job details are
 separate modal views, and refreshes retain the selected case and field.
 
@@ -177,5 +269,7 @@ Offline verification commands include `node scripts/parser-workbench-v2-smoke.mj
 for source links, layout and holdout handling, and
 `node scripts/parser-workbench-partial-smoke.mjs` for partial generation,
 confirmed expectations, candidate saving and isolated failed-format retry.
+`node scripts/parser-workbench-body-text-smoke.mjs` checks full plain-text and
+multipart body display, verified source links and confirmed versus draft scope.
 Run these from frontend with the existing development browser. They use only
 synthetic API fixtures and do not contact a service, model or operational DB.

@@ -33,8 +33,10 @@ test("immutable parser drafts copy options but not names, hashes or source logs"
   assert.throws(() => parserDraftPayload({ ...draft, name: " " }));
   assert.throws(() => parserDraftPayload({ ...draft, engine_version: "python" }));
   assert.equal(parserDraftPayload({ ...draft, engine_version: BASELINE_PARSER_ID }).options.line_endings, "actual");
-  assert.throws(() => parserDraft({ engine_version: "vendor-http-v2", options: { rule_count: 3 } }), /parser_new_workbench_required/);
-  assert.equal(parserSuggestionDraft({}, { engine_version: "vendor-http-v2" }), null);
+  for (const engine_version of ["vendor-http-v2", "vendor-payload-v3", "vendor-payload-v4"]) {
+    assert.throws(() => parserDraft({ engine_version, options: { rule_count: 3 } }), /parser_new_workbench_required/);
+    assert.equal(parserSuggestionDraft({}, { engine_version }), null);
+  }
 });
 test("parser input selection deduplicates IDs and sends raw-sensitive selection in JSON, never URLs", () => {
   assert.deepEqual(parserSourcePayload({ source: "analyses", analysisIds: `${id},\n${id}`, maxCases: 100 }), { analysis_ids: [id], max_cases: 100 });
@@ -142,8 +144,10 @@ test("manual parsing review reads mutable audit metadata, not the original encry
 });
 test("new vendor-rule bundles show real rule counts, never guessed legacy capture options", () => {
   const Facts = load("./ParserManagement.jsx", "ParserVersionFacts");
-  const html = renderToStaticMarkup(createElement(Facts, { version: { engine_version: "vendor-http-v2", options: { rule_count: 3 } } }));
-  assert.match(html, /벤더별 규칙 묶음/); assert.match(html, />3</);
-  assert.doesNotMatch(html, /기존 형식|보존<|줄바꿈 형식/);
-  assert.match(html, /#configure\/parsers\/new\/data/);
+  for (const engine_version of ["vendor-http-v2", "vendor-payload-v3", "vendor-payload-v4"]) {
+    const html = renderToStaticMarkup(createElement(Facts, { version: { engine_version, options: { rule_count: 3 } } }));
+    assert.match(html, /벤더별 규칙 묶음/); assert.match(html, />3</);
+    assert.doesNotMatch(html, /기존 형식|보존<|줄바꿈 형식/);
+    assert.match(html, /#configure\/parsers\/new\/data/);
+  }
 });

@@ -267,6 +267,124 @@ def test_unconfirmed_body_scope_cannot_expose_holdout_via_validation_api(client)
     assert not after["rules_locked"] and all("raw_payload" not in c for c in after["cases"] if c["role"] == "holdout")
 
 
+def test_multipart_text_authoring_keeps_body_and_requires_confirmed_scope_before_candidate(
+        client, registered_vllm_target, settings, monkeypatch):
+    from app.models import Analysis
+    login(client)
+    identifiers = sources(client)
+    values = [f"------WebKitFormBoundary{suffix}\r\n"
+        f"Content-Disposition: form-data; name=\"{name}\"\r\n\r\n"
+        f"한글 😀 /@/ {text}\r\n" + "A" * padding + ending
+        for suffix, name, text, padding, ending in (
+            ("alpha", "junk", "first body", 256, ""),
+            ("beta", "message", "second body", 128, "\r\n------WebKitFormBoundarybeta--"),
+            ("gamma", "file", "third body", 64, "/@/"),
+            ("delta", "note", "fourth body", 32, "\r\n"))]
+    with client.app.state.session_factory() as db:
+        for identifier, raw in zip(identifiers, values):
+            db.get(Analysis, identifier).payload_ciphertext = client.app.state.crypto.encrypt_text(raw)
+        db.commit()
+    response = client.post(PREFIX + "/sessions", json={"workbench_version": 2,
+        "source": {"analysis_ids": identifiers}})
+    assert response.status_code == 201, response.text
+    session = response.json()
+    frozen = _frozen(client, session)
+    authoring_raw = {c["raw_payload"] for c in frozen if c["role"] == "authoring"}
+    holdout_raw = {c["raw_payload"] for c in frozen if c["role"] == "holdout"}
+    assert authoring_raw and holdout_raw
+    calls = []
+    body_rule = v2_rule(scope="body_only")
+    body_rule.update(name="Multipart body", match={"all": [
+        {"kind": "starts_with", "value": "------WebKitFormBoundary"}]},
+        extract={"kind": "raw_payload"}, reason_ko="감싸는 표식 없이 본문만 수집합니다.",
+        limitations_ko="HTTP 요청 헤더와 multipart의 완전성은 확인하지 않습니다.")
+
+    async def complete(profile, key, text, instructions, output_model, check):
+        check()
+        document = json.loads(text)
+        calls.append((document, instructions))
+        assert {s["raw_payload"] for s in document["samples"]} == authoring_raw
+        assert "expected_verdict" not in text and "expectations" not in text
+        if output_model is jobs2.DiscoveryOutput:
+            assert "JSON이 아닐 수" in instructions and "반복 패딩" in instructions
+            return jobs2.DiscoveryOutput(groups=[{"group_id": "multipart", "name": "Multipart body",
+                "waf_vendor": "SyntheticVendor", "case_ids": [s["case_id"] for s in document["samples"]],
+                "content_scope": "body_only", "framing": {"kind": "none"}}], unclassified_case_ids=[])
+        assert "raw_payload 전체" in instructions and "part 헤더" in instructions
+        return RuleProposalV2.model_validate(body_rule)
+
+    monkeypatch.setattr(jobs, "request_completion", complete)
+    profile_id = profile(client)
+    response = client.post(PREFIX + f"/sessions/{session['id']}/discover", json={
+        "expected_revision": session["revision"], "profile_id": profile_id, "internal_data_confirmed": True})
+    assert response.status_code == 202, response.text
+    assert run(client, settings)
+    session = client.get(PREFIX + f"/sessions/{session['id']}").json()
+    assert session["groups"][0]["format_confirmation"] == {"scope": False, "framing": False}
+    declaration = {k: session["groups"][0][k] for k in (
+        "group_id", "name", "waf_vendor", "case_ids", "content_scope", "framing", "format_confirmation")}
+    response = client.post(PREFIX + f"/sessions/{session['id']}/groups", json={
+        "expected_revision": session["revision"], "groups": [declaration]})
+    assert response.status_code == 200, response.text
+    session = response.json()
+    response = client.post(PREFIX + f"/sessions/{session['id']}/generate", json={
+        "expected_revision": session["revision"], "profile_id": profile_id, "internal_data_confirmed": True})
+    assert response.status_code == 202, response.text
+    assert run(client, settings)
+    session = preview(client, client.get(PREFIX + f"/sessions/{session['id']}").json())
+    assert session["groups"][0]["generation_status"] == "generated"
+    for item in session["preview"]["items"]:
+        diagnostic = item["rule_diagnostics"][0]
+        assert diagnostic["parsed"]["body"] in authoring_raw
+        assert diagnostic["source"]["valid"] and not diagnostic["runtime_eligible"]
+        assert diagnostic["confirmation_required"] == ["scope"]
+    response = client.post(PREFIX + f"/sessions/{session['id']}/validate", json={
+        "expected_revision": session["revision"]})
+    assert response.status_code == 422 and response.json()["detail"] == "parser_format_confirmation_required"
+    assert not client.get(PREFIX + f"/sessions/{session['id']}").json()["holdout_revealed"]
+
+    declaration.update(rule=body_rule, format_confirmation={"scope": True, "framing": False})
+    response = client.post(PREFIX + f"/sessions/{session['id']}/groups", json={
+        "expected_revision": session["revision"], "groups": [declaration]})
+    assert response.status_code == 200, response.text
+    session = preview(client, response.json())
+    for item in session["preview"]["items"]:
+        assert item["candidate"]["body"] in authoring_raw
+        assert item["field_states"]["method"] == "uncollected"
+        assert item["candidate"]["headers"] == {}
+    response = client.post(PREFIX + f"/sessions/{session['id']}/validate", json={
+        "expected_revision": session["revision"]})
+    assert response.status_code == 200, response.text
+    session = response.json()
+    assert session["rules_locked"] and not session["validation_summary"]["ready"]
+    assert {c["raw_payload"] for c in session["cases"]} == set(values)
+    for case in session["cases"]:
+        raw = case["raw_payload"]
+        assert case["candidate"]["body"] == raw
+        assert case["candidate"]["raw_source_spans"] == {"body": [[0, len(raw)]]}
+        assert case["candidate"]["headers"] == {} and case["candidate"]["method"] is None
+    fields = [{"case_id": c["case_id"], "fields": {
+        "body": {"state": "present", "value": c["raw_payload"]},
+        **{field: {"state": "uncollected"} for field in ("method", "uri", "protocol", "headers", "query")}}}
+        for c in session["cases"]]
+    response = client.put(PREFIX + f"/sessions/{session['id']}/expectations", json={
+        "expected_revision": session["revision"], "items": fields})
+    assert response.status_code == 200, response.text
+    session = response.json()
+    response = client.post(PREFIX + f"/sessions/{session['id']}/validate", json={
+        "expected_revision": session["revision"]})
+    assert response.status_code == 200, response.text
+    session = response.json()
+    assert session["validation_summary"]["ready"], session["validation_summary"]
+    response = client.post(PREFIX + f"/sessions/{session['id']}/save-candidate", json={
+        "expected_revision": session["revision"], "name": "Multipart body candidate"})
+    assert response.status_code == 201, response.text
+    assert len(calls) == 2
+    assert all(s["raw_payload"] not in holdout_raw for document, _ in calls for s in document["samples"])
+    with client.app.state.session_factory() as db:
+        assert db.get(ParserConfiguration, 1).active_version_id == BASELINE_ID
+
+
 def test_unknown_is_not_counted_as_absent():
     comparisons = service._compare_fields({"method": None, "normalization": {"field_states": {"method": "needs_confirmation"}}},
                                           {"method": {"state": "absent"}})

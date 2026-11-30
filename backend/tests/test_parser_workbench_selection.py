@@ -12,7 +12,8 @@ from app.models import AccessAudit, Analysis, ParserConfiguration, ParserVersion
 from app.parser_rule_schemas_v2 import RuleProposalV2
 from app.services import parser_workbench as common, parser_workbench_jobs as jobs
 from app.services import parser_workbench_v2 as service
-from app.services.parser_rule_versions_v3 import create_rule_bundle_version, read_any_rule_bundle
+from app.services.parser_rule_versions_v3 import create_rule_bundle_version
+from app.services.parser_rule_versions_v4 import read_any_rule_bundle
 from app.services.parser_versions import BASELINE_ID
 from test_parser_workbench import PREFIX, login, profile, run, sources
 from test_parser_workbench_v2 import v2_rule
