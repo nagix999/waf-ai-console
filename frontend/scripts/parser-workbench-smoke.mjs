@@ -32,15 +32,15 @@ try {
     const overflows = await page.evaluate(() => [...document.querySelectorAll(".parser-workbench *")].filter(node => { const box = node.getBoundingClientRect(); return box.width && box.right > innerWidth + 2 && !node.closest(".table-wrap,.ux-dialog"); }).map(node => ({ tag: node.tagName, className: String(node.className), right: node.getBoundingClientRect().right })).slice(0, 8));
     assert.deepEqual(overflows, [], name + " layout overflow");
   };
-  await go("#configure/parsers"); await page.getByRole("button", { name: "규칙 만들기", exact: true }).waitFor();
+  await go("#configure/parsers"); await page.getByRole("button", { name: "파서 만들기", exact: true }).waitFor();
   for (const theme of ["SK", "Light", "Dark"]) {
     await page.getByRole("button", { name: /^(테마|Theme)$/ }).click(); await page.getByRole("button", { name: theme, exact: true }).click();
     for (const locale of ["KR", "EN"]) { await page.getByRole("button", { name: locale, exact: true }).click(); await snap(`catalog-${locale}-${theme}`); }
   }
   await page.getByRole("button", { name: "KR", exact: true }).click();
-  const create = page.getByRole("button", { name: "규칙 만들기", exact: true }); await create.focus(); await page.keyboard.press("Enter");
+  const create = page.getByRole("button", { name: "파서 만들기", exact: true }); await create.focus(); await page.keyboard.press("Enter");
   await page.locator(".pw-input-panel").waitFor(); assert.equal(new URL(page.url()).hash, "#configure/parsers/new/data");
-  await page.getByRole("textbox", { name: "작업 이름", exact: true }).fill("Vendor A 로그 형식 개선");
+  await page.getByRole("textbox", { name: "작업 이름", exact: true }).fill("Vendor A 로그 그룹 개선");
   await page.getByRole("combobox", { name: "평가 데이터셋", exact: true }).selectOption("00000620-1111-4111-8111-111111111111");
   await page.getByRole("combobox", { name: "고정 버전", exact: true }).selectOption("00000621-1111-4111-8111-111111111111");
   await page.locator(".pw-input-footer").getByRole("button", { name: "다음", exact: true }).click();
@@ -63,7 +63,7 @@ try {
   await page.getByRole("button", { name: "이 형식 구성을 확인함", exact: true }).click();
   await requestModel(page.getByRole("button", { name: "형식별 규칙 생성", exact: true }));
   await page.getByRole("button", { name: /^원문 대조 \/ 검증으로 계속/ }).waitFor();
-  await page.locator(".pw-group-card").first().getByRole("button", { name: "형식과 규칙 상세", exact: true }).click();
+  await page.locator(".pw-group-card").first().getByRole("button", { name: "파싱 설정 상세", exact: true }).click();
   let dialog = page.getByRole("dialog", { name: "형식 상세", exact: true }); await dialog.getByRole("button", { name: "고급 편집", exact: true }).click();
   dialog = page.getByRole("dialog", { name: "규칙 고급 편집", exact: true }); await dialog.getByRole("textbox", { name: "규칙 이름", exact: true }).fill("표식 요청 추출 초안 수정");
   await snap("advanced-rule-editor-KR"); await dialog.getByRole("button", { name: /^다음/ }).click(); await dialog.getByRole("button", { name: /^다음/ }).click(); await dialog.getByRole("button", { name: "수정 초안 반영", exact: true }).click();
@@ -97,7 +97,7 @@ try {
   }
   await page.getByRole("button", { name: "현재 규칙 검증", exact: true }).click();
   await page.getByRole("textbox", { name: "버전 이름", exact: true }).fill("Vendor A 검토한 규칙");
-  const save = page.getByRole("button", { name: "후보 버전 저장", exact: true }); await save.waitFor(); assert.equal(await save.isDisabled(), false); await snap("validated-candidate-KR");
+  const save = page.getByRole("button", { name: "테스트용 파싱 설정 저장", exact: true }); await save.waitFor(); assert.equal(await save.isDisabled(), false); await snap("validated-candidate-KR");
   await save.click(); await page.getByRole("link", { name: "공식 테스트 만들기", exact: true }).waitFor();
   await page.goBack(); await page.locator(".pw-groups-grid").waitFor(); assert.equal(await page.getByRole("button", { name: "형식별 규칙 생성", exact: true }).isDisabled(), true);
   await page.goForward(); await page.locator(".pw-case-review").waitFor();

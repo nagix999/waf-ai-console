@@ -126,6 +126,34 @@ test("v2 review shows proposed versus selected rules without exposing hidden val
   assert.match(html, /\/@\/ literal/); assert.doesNotMatch(html, /HELDOUT_PRIVATE|비공개 검증용|수집 대상 아님 확인/);
   assert.doesNotMatch(html, /<mark[^>]*class="pw-excluded-source"/);
 });
+test("unified review checks other logs from the same workspace instead of a duplicate validation page", () => {
+  const Page = load("./ParserWorkbenchV2Review.jsx"), value = session();
+  let html = renderToStaticMarkup(createElement(Page, { session: value, unified: true, onContinue() {}, onManageGroups() {} }));
+  assert.match(html, /다른 로그로 확인/);
+  assert.match(html, /로그 그룹/);
+  assert.doesNotMatch(html, /선택한 규칙 검증|HELDOUT_PRIVATE/);
+  // A historical verify URL must not expose validation inputs before locking.
+  html = renderToStaticMarkup(createElement(Page, { session: value, unified: true, validation: true }));
+  assert.match(html, /다른 로그로 확인/);
+  assert.doesNotMatch(html, /HELDOUT_PRIVATE|비공개 검증용/);
+  value.rules_locked = true;
+  html = renderToStaticMarkup(createElement(Page, { session: value, unified: true, onBack() {} }));
+  assert.match(html, /다시 확인/);
+  assert.doesNotMatch(html, />추출 확인<|선택한 규칙 검증/);
+});
+
+test("parsing settings review does not duplicate group editing or AI regrouping controls", () => {
+  const Page = load("./ParserWorkbenchV2Groups.jsx"), value = session();
+  let modelCalls = 0;
+  const html = renderToStaticMarkup(createElement(Page, { session: value, settingsOnly: true, profiles: [{ id }], onModel() { modelCalls++; }, onSelectGroups() {} }));
+  assert.match(html, /파싱 설정|로그 그룹/);
+  assert.match(html, /확인 내용 저장/);
+  assert.match(html, /확인할 설정 선택/);
+  assert.doesNotMatch(html, /형식과 규칙|형식 이동|형식 추가|빈 형식 삭제|AI로 형식 찾기|형식 다시 찾기|새 형식 이름/);
+  assert.doesNotMatch(html, /HELDOUT_PRIVATE|비공개 검증용/);
+  assert.equal(modelCalls, 0);
+});
+
 test("raw HTML payload is escaped in normalized values and original text", () => {
   const Page = load("./ParserWorkbenchV2Review.jsx"), value = session(); value.cases[0].raw_payload = "<script>not executable</script>"; value.cases[0].candidate.body = value.cases[0].raw_payload;
   const html = renderToStaticMarkup(createElement(Page, { session: value }));

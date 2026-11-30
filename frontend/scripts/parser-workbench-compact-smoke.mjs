@@ -30,17 +30,18 @@ try {
     assert.ok(sizes.body <= sizes.height + 2, JSON.stringify(sizes));
     assert.ok(sizes.panes.every(node => node.scrollWidth <= node.width + 1 && ['auto', 'scroll'].includes(node.overflowY) && node.bottom <= sizes.height), JSON.stringify(sizes));
   };
-  const formats = () => page.getByRole("dialog", { name: "형식과 규칙", exact: true });
-  const openFormats = async () => { await page.getByRole("button", { name: "형식과 규칙", exact: true }).click(); await formats().waitFor(); };
+  const formats = () => page.getByRole("dialog", { name: "파싱 설정", exact: true });
+  const openFormats = async () => { await page.getByRole("button", { name: "파싱 설정", exact: true }).click(); await formats().waitFor(); assert.doesNotMatch(await formats().innerText(), /형식과 규칙|Formats and rules/); assert.equal(await formats().getByRole("button", { name: /^(형식 추가|형식 다시 찾기|AI로 형식 찾기)$/ }).count(), 0); };
   const closeFormats = async () => { await page.keyboard.press("Escape"); await formats().waitFor({ state: "hidden" }); };
   async function model(button) {
-    assert.equal(await button.isDisabled(), false, "Model action must remain available without an unsaved selection");
-    await button.click(); const dialog = page.getByRole("dialog").filter({ has: page.getByRole("combobox", { name: "검증된 내부 vLLM", exact: true }) });
+    if (button) { assert.equal(await button.isDisabled(), false, "Model action must remain available without an unsaved selection"); await button.click(); }
+    const dialog = page.getByRole("dialog").filter({ has: page.getByRole("combobox", { name: "검증된 내부 vLLM", exact: true }) });
     await dialog.getByRole("combobox").selectOption("00000001-1111-4111-8111-111111111111");
-    assert.equal(await dialog.getByRole("button", { name: "확인 후 요청", exact: true }).isDisabled(), true);
-    await dialog.getByRole("checkbox").check(); await dialog.getByRole("button", { name: "확인 후 요청", exact: true }).click(); await dialog.waitFor({ state: "hidden" });
+    const confirm = dialog.getByRole("button", { name: /^(그룹 나누기|파싱 설정 만들기)$/, exact: true });
+    assert.equal(await confirm.isDisabled(), true);
+    await dialog.getByRole("checkbox").check(); await confirm.click(); await dialog.waitFor({ state: "hidden" });
   }
-  await page.evaluate(() => { location.hash = "#configure/parsers"; }); await page.getByRole("button", { name: "규칙 만들기", exact: true }).click();
+  await page.evaluate(() => { location.hash = "#configure/parsers"; }); await page.getByRole("button", { name: "파서 만들기", exact: true }).click();
   await page.getByRole("combobox", { name: "평가 데이터셋", exact: true }).selectOption("00000620-1111-4111-8111-111111111111");
   await page.getByRole("combobox", { name: "고정 버전", exact: true }).selectOption("00000621-1111-4111-8111-111111111111"); await snap("source-choice-KR");
   await page.locator(".pw-input-footer").getByRole("button", { name: "다음", exact: true }).click(); await page.locator(".pw-source-preview .tabulator-row").first().waitFor();
@@ -51,39 +52,38 @@ try {
   const firstSample = page.getByRole("checkbox", { name: "본문 안의 실제 /@/ 값 선택", exact: true });
   await firstSample.uncheck(); await page.locator(".pw-input-footer").getByRole("button", { name: "다음", exact: true }).click(); await page.locator(".pw-input-footer").getByRole("button", { name: "이전", exact: true }).click();
   await firstSample.waitFor(); assert.equal(await firstSample.isChecked(), false, "Back must preserve custom sample selection"); await firstSample.check();
-  await page.locator(".pw-input-footer").getByRole("button", { name: "다음", exact: true }).click(); await page.getByRole("button", { name: "입력 고정 후 계속", exact: true }).click();
-  await page.locator(".pw-focus-review").waitFor(); assert.equal(await page.evaluate(() => fixture.workbench.writes.find(row => row.path.endsWith("/sessions")).payload.workbench_version), 2);
-  await openFormats(); await model(formats().getByRole("button", { name: "AI로 형식 찾기", exact: true }));
-  await openFormats(); await formats().getByRole("button", { name: "형식과 확인 내용 저장", exact: true }).click();
+  await page.locator(".pw-input-footer").getByRole("button", { name: "다음", exact: true }).click(); await page.getByRole("button", { name: "로그 선택하고 그룹 나누기", exact: true }).click();
+  await model(); await page.locator(".parser-log-groups").waitFor();
+  assert.equal(await page.evaluate(() => fixture.workbench.writes.find(row => row.path.endsWith("/sessions")).payload.workbench_version), 2);
+  await page.getByRole("button", { name: "그룹 확인하고 저장", exact: true }).click();
+  await model(page.getByRole("button", { name: /^이 그룹으로 파싱 설정 만들기/ }));
+  await page.locator(".pw-focus-review").waitFor(); await openFormats();
   for (const id of ["body-literal", "body-tail", "http"]) {
-    await formats().getByRole("combobox", { name: "로그 형식", exact: true }).selectOption(id);
-    await model(formats().getByRole("button", { name: /^(이 형식 규칙 생성|이 형식 규칙 다시 제안|이 형식만 다시 요청)$/ })); await openFormats();
-  }
-  for (const id of ["body-literal", "body-tail", "http"]) {
-    await formats().getByRole("combobox", { name: "로그 형식", exact: true }).selectOption(id);
+    await formats().getByRole("combobox", { name: "로그 그룹", exact: true }).selectOption(id);
     const confirmation = formats().locator(".pw-format-confirmations");
     for (const checkbox of await confirmation.getByRole("checkbox").all()) await checkbox.check();
-    await formats().getByRole("button", { name: "형식과 확인 내용 저장", exact: true }).click();
+    await formats().getByRole("button", { name: "확인 내용 저장", exact: true }).click();
   }
-  await formats().getByRole("button", { name: /^검증 대상 선택/ }).click();
-  await formats().getByRole("button", { name: "준비된 규칙만 선택", exact: true }).click(); await formats().getByRole("button", { name: "검증 대상 저장", exact: true }).click();
-  await formats().getByRole("button", { name: /형식 편집/ }).click();
+  await formats().getByRole("button", { name: /^확인할 설정 선택/ }).click();
+  await formats().getByRole("button", { name: "준비된 설정만 선택", exact: true }).click(); await formats().getByRole("button", { name: "선택 저장", exact: true }).click();
+  await formats().getByRole("button", { name: "← 파싱 설정", exact: true }).click();
   await snap("format-management-KR"); await closeFormats();
-  await page.getByRole("button", { name: "추출 미리보기", exact: true }).click();
+  await page.getByRole("button", { name: "다시 읽기", exact: true }).click();
   const raw = page.locator('.pw-focus-review pre[aria-label="선택한 payload 원문"]');
   assert.match(await raw.innerText(), /before \/@\/ after/); assert.equal(await raw.locator("script").count(), 0);
   assert.equal(await raw.locator(".pw-excluded-source").count(), 0);
   assert.match(await page.locator(".pw-normalized-fields").innerText(), /before \/@\/ after/);
-  await page.getByRole("button", { name: "규칙 선택 결과", exact: true }).click(); await page.getByRole("button", { name: "제안 추출", exact: true }).click();
+  await page.getByRole("button", { name: "자동 선택으로 읽기", exact: true }).click(); await page.getByRole("button", { name: "만든 설정으로 읽기", exact: true }).click();
   await page.getByRole("combobox", { name: "로그 목록 페이지", exact: true }).selectOption("00000652-1111-4111-8111-111111111111"); assert.equal(await raw.innerText(), "literal text /@/");
   await page.getByRole("combobox", { name: "로그 목록 페이지", exact: true }).selectOption("00000653-1111-4111-8111-111111111111"); assert.equal(await raw.locator(".pw-excluded-source").innerText(), "/@/");
   await page.getByRole("button", { name: "헤더", exact: true }).click(); const selectedLog = await page.getByRole("combobox", { name: "로그 목록 페이지", exact: true }).inputValue();
   await page.getByRole("button", { name: "새로고침", exact: true }).click(); await page.waitForFunction(() => !document.querySelector('.pw-page-heading button[disabled]'));
   assert.equal(await page.getByRole("combobox", { name: "로그 목록 페이지", exact: true }).inputValue(), selectedLog); assert.equal(await page.getByRole("button", { name: "헤더", exact: true }).getAttribute("aria-pressed"), "true");
-  await page.getByRole("button", { name: /^선택한 규칙 검증/ }).click(); assert.equal(await page.getByRole("combobox", { name: "로그 목록 페이지", exact: true }).inputValue(), selectedLog);
-  await page.getByRole("combobox", { name: "로그 구분", exact: true }).selectOption("holdout"); assert.doesNotMatch(await page.locator("body").innerText(), /HELDOUT_SECRET/);
-  await page.getByRole("button", { name: "규칙 고정 후 검증", exact: true }).click(); const lock = page.getByRole("dialog", { name: "선택한 규칙을 고정하고 검증할까요?", exact: true }); await lock.waitFor(); await page.keyboard.press("Escape"); await lock.waitFor({ state: "hidden" });
-  await page.getByRole("button", { name: "규칙 고정 후 검증", exact: true }).click(); await lock.getByRole("button", { name: "고정하고 검증", exact: true }).click(); await lock.waitFor({ state: "hidden" });
+  assert.equal(await page.getByRole("combobox", { name: "로그 구분", exact: true }).count(), 0); assert.doesNotMatch(await page.locator("body").innerText(), /HELDOUT_SECRET/);
+  await page.getByRole("button", { name: "다른 로그로 확인", exact: true }).click(); assert.equal(await page.getByRole("combobox", { name: "로그 목록 페이지", exact: true }).inputValue(), selectedLog);
+  const lock = page.getByRole("dialog", { name: "다른 로그로 확인할까요?", exact: true }); await lock.waitFor(); await page.keyboard.press("Escape"); await lock.waitFor({ state: "hidden" });
+  await page.getByRole("button", { name: "다른 로그로 확인", exact: true }).click(); await lock.getByRole("button", { name: "설정 고정하고 확인", exact: true }).click(); await lock.waitFor({ state: "hidden" });
+  await page.getByRole("combobox", { name: "로그 구분", exact: true }).selectOption("holdout");
   await page.getByRole("button", { name: "본문", exact: true }).click(); assert.match(await raw.innerText(), /HELDOUT_SECRET/);
   for (const theme of ["SK", "Light", "Dark"]) {
     await page.getByRole("button", { name: /^(테마|Theme)$/ }).click(); await page.getByRole("button", { name: theme, exact: true }).click();
@@ -92,11 +92,11 @@ try {
   await page.getByRole("button", { name: "KR", exact: true }).click();
   await page.getByRole("button", { name: /^(테마|Theme)$/ }).click(); await page.getByRole("button", { name: "Light", exact: true }).click();
   await page.setViewportSize({ width: 1366, height: 768 }); await workspaceFits(); await snap("workspace-laptop-KR");
-  await openFormats(); await formats().getByRole("combobox", { name: "로그 형식", exact: true }).selectOption("body-tail"); await snap("formats-laptop-KR");
+  await openFormats(); await formats().getByRole("combobox", { name: "로그 그룹", exact: true }).selectOption("body-tail"); await snap("formats-laptop-KR");
   assert.equal(await formats().evaluate(node => { const body = node.querySelector('.ux-dialog-body'); return body.scrollHeight <= body.clientHeight + 1 && node.scrollHeight <= node.clientHeight + 1; }), true, "Formats modal must not scroll on a laptop"); await closeFormats();
   await page.getByRole("combobox", { name: "로그 구분", exact: true }).selectOption("all"); await page.getByRole("combobox", { name: "로그 목록 페이지", exact: true }).selectOption("00000651-1111-4111-8111-111111111111");
   const longRaw = await page.evaluate(() => { const s = fixture.workbench.session; const raw = '{"message":"' + '한글😀/\t'.repeat(2000) + 'END_OF_PAYLOAD /@/"}'; s.cases[0].raw_payload = raw; return raw; });
-  await page.getByRole("button", { name: "현재 규칙 다시 검증", exact: true }).click(); await page.getByRole("button", { name: "본문", exact: true }).click();
+  await page.getByRole("button", { name: "다시 확인", exact: true }).click(); await page.getByRole("button", { name: "본문", exact: true }).click();
   const extracted = page.locator('.pw-selected-field pre[aria-label="본문 추출값"]');
   assert.equal(await raw.textContent(), longRaw, "The entire raw payload must be available without changing segments");
   assert.equal(await extracted.textContent(), longRaw, "The entire extracted value must be available without changing segments");
@@ -179,7 +179,7 @@ try {
   assert.equal(await expanded.locator('pre[aria-label="확대한 추출값"]').textContent(), 'TAIL_BODY');
   await snap('expanded-nonzero-source-KR');
   await page.keyboard.press('Escape'); await expanded.waitFor({ state: 'hidden' });
-  await page.getByRole("button", { name: "형식과 규칙", exact: true }).click(); assert.equal(await formats().getByRole("button", { name: /이 형식 규칙/ }).first().isDisabled(), true); await formats().getByRole("button", { name: "새 개선 작업", exact: true }).click(); await page.locator(".pw-improvement-note").waitFor(); await snap("fresh-improvement-KR");
+  await page.getByRole("button", { name: "파싱 설정", exact: true }).click(); assert.equal(await formats().getByRole("button", { name: /이 그룹 설정/ }).first().isDisabled(), true); await formats().getByRole("button", { name: "새 개선 작업", exact: true }).click(); await page.locator(".pw-improvement-note").waitFor(); await snap("fresh-improvement-KR");
   assert.equal(await page.getByRole("combobox", { name: "비교 기준 파서", exact: true }).count(), 0);
   assert.deepEqual(errors, []); assert.deepEqual(network, []); assert.equal(await page.evaluate(() => fixture.workbench.writes.some(call => /activate|promote/.test(call.path))), false);
   console.log(JSON.stringify({ output, screenshots, errors, externalTraffic: network.length, checks: "compact sample wizard, consent, per-format generation, selected validation, explicit scope/framing, source codepoint links, unchanged literal /@/, holdout lock, refresh/stage persistence, full unchanged long text, independent pane scrolling, literal search jump, keyboard source navigation, repeated field source jump, full-text expectation draft/edit/refresh/cancel without autoapproval, expanded full source/value, hidden-dialog nonzero Unicode source jump, desktop1366/1600, SK/Light/Dark, KR/EN, new improvement" }));

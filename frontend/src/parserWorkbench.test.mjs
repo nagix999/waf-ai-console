@@ -90,7 +90,7 @@ test("fixed error messages never display upstream logs or provider keys", () => 
     assert.ok(parserWorkbenchError({ status: 409 }, english));
   }
 });
-for (const [view, step] of [["new", "data"], ["session", "formats"], ["session", "verify"], ["legacy", undefined]]) {
+for (const [view, step] of [["new", "data"], ["session", "groups"], ["session", "formats"], ["session", "verify"], ["legacy", undefined]]) {
   test(`parser ${view}/${step || "history"} routes round trip without data in history URLs`, () => {
     const state = { page: "settings", settingsTab: "parsers", parserRoute: { view, ...(step ? { step } : {}), ...(view === "session" ? { sessionId: id } : {}) } };
     const hash = writeAppHash(state), route = readAppHash(hash), restored = applyAppRoute({}, route);
@@ -123,7 +123,7 @@ test("workbench API uses authenticated noncached admin JSON with revision guards
 });
 test("default page is the real rule catalog, while legacy features remain linked", () => {
   const Page = load("./ParserManagement.jsx"); const html = renderToStaticMarkup(createElement(Page));
-  assert.match(html, /벤더별 파서 규칙/); assert.match(html, /이전 파서 \/ 비교 이력/);
+  assert.match(html, /벤더별 파서/); assert.match(html, /이전 파서 \/ 비교 이력/);
   assert.match(html, /불러오는 중/); assert.doesNotMatch(html, /운영 사용 중|실제 정규식 실행 완료/);
 });
 test("vendor options use Korean display ordering without changing or duplicating stored names", () => {

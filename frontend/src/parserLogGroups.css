@@ -1,0 +1,46 @@
+.parser-log-groups { display: flex; flex-direction: column; gap: 12px; flex: 1 1 0; min-width: 0; min-height: 0; }
+.parser-log-groups-title { display: flex; align-items: start; justify-content: space-between; gap: 12px 20px; flex-shrink: 0; }
+.parser-log-groups-title h2 { margin: 0; font-size: 18px; line-height: 1.5; }
+.parser-log-groups-title p { margin: 5px 0 0; color: var(--muted); font-size: 12px; line-height: 1.6; }
+.parser-log-groups-title .parser-actions { flex-shrink: 0; gap: 8px; }
+.parser-group-notice { display: flex; align-items: center; justify-content: space-between; gap: 10px; margin: 0; padding: 9px 12px; border: 1px solid var(--line); border-radius: 8px; background: var(--raised); color: var(--muted); font-size: 12px; flex-shrink: 0; }
+.parser-log-groups > .error { margin: 0; font-size: 12px; flex-shrink: 0; }
+.parser-log-groups-workspace { display: grid; grid-template-columns: minmax(0, 1.1fr) minmax(0, 1fr); gap: 16px; flex: 1 1 0; min-height: 0; min-width: 0; }
+.parser-log-group-board { display: flex; flex-direction: column; gap: 10px; min-width: 0; min-height: 0; }
+.parser-log-group-start { flex-shrink: 0; padding: 12px 14px; border: 1px dashed var(--line); border-radius: 8px; background: var(--panel); }
+.parser-log-group-start h3 { margin: 0 0 4px; font-size: 14px; }
+.parser-log-group-start p { margin: 0; font-size: 12px; line-height: 1.6; color: var(--muted); }
+.parser-log-group-cards { display: grid; grid-template-columns: repeat(auto-fit, minmax(min(100%, 250px), 1fr)); grid-auto-rows: minmax(210px, 260px); align-content: start; gap: 12px; min-height: 0; min-width: 0; padding: 2px 4px 4px 2px; overflow: auto; overscroll-behavior: contain; scrollbar-gutter: stable; flex: 1 1 0; }
+.parser-log-group-card { display: flex; flex-direction: column; gap: 8px; padding: 12px; min-height: 0; min-width: 0; border: 1px solid var(--line); border-top: 3px solid color-mix(in srgb, var(--accent) 65%, var(--line)); border-radius: 10px; background: var(--panel); transition: border-color .12s ease, background .12s ease; }
+.parser-log-group-card.is-drop-target { border-color: var(--accent); background: color-mix(in srgb, var(--accent) 8%, var(--panel)); box-shadow: 0 0 0 1px var(--accent); }
+.parser-log-group-card.is-unclassified { border-top-color: var(--line); background: var(--raised); }
+.parser-log-group-heading { display: flex; align-items: center; gap: 8px; min-width: 0; flex-shrink: 0; }
+.parser-log-group-heading input { flex: 1 1 0; min-width: 0; width: 0; padding: 4px 6px; height: 32px; min-height: 32px; font-size: 13px; font-weight: 600; }
+.parser-log-group-heading h3 { flex: 1; margin: 0; font-size: 13px; }
+.parser-log-group-heading > span { flex-shrink: 0; font-size: 11px; color: var(--muted); }
+.parser-log-group-heading .text-button { padding: 3px 4px; min-height: 28px; font-size: 11px; }
+.parser-log-group-vendor { margin: 0; color: var(--muted); font-size: 11px; line-height: 1.5; overflow-wrap: anywhere; flex-shrink: 0; }
+.parser-log-group-rows { display: grid; align-content: start; gap: 7px; list-style: none; padding: 0 3px 0 0; margin: 0; min-height: 0; overflow: auto; overscroll-behavior: contain; scrollbar-gutter: stable; flex: 1 1 0; }
+.parser-group-log { display: grid; grid-template-columns: minmax(0, 1fr) minmax(95px, 43%); align-items: center; gap: 7px; min-width: 0; padding: 6px; border: 1px solid var(--line); border-radius: 7px; background: var(--panel); }
+.parser-group-log.is-selected { border-color: var(--accent); background: color-mix(in srgb, var(--accent) 5%, var(--panel)); }
+.parser-group-log[draggable=true] { cursor: grab; }
+.parser-group-log[draggable=true]:active { cursor: grabbing; }
+.parser-group-log-select { display: flex; align-items: center; gap: 5px; min-width: 0; min-height: 32px; width: 100%; border: 0; background: transparent; color: var(--text); padding: 2px 0; font: inherit; font-size: 12px; text-align: left; }
+.parser-group-log-select > span:last-child { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.parser-group-drag-handle { color: var(--muted); font-size: 17px; flex-shrink: 0; }
+.parser-group-log label { min-width: 0; }
+.parser-group-log select { width: 100%; min-width: 0; min-height: 32px; height: 32px; padding: 4px 5px; font-size: 11px; }
+.parser-log-group-empty { margin: auto 0; padding: 10px 4px; text-align: center; color: var(--muted); font-size: 12px; }
+.parser-group-source { display: flex; flex-direction: column; gap: 10px; min-height: 0; min-width: 0; padding: 14px; border: 1px solid var(--line); border-radius: 10px; background: var(--panel); }
+.parser-group-source > div:first-child { display: flex; justify-content: space-between; align-items: baseline; gap: 12px; min-width: 0; flex-shrink: 0; }
+.parser-group-source h3 { margin: 0; font-size: 14px; white-space: nowrap; }
+.parser-group-source > div:first-child > span { color: var(--muted); font-size: 12px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.parser-group-source .pw-source-viewer { flex: 1 1 0; min-height: 0; }
+.parser-group-source > p { margin: 0; font-size: 11px; line-height: 1.5; color: var(--muted); flex-shrink: 0; }
+.parser-log-groups-footer { display: flex; align-items: center; justify-content: space-between; gap: 12px; padding-top: 10px; border-top: 1px solid var(--line); flex-shrink: 0; }
+.parser-log-groups-footer > div:first-child { display: flex; align-items: center; flex-wrap: wrap; gap: 5px 14px; color: var(--muted); font-size: 12px; }
+.parser-log-groups-footer strong { color: var(--text); font-weight: 650; }
+.parser-log-groups-footer .parser-actions { flex-shrink: 0; gap: 8px; }
+.parser-log-groups :is(button, input, select):focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; }
+@media (max-width: 1050px) { .parser-log-groups-title { flex-wrap: wrap; } .parser-log-groups-workspace { grid-template-columns: minmax(0, 1fr) minmax(0, 1fr); gap: 10px; } .parser-log-group-cards { grid-template-columns: minmax(0, 1fr); } .parser-log-groups-footer { flex-wrap: wrap; } }
+@media (max-height: 820px) and (min-width: 900px) { .parser-log-groups { gap: 9px; } .parser-log-groups-title h2 { font-size: 16px; } .parser-log-groups-title p { margin-top: 2px; } .parser-log-group-cards { grid-auto-rows: minmax(210px, 250px); } .parser-group-source { padding: 11px; gap: 8px; } }

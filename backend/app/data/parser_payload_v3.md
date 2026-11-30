@@ -138,8 +138,29 @@ administrator-only.
 
 ## Authoring and validation
 
-The UI separates input selection, format/extraction review and held-out
-verification. Original/reference verdict isolation, internal vLLM authorization,
+The UI starts with log selection, then shows similar logs in editable groups
+before extraction settings are generated. Each log can move to a compatible
+vendor group using drag and drop or a keyboard-accessible dropdown. The group
+board never includes held-out cases. Moving a log invalidates the draft rule
+and scope/framing confirmations of both affected groups; unchanged groups and
+original payloads remain intact. Saving grouping is a separate explicit user
+action and never generates rules or approves extraction values automatically.
+
+Model choice and explicit raw-data transfer confirmation are shown after source
+selection, before the first grouping model request. Canceling leaves the source
+selection saved and the group board available without a model call. Generated
+grouping appears in place, not inside a modal the user must reopen. Successful
+rule generation leads directly to the source/extracted-value comparison.
+Group membership and names are edited only on the Log groups screen. The
+secondary Parsing settings dialog retains extraction options, scope/framing
+confirmations, prepared-group selection, regeneration and technical records,
+but never duplicates group creation, reassignment or AI regrouping controls.
+
+Extraction inspection and the held-out check share one comparison workspace.
+"Check other logs" opens the explicit lock confirmation and performs the actual
+validation request, rather than navigating to a duplicate validation page.
+Historical validation URLs remain readable; they do not bypass the lock gate.
+Original/reference verdict isolation, internal vLLM authorization,
 explicit transmission confirmation, egress checks, call slots and lease/revision
 fences remain in force.
 
@@ -262,8 +283,9 @@ Literal search and server-verified source highlights use Unicode code-point
 positions. Field selection and search scroll only their source pane; unchanged
 refreshes preserve reading positions. Display never changes the frozen payload
 or source positions. Technical job/rule records keep display-only paging.
-The source chooser is a short wizard, format settings and job details are
-separate modal views, and refreshes retain the selected case and field.
+The source chooser is a short wizard. Group editing has its own URL so browser
+navigation can return to it; technical format settings and job details remain
+available in secondary modal views. Refreshes retain the selected case and field.
 
 Offline verification commands include `node scripts/parser-workbench-v2-smoke.mjs`
 for source links, layout and holdout handling, and

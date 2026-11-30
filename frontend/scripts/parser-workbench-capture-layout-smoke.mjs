@@ -39,14 +39,16 @@ try {
   await page.addScriptTag({ content: bundle.outputFiles.find(file => file.path.endsWith(".js")).text });
   await page.locator(".r3-overview").waitFor();
   await page.evaluate(() => { location.hash = "#configure/parsers"; });
-  await page.getByRole("button", { name: "규칙 만들기", exact: true }).click();
+  await page.getByRole("button", { name: "파서 만들기", exact: true }).click();
   await page.getByRole("combobox", { name: "평가 데이터셋", exact: true }).selectOption("00000620-1111-4111-8111-111111111111");
   await page.getByRole("combobox", { name: "고정 버전", exact: true }).selectOption("00000621-1111-4111-8111-111111111111");
   await page.locator(".pw-input-footer").getByRole("button", { name: "다음", exact: true }).click();
   await page.locator(".pw-source-preview .tabulator-row").first().waitFor();
   await page.locator(".pw-input-footer").getByRole("button", { name: "다음", exact: true }).click();
-  await page.getByRole("button", { name: "입력 고정 후 계속", exact: true }).click();
-  await page.locator(".pw-focus-review").waitFor();
+  await page.getByRole("button", { name: "로그 선택하고 그룹 나누기", exact: true }).click();
+  await page.getByRole("dialog", { name: "비슷한 로그로 그룹 나누기", exact: true }).waitFor();
+  await page.keyboard.press("Escape");
+  await page.locator(".parser-log-groups").waitFor();
 
   await page.evaluate(({ populatedRaw, emptyRaw, body, prefix, separator, terminal }) => {
     const session = fixture.workbench.session;
@@ -76,6 +78,7 @@ try {
     });
     session.preview = null; session.expectations = []; session.selected_group_ids = rows.map(row => row.id); session.groups_confirmed = true; session.rules_locked = false; session.status = "generated"; session.validation_summary = null; session.group_attempts = []; session.unclassified_case_ids = []; session.revision++;
   }, { populatedRaw, emptyRaw, body, prefix, separator, terminal });
+  await page.evaluate(() => { location.hash = `#configure/parsers/sessions/${fixture.workbench.session.id}/formats`; });
   const refresh = async () => { await page.getByRole("button", { name: /^(새로고침|Refresh)$/ }).click(); await page.waitForFunction(() => !document.querySelector('.pw-page-heading button[disabled]')); };
   const raw = () => page.locator(".pw-focus-review .pw-v2-raw pre");
   const extracted = () => page.locator(".pw-selected-field .pw-source-viewer pre");
@@ -94,12 +97,12 @@ try {
   assert.equal(await raw().locator("script,img").count(), 0); assert.equal(await extracted().locator("script,img").count(), 0);
   assert.equal(await page.evaluate(() => window.CAPTURE_LAYOUT_EXECUTED), undefined);
   assert.equal(await raw().locator("mark").textContent(), body, "Verified code-point links must locate Unicode body after a long encoded header");
-  await page.getByRole("button", { name: "규칙 선택 결과", exact: true }).click();
+  await page.getByRole("button", { name: "자동 선택으로 읽기", exact: true }).click();
   assert.equal(await raw().textContent(), populatedRaw);
   assert.notEqual(await extracted().textContent(), body, "The selected legacy result must remain distinguishable from a proposed draft");
   assert.equal(await raw().locator(".pw-excluded-source").count(), 0);
   assert.equal(await notation().count(), 0, "The selected legacy rule must not borrow the proposed rule's notation summary");
-  await page.getByRole("button", { name: "제안 추출", exact: true }).click();
+  await page.getByRole("button", { name: "만든 설정으로 읽기", exact: true }).click();
   await snap("capture-layout-unconfirmed-Light-KR-1600");
 
   // Only change the offline server fixture to an explicitly confirmed result.
@@ -169,9 +172,9 @@ try {
   assert.equal(await dialog.locator('pre[aria-label="확대한 payload 원문"]').textContent(), emptyRaw);
   assert.equal(await dialog.locator('pre[aria-label="확대한 추출값"]').textContent(), "수집된 본문 내용 없음");
   await page.keyboard.press("Escape"); await dialog.waitFor({ state: "hidden" });
-  await page.getByRole("button", { name: "형식과 규칙", exact: true }).click();
-  const formats = page.getByRole("dialog", { name: "형식과 규칙", exact: true }); await formats.waitFor();
-  await formats.getByRole("combobox", { name: "로그 형식", exact: true }).selectOption("layout-populated");
+  await page.getByRole("button", { name: "파싱 설정", exact: true }).click();
+  const formats = page.getByRole("dialog", { name: "파싱 설정", exact: true }); await formats.waitFor();
+  await formats.getByRole("combobox", { name: "로그 그룹", exact: true }).selectOption("layout-populated");
   assert.deepEqual(await formats.locator(".pw-framing-summary code").allTextContents(), [separator, terminal]);
   await formats.getByRole("button", { name: "고급 편집", exact: true }).click();
   await formats.getByRole("button", { name: "3. 수집 범위와 경계", exact: true }).click();

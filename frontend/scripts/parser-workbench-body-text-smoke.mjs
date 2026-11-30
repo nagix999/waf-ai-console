@@ -37,14 +37,16 @@ try {
   await page.addScriptTag({ content: bundle.outputFiles.find(file => file.path.endsWith(".js")).text });
   await page.locator(".r3-overview").waitFor();
   await page.evaluate(() => { location.hash = "#configure/parsers"; });
-  await page.getByRole("button", { name: "규칙 만들기", exact: true }).click();
+  await page.getByRole("button", { name: "파서 만들기", exact: true }).click();
   await page.getByRole("combobox", { name: "평가 데이터셋", exact: true }).selectOption("00000620-1111-4111-8111-111111111111");
   await page.getByRole("combobox", { name: "고정 버전", exact: true }).selectOption("00000621-1111-4111-8111-111111111111");
   await page.locator(".pw-input-footer").getByRole("button", { name: "다음", exact: true }).click();
   await page.locator(".pw-source-preview .tabulator-row").first().waitFor();
   await page.locator(".pw-input-footer").getByRole("button", { name: "다음", exact: true }).click();
-  await page.getByRole("button", { name: "입력 고정 후 계속", exact: true }).click();
-  await page.locator(".pw-focus-review").waitFor();
+  await page.getByRole("button", { name: "로그 선택하고 그룹 나누기", exact: true }).click();
+  await page.getByRole("dialog", { name: "비슷한 로그로 그룹 나누기", exact: true }).waitFor();
+  await page.keyboard.press("Escape");
+  await page.locator(".parser-log-groups").waitFor();
 
   // The UI fixture supplies explicit server-like diagnostics, not actual rule
   // qualification. Match prefixes are stable format descriptions, never the
@@ -63,6 +65,7 @@ try {
     });
     session.preview = null; session.expectations = []; session.selected_group_ids = rows.map(row => row.id); session.groups_confirmed = true; session.rules_locked = false; session.status = "generated"; session.validation_summary = null; session.group_attempts = []; session.unclassified_case_ids = []; session.revision++;
   }, { plain, multipart });
+  await page.evaluate(() => { location.hash = `#configure/parsers/sessions/${fixture.workbench.session.id}/formats`; });
   const refresh = async () => { await page.getByRole("button", { name: "새로고침", exact: true }).click(); await page.waitForFunction(() => !document.querySelector('.pw-page-heading button[disabled]')); };
   const raw = page.locator('.pw-focus-review pre[aria-label="선택한 payload 원문"]');
   const bodyValue = page.locator('.pw-selected-field pre[aria-label="본문 추출값"]');
