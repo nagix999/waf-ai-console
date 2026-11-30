@@ -119,7 +119,7 @@ def enqueue_job(db, crypto, identifier, payload, actor, kind):
         if state.get("groups"):
             state.setdefault("format_revisions", []).append({"groups": state["groups"],
                 "unclassified_case_ids": state.get("unclassified_case_ids", []), "replaced_at": utcnow().isoformat()})
-        state.update(groups=[], groups_confirmed=False, unclassified_case_ids=[])
+        state.update(groups=[], groups_confirmed=False, unclassified_case_ids=[], selected_group_ids=None)
         request["state_groups_hash"] = common.digest([])
         request["unclassified_case_ids"] = []
     common.store_state(row, crypto, state, status="draft" if kind == "format_discovery" else "groups_confirmed")
@@ -354,7 +354,7 @@ async def run(engine, crypto, identifier, owner, profile, key, document, kind, c
 def apply_result(session, state, result, job, crypto):
     if result.get("kind") == "format_discovery":
         state.update(groups=result["groups"], unclassified_case_ids=result["unclassified_case_ids"], groups_confirmed=False,
-                     group_attempts=[], validation=None, preview=None)
+                     group_attempts=[], validation=None, preview=None, selected_group_ids=None)
         status = "discovered"
     else:
         groups = {g["group_id"]: g for g in state.get("groups", [])}
@@ -377,6 +377,7 @@ def apply_result(session, state, result, job, crypto):
     frozen, _ = common.documents(session, crypto)
     state["groups"] = service.validate_groups(state["groups"], frozen["cases"], state.get("unclassified_case_ids", []))
     common.store_state(session, crypto, state, status=status)
+    job.metadata_json = {**job.metadata_json, "generation_summary": service.generation_summary(state)}
     job.result_ciphertext = crypto.encrypt_text(common.canonical(result))
     job.status = "failed" if result.get("failed") else "completed"
     job.error_code = "parser_workbench_authoring_failed" if result.get("failed") else None

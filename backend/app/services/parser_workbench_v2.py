@@ -94,12 +94,24 @@ def create_session(db, crypto, payload, actor):
     from .test_runs import write_lock
     write_lock(db)
     configuration = ensure_parser_state(db)
-    baseline = get_version(db, payload.baseline_version_id or configuration.active_version_id)
+    improvement = _improvement_context(db, crypto, payload, actor)
+    baseline_id = payload.baseline_version_id or configuration.active_version_id
+    if improvement is not None:
+        parent_baseline = improvement["baseline_version_id"]
+        if payload.baseline_version_id is not None and payload.baseline_version_id != parent_baseline:
+            raise ParserVersionError("parser_improvement_baseline_mismatch")
+        baseline_id = parent_baseline
+    baseline = get_version(db, baseline_id)
     source = payload.source.model_dump(exclude_none=True)
     kind, cases, summary = old._source_cases(db, crypto, source, payload.max_cases, actor)
-    split = split_cases(cases)
+    split = split_cases(cases, excluded_holdout_family_ids=(
+        improvement["excluded_holdout_family_ids"] if improvement is not None else None))
     frozen = {"schema_version": SCHEMA, "cases": cases, "source_summary": summary,
               "split_summary": split, "baseline_content_hash": baseline.content_hash}
+    if improvement is not None:
+        improvement["fresh_holdout_count"] = split["holdout_count"]
+        improvement["fresh_holdout_family_count"] = len({case["family_id"] for case in cases if case["role"] == "holdout"})
+        frozen["improvement_context"] = improvement
     state = {"groups": [], "groups_confirmed": False, "expectations": [], "validation": None,
              "unclassified_case_ids": [], "group_attempts": [], "preview": None}
     row = ParserWorkbench(name=payload.name or f"Parser {utcnow().strftime('%Y-%m-%d %H:%M')}",
@@ -111,7 +123,36 @@ def create_session(db, crypto, payload, actor):
     db.add(row)
     db.flush()
     audit(db, actor, "create_parser_workbench", row.id, "parser_workbench")
+    if improvement is not None:
+        audit(db, actor, "continue_parser_improvement", row.id, "parser_workbench")
     return row
+
+
+def _improvement_context(db, crypto, payload, actor):
+    identifier = getattr(payload, "improvement_from_session_id", None)
+    revision = getattr(payload, "improvement_parent_revision", None)
+    if identifier is None and revision is None:
+        return None
+    if identifier is None or revision is None:
+        raise ParserVersionError("parser_improvement_source_invalid", 422)
+    parent = old.edit_session(db, identifier, revision)
+    frozen, _ = old.documents(parent, crypto)
+    if frozen.get("schema_version") != SCHEMA:
+        raise ParserVersionError("parser_workbench_version_mismatch", 422)
+    ancestors = (frozen.get("improvement_context") or {}).get("excluded_holdout_family_ids", [])
+    reserved = set(ancestors)
+    # A parent's hidden holdout may be revealed after this child is created.
+    # Reserve every frozen parent family, not only what is visible right now,
+    # to prevent cross-workbench validation leakage under concurrent review.
+    reserved.update(case["family_id"] for case in frozen["cases"])
+    # Never prune reservation history and re-label previously frozen input as
+    # independent validation data in a later improvement descendant.
+    if len(reserved) > old.MAX_CASES * 100:
+        raise ParserVersionError("parser_improvement_history_limit", 422)
+    audit(db, actor, "read_parser_improvement_source", parent.id, "parser_workbench")
+    return {"parent_session_id": parent.id, "parent_revision": parent.revision, "parent_name": parent.name,
+            "baseline_version_id": parent.candidate_version_id or parent.baseline_version_id,
+            "excluded_holdout_family_ids": sorted(reserved), "excluded_family_count": len(reserved)}
 
 
 def _family(raw, vendor):
@@ -152,14 +193,16 @@ def _family(raw, vendor):
     return digest({"vendor": vendor.strip().casefold(), "body_template": shape(value)})
 
 
-def split_cases(cases):
+def split_cases(cases, *, excluded_holdout_family_ids=None):
     families = {}
     for case in cases:
         case["family_id"] = _family(case["raw_payload"], case["waf_vendor"])
         families.setdefault(case["family_id"], []).append(case)
+    keys = sorted(set(families) - set(excluded_holdout_family_ids or []))
+    if excluded_holdout_family_ids is not None and not keys:
+        raise ParserVersionError("parser_improvement_fresh_holdout_required", 422)
     if len(families) < 2:
         raise ParserVersionError("parser_split_requires_distinct_families", 422)
-    keys = sorted(families)
     holdout = set(keys[::3])
     for case in cases:
         case["role"] = "holdout" if case["family_id"] in holdout else "authoring"
@@ -224,6 +267,70 @@ def _bundle(groups, *, validate=True):
     return validate_bundle(result) if validate else result
 
 
+def _selected_groups(state):
+    """An omitted selection retains the historical all-format contract.
+
+    Explicit choices are kept in the encrypted revision, not inferred from a
+    successful subset of a failed rule's samples.
+    """
+    groups = state.get("groups", [])
+    identifiers = state.get("selected_group_ids")
+    if identifiers is None:
+        return groups
+    if (not isinstance(identifiers, list) or not identifiers
+            or any(not isinstance(identifier, str) for identifier in identifiers)
+            or len(identifiers) != len(set(identifiers))
+            or not set(identifiers) <= {group["group_id"] for group in groups}):
+        raise ParserVersionError("parser_rule_selection_invalid", 422)
+    chosen = set(identifiers)
+    return [group for group in groups if group["group_id"] in chosen]
+
+
+def selection_summary(state):
+    identifiers = state.get("selected_group_ids")
+    total = len(state.get("groups", []))
+    selected = total if identifiers is None else len(identifiers)
+    return {"explicit": identifiers is not None, "selected_count": selected,
+            "excluded_count": max(0, total - selected)}
+
+
+def generation_summary(state):
+    groups = state.get("groups", [])
+    prepared = sum(bool(group.get("rule")) and group.get("generation_status") != "failed" for group in groups)
+    failed = sum(group.get("generation_status") == "failed" for group in groups)
+    pending = len(groups) - prepared - failed
+    outcome = ("all" if groups and prepared == len(groups) else "partial" if prepared
+               else "none" if failed else "pending")
+    return {"prepared": prepared, "failed": failed, "pending": pending,
+            "total": len(groups), "outcome": outcome}
+
+
+def _selection_hash(state):
+    identifiers = state.get("selected_group_ids")
+    return digest(None if identifiers is None else sorted(identifiers))
+
+
+def select_rules(db, crypto, identifier, payload, actor):
+    row = old.edit_session(db, identifier, payload.expected_revision)
+    _, state = old.documents(row, crypto)
+    if state.get("rules_locked"):
+        raise ParserVersionError("parser_holdout_rules_locked")
+    proposed = {**state, "selected_group_ids": list(payload.selected_group_ids)}
+    groups = _selected_groups(proposed)
+    if not state.get("groups_confirmed") or any(
+            not group.get("rule") or group.get("generation_status") == "failed" for group in groups):
+        raise ParserVersionError("parser_generated_rules_required")
+    # Store canonical group order. Reordering checkboxes is not a mutation.
+    identifiers = [group["group_id"] for group in groups]
+    if state.get("selected_group_ids") == identifiers:
+        return row
+    state.update(selected_group_ids=identifiers, validation=None, preview=None, inspection_cache=None)
+    old.store_state(row, crypto, state, status="generated")
+    row.metadata_json = {**row.metadata_json, "validation_ready": False}
+    audit(db, actor, "select_parser_rules", row.id, "parser_workbench")
+    return row
+
+
 def confirm_groups(db, crypto, identifier, payload, actor):
     row = old.edit_session(db, identifier, payload.expected_revision)
     frozen, state = old.documents(row, crypto)
@@ -252,17 +359,23 @@ def confirm_groups(db, crypto, identifier, payload, actor):
             group["format_confirmation"] = {"scope": False, "framing": False}
     state.update(groups=groups, unclassified_case_ids=list(payload.unclassified_case_ids), groups_confirmed=True,
         groups_confirmed_by=actor, groups_confirmed_at=utcnow().isoformat(), validation=None, preview=None, inspection_cache=None)
+    if (state.get("selected_group_ids") is not None
+            and not set(state["selected_group_ids"]) <= {group["group_id"] for group in groups}):
+        # Removing/renaming a format requires a fresh explicit selection before
+        # a partial candidate can be reviewed; never keep dangling rule IDs.
+        state["selected_group_ids"] = None
     old.store_state(row, crypto, state, status="generated" if groups and all(g.get("rule") for g in groups) else "groups_confirmed")
     audit(db, actor, "confirm_parser_groups", row.id, "parser_workbench")
     return row
 
 
 def candidate_bundle(state, baseline, crypto):
-    incoming = _bundle(state["groups"])
+    groups = _selected_groups(state)
+    incoming = _bundle(groups)
     previous = _reader()(baseline, crypto)
     if previous:
         rules = {r["rule_id"]: r for r in previous["rules"]}
-        targets = {g.get("target_rule_id") for g in state["groups"] if g.get("target_rule_id")}
+        targets = {g.get("target_rule_id") for g in groups if g.get("target_rule_id")}
         for rule in incoming["rules"]:
             prior = rules.get(rule["rule_id"])
             if prior and prior != rule and (rule["rule_id"] not in targets
@@ -391,7 +504,7 @@ def preview_session(db, crypto, identifier, payload, actor):
     frozen, state = old.documents(row, crypto)
     if state.get("rules_locked"):
         raise ParserVersionError("parser_holdout_rules_locked")
-    groups = [g for g in state.get("groups", []) if g.get("rule")]
+    groups = [g for g in _selected_groups(state) if g.get("rule")]
     if not groups:
         raise ParserVersionError("parser_generated_rules_required")
     baseline = get_version(db, row.baseline_version_id)
@@ -408,8 +521,10 @@ def preview_session(db, crypto, identifier, payload, actor):
 
 
 def _ready_rules(state):
-    return (state.get("groups_confirmed") and state.get("groups") and not state.get("unclassified_case_ids")
-            and all(g.get("rule") and g.get("generation_status") != "failed" for g in state["groups"]))
+    groups = _selected_groups(state)
+    return (state.get("groups_confirmed") and groups
+            and (state.get("selected_group_ids") is not None or not state.get("unclassified_case_ids"))
+            and all(g.get("rule") and g.get("generation_status") != "failed" for g in groups))
 
 
 def validate_session(db, crypto, identifier, payload, actor):
@@ -420,33 +535,59 @@ def validate_session(db, crypto, identifier, payload, actor):
     baseline = get_version(db, row.baseline_version_id)
     if baseline.content_hash != frozen["baseline_content_hash"]:
         raise ParserVersionError("parser_baseline_changed")
+    groups = _selected_groups(state)
+    explicit_selection = state.get("selected_group_ids") is not None
     bundle = candidate_bundle(state, baseline, crypto)
-    incoming_rules = _bundle(state["groups"])["rules"]
+    incoming_rules = _bundle(groups)["rules"]
     confirmations = all(not inspect_rule("", r, waf_vendor=r["waf_vendor"])["confirmation_required"] for r in incoming_rules)
     if not confirmations:
         raise ParserVersionError("parser_format_confirmation_required", 422)
     expectations = {i["case_id"]: i["fields"] for i in state.get("expectations", [])}
     items, all_fields, roles, covered = [], [], {"authoring": [], "holdout": []}, set()
+    selected_fields, selected_roles = [], {"authoring": [], "holdout": []}
+    excluded_cases = unimproved_cases = unexpected_matches = 0
     regressions = source_errors = authoring_unqualified = cross_checks = cross_matches = 0
-    required = {g["rule_id"]: g["rule"] for g in state["groups"]}
+    required = {g["rule_id"]: g["rule"] for g in groups}
     for case in frozen["cases"]:
         fields_expected = expectations.get(case["case_id"], {})
-        item = _case_preview(case, bundle, baseline, crypto, fields_expected, state["groups"])
+        item = _case_preview(case, bundle, baseline, crypto, fields_expected, groups)
         items.append(item)
         fields = item["comparisons"]
         before = {i["field"]: i for i in _compare_fields(item["baseline"], fields_expected)}
         regressions += sum(i["status"] == "mismatch" and before[i["field"]]["status"] == "match" for i in fields)
         source_errors += not item["valid_source_spans"]
+        own = {g["group_id"] for g in groups if case["case_id"] in g["case_ids"]}
+        selected_scope = bool(own) if case["role"] == "authoring" else bool(item["group_ids"])
+        # With no explicit selection, historical all-format validation remains
+        # strict over every expected field, including unmatched holdout cases.
+        selected_scope = selected_scope or not explicit_selection
+        item["validation_scope"] = "selected" if selected_scope else "baseline_preserved"
+        if selected_scope:
+            selected_fields.extend(fields)
+            selected_roles[case["role"]].extend(fields)
+        else:
+            excluded_cases += 1
+            unchanged = all(old.field_value(item["baseline"], field) == old.field_value(item["candidate"], field)
+                            for field in FIELDS)
+            unimproved_cases += unchanged
         if case["role"] == "authoring":
-            own = {g["group_id"] for g in state["groups"] if case["case_id"] in g["case_ids"]}
-            authoring_unqualified += not bool(own & set(item["group_ids"]))
+            if own or not explicit_selection:
+                authoring_unqualified += not bool(own & set(item["group_ids"]))
         own_group = next((g["group_id"] for g in state["groups"] if case["case_id"] in g["case_ids"]), None)
-        for group in state["groups"]:
+        outside_matches = False
+        for group in groups:
             if group["group_id"] == own_group or group["waf_vendor"].strip().casefold() != case["waf_vendor"].strip().casefold():
                 continue
             cross = parse_rule_bundle(case["raw_payload"], _bundle([group]), waf_vendor=case["waf_vendor"])
             cross_checks += 1
-            cross_matches += cross.get("capture_selection", {}).get("status") in {"matched", "equivalent"}
+            matched = cross.get("capture_selection", {}).get("status") in {"matched", "equivalent"}
+            cross_matches += matched
+            outside_matches = outside_matches or matched
+        if explicit_selection and case["role"] == "authoring" and not own:
+            # These cases belong to an excluded or unclassified format. Check
+            # isolated rules too, so ambiguity cannot hide an overbroad match.
+            # Unlabelled holdout membership is never guessed from raw payload.
+            unexpected_matches += outside_matches
         all_fields.extend(fields)
         roles[case["role"]].extend(fields)
         selection = item["candidate"].get("capture_selection", {})
@@ -476,11 +617,20 @@ def validate_session(db, crypto, identifier, payload, actor):
         "minimum_holdout_fields_confirmed": set(required) <= covered,
         "format_confirmations_complete": confirmations, "authoring_unqualified_count": authoring_unqualified,
         "expectations_amended_after_validation": bool(state.get("expectation_amendments"))}
-    summary["ready"] = bool(summary["field_total"] and summary["holdout"]["field_total"] and confirmations
-        and summary["minimum_holdout_fields_confirmed"] and not summary["field_mismatches"]
-        and not regressions and not source_errors and not edge_failures and not authoring_unqualified)
+    selected_counts = old._counts(selected_fields)
+    summary.update(**{f"selected_{key}": value for key, value in selected_counts.items()},
+        selected_authoring=old._counts(selected_roles["authoring"]),
+        selected_holdout=old._counts(selected_roles["holdout"]),
+        selected_group_ids=state.get("selected_group_ids"), selection_hash=_selection_hash(state),
+        excluded_case_count=excluded_cases, unimproved_case_count=unimproved_cases,
+        unexpected_selected_match_count=unexpected_matches)
+    summary["ready"] = bool(selected_counts["field_total"] and summary["selected_holdout"]["field_total"] and confirmations
+        and summary["minimum_holdout_fields_confirmed"] and not selected_counts["field_mismatches"]
+        and not regressions and not source_errors and not edge_failures and not authoring_unqualified
+        and not unexpected_matches)
     state["validation"] = {"summary": summary, "items": items, "bundle": bundle,
-        "expectations_hash": digest(state.get("expectations", [])), "validated_by": actor, "validated_at": utcnow().isoformat()}
+        "expectations_hash": digest(state.get("expectations", [])), "selection_hash": _selection_hash(state),
+        "validated_by": actor, "validated_at": utcnow().isoformat()}
     state["rules_locked"] = True
     state["preview"] = None
     state["inspection_cache"] = None
@@ -493,13 +643,18 @@ def validate_session(db, crypto, identifier, payload, actor):
 def save_candidate(db, crypto, identifier, payload, actor):
     from .parser_rule_versions_v3 import create_rule_bundle_version
     row = old.edit_session(db, identifier, payload.expected_revision)
-    _, state = old.documents(row, crypto)
+    frozen, state = old.documents(row, crypto)
     validation = state.get("validation") or {}
     summary = validation.get("summary") or {}
     baseline = get_version(db, row.baseline_version_id)
     if (not summary.get("ready") or not _ready_rules(state)
+            or frozen.get("baseline_content_hash") != baseline.content_hash
             or summary.get("baseline_content_hash") != baseline.content_hash
             or validation.get("expectations_hash") != digest(state.get("expectations", []))
+            or (state.get("selected_group_ids") is not None
+                and (validation.get("selection_hash") != _selection_hash(state)
+                     or summary.get("selection_hash") != _selection_hash(state)))
+            or summary.get("bundle_hash") != digest(validation.get("bundle"))
             or summary.get("bundle_hash") != digest(candidate_bundle(state, baseline, crypto))):
         raise ParserVersionError("parser_workbench_validation_required")
     if payload.parent_id and payload.parent_id != baseline.id:
@@ -553,6 +708,11 @@ def session_detail(db, crypto, identifier, actor):
             "rule_id", "name", "waf_vendor", "rule_version")} for r in (previous or {}).get("rules", [])],
         "source_summary": frozen["source_summary"], "split_summary": frozen["split_summary"],
         "groups": state.get("groups", []), "groups_confirmed": bool(state.get("groups_confirmed")),
+        "selected_group_ids": state.get("selected_group_ids"), "selection_summary": selection_summary(state),
+        "generation_summary": generation_summary(state),
+        "improvement_context": ({key: value for key, value in frozen["improvement_context"].items()
+                                 if key != "excluded_holdout_family_ids"}
+                                if frozen.get("improvement_context") else None),
         "unclassified_case_ids": state.get("unclassified_case_ids", []), "group_attempts": group_attempts,
         "job_progress": progress,
         "preview": state.get("preview"), "rules_locked": bool(state.get("rules_locked")),

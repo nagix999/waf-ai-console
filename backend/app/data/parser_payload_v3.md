@@ -85,6 +85,49 @@ official tests, Production Review and explicit administrator promotion remain
 required. A legacy global comparison review cannot replace generated-rule
 qualification. Parsing answers are not WAF verdict Ground Truth.
 
+### Selected formats and partial completion
+
+V2 sessions may explicitly select prepared format groups rather than wait for
+every group to generate successfully. Selection applies to complete groups,
+never to only the successful samples within a failed group. A prepared draft
+still needs scope/framing confirmation, authoring qualification and confirmed
+held-out extraction values before candidate saving. Existing baseline rules
+are retained; only explicitly targeted rule revisions may replace them.
+
+Every frozen sample remains in the comparison, including excluded and
+unclassified formats. The selected scope must have no confirmed-field mismatch;
+all samples retain baseline-match regression and source-position checks.
+Selected rules must not match an excluded authoring format, even if combined
+ambiguity would otherwise hide that match behind fallback. Excluded cases whose
+extracted values remain unchanged are counted as unimproved/baseline preserved,
+not removed from coverage. Unconfirmed fields do not establish extraction
+accuracy. Overall `field_*` counts cover every sample; `selected_field_*`,
+`selected_authoring` and `selected_holdout` describe the scope being qualified.
+
+Changing selection invalidates preview and validation. The selected IDs,
+expectations, baseline hash and both rebuilt/stored bundle hashes are checked
+again on save. After held-out source opens, rules and selection remain locked.
+Without an explicit selection, the historical all-format validation contract
+is unchanged. V1 sessions do not accept selection.
+
+### Continuing failed formats
+
+An improvement creates a new v2 session; it never unlocks or edits the original.
+The parent's saved candidate, when present, becomes the new baseline so its
+successful rules are retained. Otherwise the parent's baseline is reused.
+Supplying a different baseline is rejected. Parent revision and active-job
+checks prevent stale or in-progress work from being copied.
+
+Every frozen sample family from the parent and all linked improvement ancestors
+is reserved in the encrypted input document, including a parent's still-hidden
+holdout. The parent may reveal that holdout after the child is created, so
+checking only current exposure would allow cross-workbench leakage. Reserved
+families can be authoring input in the new work but cannot become a new holdout.
+At least one family not frozen in that lineage must supply held-out samples; otherwise
+creation fails with `parser_improvement_fresh_holdout_required`. The frozen
+family split is a leakage safeguard, not proof of independent real-world
+quality. The original job, failures and validated candidate remain preserved.
+
 ## Administrator API additions
 
 The existing /api/v1/admin/parser-workbench namespace keeps its administrator,
@@ -99,16 +142,40 @@ audit and no-store requirements.
   scope/framing confirmations. Changing group membership clears confirmations;
   save the new membership before confirming its scope again.
 - Generation optionally accepts group_ids to retry only selected formats.
+- POST sessions/{id}/selection accepts expected_revision and nonempty,
+  duplicate-free selected_group_ids for prepared groups. Unknown or failed
+  groups, active jobs, stale revisions and locked rules are rejected.
+- V2 detail adds selected_group_ids (null means the historical all-format
+  contract), selection_summary and generation_summary. Generation outcomes are
+  all, partial, none or pending; a failed low-level job is not rewritten as a
+  completed job merely because other groups produced drafts.
+- Creating an improvement supplies improvement_from_session_id and
+  improvement_parent_revision together with workbench_version=2 and the new
+  source selection. The response's improvement_context exposes only parent
+  identities and counts, never the encrypted family-exclusion list.
 - V2 expectations add uncollected, restricted to confirmed body-only scope for
   non-body fields. This never means a merely missing field.
 
 ## Storage and verification
 
-Existing encrypted workbench/job/state tables are reused. No new DB migration,
-runtime package or deployment action is needed. Historical v1 workbench sessions
+Existing encrypted workbench/job/state tables are reused. No new DB migration
+or runtime package is required. Authoring never deploys or applies to Production. Historical v1 workbench sessions
 and jobs retain their original contract; new UI sessions explicitly request v2.
 
 Synthetic tests and mocked model calls verify structural behavior and lifecycle,
 not real model generation success, vendor coverage, verdict quality or GPU
 performance. Actual operational-data and paid-model calls require separate
 authorization.
+
+The authoring UI keeps raw input beside a compact six-field overview and the
+selected value. Long values use display-only Unicode code-point segments and
+literal search; paging never changes the frozen payload or source positions.
+The source chooser is a short wizard, format settings and job details are
+separate modal views, and refreshes retain the selected case and field.
+
+Offline verification commands include `node scripts/parser-workbench-v2-smoke.mjs`
+for source links, layout and holdout handling, and
+`node scripts/parser-workbench-partial-smoke.mjs` for partial generation,
+confirmed expectations, candidate saving and isolated failed-format retry.
+Run these from frontend with the existing development browser. They use only
+synthetic API fixtures and do not contact a service, model or operational DB.

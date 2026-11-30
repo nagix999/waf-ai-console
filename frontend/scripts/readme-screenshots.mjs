@@ -107,13 +107,14 @@ try {
 
   await go('#configure/parsers/sessions/00000640-1111-4111-8111-111111111111/formats');
   await page.locator('.pw-v2-review').waitFor();
-  await page.locator('.pw-log-table .tabulator-row').first().waitFor();
-  await page.locator('.pw-raw-source').waitFor();
-  assert.match(await page.locator('.pw-raw-source').innerText(), /username/);
+  await page.locator('.pw-log-select-label select option').first().waitFor({ state: 'attached' });
+  const parserRaw = page.locator('.pw-v2-raw pre[aria-label="선택한 payload 원문"]');
+  await parserRaw.waitFor();
+  assert.match(await parserRaw.innerText(), /username/);
   assert.match(await page.locator('.pw-normalized-fields').innerText(), /본문/);
   assert.equal(await page.locator('.pw-v2-compare').count(), 1);
   await page.getByRole('combobox', { name: '로그 형식', exact: true }).selectOption('body-literal');
-  await page.locator('.pw-v2-case-heading').evaluate(node => { scrollTo(0, node.getBoundingClientRect().top + scrollY - 90); });
+  await page.evaluate(() => scrollTo(0, 0));
   await snap('parser');
 
   assert.deepEqual(errors, []); assert.deepEqual(requests, []);

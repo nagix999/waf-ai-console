@@ -103,11 +103,13 @@ test("new preview, rule reads and groups remain audited admin JSON with revision
   const previous = globalThis.fetch, calls = [];
   globalThis.fetch = async (url, options) => { calls.push({ url, options }); return { ok: true, json: async () => ({}), headers: new Headers() }; };
   try {
-    await parserWorkbenchApi.preview(id, 7); await parserWorkbenchApi.rule(id, "rule one"); await parserWorkbenchApi.groups(id, [], 8, ["case-a"]);
+    await parserWorkbenchApi.preview(id, 7); await parserWorkbenchApi.rule(id, "rule one"); await parserWorkbenchApi.groups(id, [], 8, ["case-a"]); await parserWorkbenchApi.selectGroups(id, ["prepared"], 9);
     assert.equal(calls[0].url, `/api/v1/admin/parser-workbench/sessions/${id}/preview`);
     assert.deepEqual(JSON.parse(calls[0].options.body), { expected_revision: 7 });
     assert.match(calls[1].url, /rules\/.*\/rule%20one$/);
     assert.deepEqual(JSON.parse(calls[2].options.body).unclassified_case_ids, ["case-a"]);
+    assert.equal(calls[3].url, `/api/v1/admin/parser-workbench/sessions/${id}/selection`);
+    assert.deepEqual(JSON.parse(calls[3].options.body), { selected_group_ids: ["prepared"], expected_revision: 9 });
     assert.ok(calls.every(call => call.options.credentials === "include" && call.options.cache === "no-store"));
   } finally { globalThis.fetch = previous; }
 });
@@ -136,7 +138,7 @@ test("proposed extraction never borrows the actually selected rule's parsed cont
   item.rule_diagnostics = [{ rule_id: "other-rule", runtime_eligible: true, source: { valid: true }, parsed: { body: "ACTUAL_DIFFERENT_CONTENT" } }, { rule_id: "rule-a", runtime_eligible: false, source: { valid: true }, parsed: { body: "OWN_PROPOSED_CONTENT", normalization: { field_states: { body: "extracted" } } } }];
   const html = renderToStaticMarkup(createElement(Page, { session: value }));
   assert.match(html, /OWN_PROPOSED_CONTENT/); assert.doesNotMatch(html, /ACTUAL_DIFFERENT_CONTENT/);
-  assert.match(html, /제안 규칙 정보/); assert.match(html, /제안 규칙 검사/);
+  assert.match(html, /규칙과 검사 상세/); assert.match(html, /제안 추출 \/ 초안/);
 });
 test("v2 format confirmations are independent unchecked controls, not inferred from /@/", () => {
   const Page = load("./ParserWorkbenchV2Groups.jsx"), value = session(); value.groups[0].rule = { ...rule, framing: { kind: "terminal_marker", value: "/@/" } };

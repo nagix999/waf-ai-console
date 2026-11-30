@@ -96,6 +96,11 @@ export function parserWorkbenchError(error, english = false) {
     parser_uncollected_not_confirmed: ["해당 형식의 수집 범위를 먼저 확인하세요. 없는 필드를 미수집으로 단정할 수 없습니다.", "Confirm the collection scope first. A missing field does not prove it was not collected."],
     parser_generated_rules_required: ["미분류 입력과 규칙이 없는 형식을 정리한 뒤 검증하세요.", "Resolve unclassified inputs and formats without rules before validation."],
     parser_generation_selection_empty: ["다시 제안할 형식을 선택하거나 현재 초안의 추출 결과를 확인하세요.", "Select a format to propose again, or review extraction with the current drafts."],
+    parser_rule_selection_invalid: ["현재 작업에서 생성에 성공한 형식을 선택하세요.", "Choose successfully generated formats in this work."],
+    parser_improvement_source_invalid: ["이전 작업을 다시 연 뒤 새 개선 작업을 시작하세요.", "Reopen the prior work, then start a new improvement."],
+    parser_improvement_baseline_mismatch: ["개선 작업은 이전에 저장한 후보 또는 기존 비교 기준을 사용해야 합니다.", "An improvement must use the prior saved candidate or baseline."],
+    parser_improvement_fresh_holdout_required: ["새 검증 표본이 부족합니다. 이전 작업에서 사용한 요청 사례와 겹치지 않는 문항을 추가하세요.", "Fresh validation samples are needed. Add request cases that do not overlap earlier work."],
+    parser_improvement_history_limit: ["이전 작업의 연결 한도에 도달했습니다. 새 표본을 별도 작업에서 확인하세요.", "The improvement history limit was reached. Review fresh samples in separate work."],
   };
   // Fixed UI messages only: never display an upstream body or arbitrary exception.
   if (messages[code]) return messages[code][english ? 1 : 0];

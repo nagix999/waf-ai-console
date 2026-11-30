@@ -43,10 +43,12 @@ try {
   await page.getByRole("textbox", { name: "작업 이름", exact: true }).fill("Vendor A 로그 형식 개선");
   await page.getByRole("combobox", { name: "평가 데이터셋", exact: true }).selectOption("00000620-1111-4111-8111-111111111111");
   await page.getByRole("combobox", { name: "고정 버전", exact: true }).selectOption("00000621-1111-4111-8111-111111111111");
+  await page.locator(".pw-input-footer").getByRole("button", { name: "다음", exact: true }).click();
   const sample = page.getByRole("checkbox", { name: "표식 요청 대표 선택", exact: true });
   await sample.uncheck(); assert.equal(await sample.isChecked(), false);
   await sample.check(); assert.equal(await sample.isChecked(), true);
   await snap("choose-inputs-KR");
+  await page.locator(".pw-input-footer").getByRole("button", { name: "다음", exact: true }).click();
   await page.getByRole("button", { name: "입력 고정 후 계속", exact: true }).click();
   await page.getByRole("button", { name: "LLM으로 형식 찾기", exact: true }).waitFor();
   const requestModel = async button => {
@@ -64,7 +66,7 @@ try {
   await page.locator(".pw-group-card").first().getByRole("button", { name: "형식과 규칙 상세", exact: true }).click();
   let dialog = page.getByRole("dialog", { name: "형식 상세", exact: true }); await dialog.getByRole("button", { name: "고급 편집", exact: true }).click();
   dialog = page.getByRole("dialog", { name: "규칙 고급 편집", exact: true }); await dialog.getByRole("textbox", { name: "규칙 이름", exact: true }).fill("표식 요청 추출 초안 수정");
-  await snap("advanced-rule-editor-KR"); await dialog.getByRole("button", { name: "수정 초안 반영", exact: true }).click();
+  await snap("advanced-rule-editor-KR"); await dialog.getByRole("button", { name: /^다음/ }).click(); await dialog.getByRole("button", { name: /^다음/ }).click(); await dialog.getByRole("button", { name: "수정 초안 반영", exact: true }).click();
   await page.getByRole("button", { name: "이 형식 구성을 확인함", exact: true }).click();
   await page.getByRole("button", { name: /^원문 대조 \/ 검증으로 계속/ }).click();
   await page.locator(".pw-case-review").waitFor();
@@ -109,6 +111,6 @@ try {
   console.log(JSON.stringify({ output, screenshots, errors, externalTraffic: network.length, checks: "SK/Light/Dark, KR/EN, desktop/mobile, actual hash Back/Forward, keyboard, explicit LLM consent, group confirmation, advanced draft, locked holdout, codepoint source links, repeated header rows, unconfirmed copy, expectations and candidate-only save" }));
 } catch (error) {
   await page?.screenshot({ path: join(output, "failure.png"), fullPage: true });
-  console.error(JSON.stringify({ output, fixture: await page?.evaluate(() => fixture.workbench), text: await page?.locator("body").innerText() }));
+  console.error(JSON.stringify({ output, overflow: await page?.evaluate(() => [...document.querySelectorAll('body *')].filter(node => node.getBoundingClientRect().width && node.getBoundingClientRect().right > innerWidth + 1).map(node => ({ tag: node.tagName, className: String(node.className), width: node.getBoundingClientRect().width, right: node.getBoundingClientRect().right, minWidth: getComputedStyle(node).minWidth })).slice(0, 16)) }));
   throw error;
 } finally { await browser.close(); }

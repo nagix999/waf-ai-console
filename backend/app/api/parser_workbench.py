@@ -47,10 +47,29 @@ class Create(Closed):
     baseline_version_id: str | None = Field(default=None, min_length=1, max_length=36)
     max_cases: StrictInt = Field(default=100, ge=2, le=100)
     workbench_version: Literal[1, 2] = 1
+    improvement_from_session_id: str | None = Field(default=None, min_length=1, max_length=36)
+    improvement_parent_revision: StrictInt | None = Field(default=None, ge=1)
+
+    @model_validator(mode="after")
+    def improvement_parent(self):
+        if ((self.improvement_from_session_id is None) != (self.improvement_parent_revision is None)
+                or self.improvement_from_session_id is not None and self.workbench_version != 2):
+            raise ValueError("parser_improvement_source_invalid")
+        return self
 
 
 class Revision(Closed):
     expected_revision: StrictInt = Field(ge=1)
+
+
+class Selection(Revision):
+    selected_group_ids: list[str] = Field(min_length=1, max_length=20)
+
+    @model_validator(mode="after")
+    def valid_identifiers(self):
+        if any(not identifier or len(identifier) > 36 for identifier in self.selected_group_ids):
+            raise ValueError("parser_rule_selection_invalid")
+        return self
 
 
 class Preview(Closed):
@@ -217,6 +236,16 @@ def generate(identifier: str, payload: JobCreate, request: Request, db: DbSessio
         result = service.job_summary(row)
         db.commit()
         return result
+
+
+@router.post("/sessions/{identifier}/selection")
+def selection(identifier: str, payload: Selection, request: Request, db: DbSession, principal: Admin):
+    with errors(db):
+        from ..services import parser_workbench_v2
+        if _service(db, request.app.state.crypto, identifier) is not parser_workbench_v2:
+            raise service.ParserVersionError("parser_workbench_version_mismatch", 422)
+        row = parser_workbench_v2.select_rules(db, request.app.state.crypto, identifier, payload, _actor(principal))
+        return _response(db, request, row, principal)
 
 
 @router.put("/sessions/{identifier}/expectations")

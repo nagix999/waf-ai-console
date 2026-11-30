@@ -4,10 +4,15 @@ import DataTable from "./DataTable.jsx";
 import Dialog from "./Dialog.jsx";
 import Pagination from "./Pagination.jsx";
 import TextInspector from "./TextInspector.jsx";
+import ParserSourcePager from "./ParserSourcePager.jsx";
 import { parserJobDiagnostics, parserJobFailure, parserJobKindLabel, parserJobStatusLabel,
   parserJobTimeline, parserJobMatchSummary } from "./parserWorkbenchJobs.js";
 
 const statusToken = value => ["pending", "running", "processing", "completed", "failed", "canceled"].includes(value) ? value : "unrecorded";
+function partialGeneration(job) {
+  const value = job?.summary?.generation_summary;
+  return value?.outcome === "partial" && [value.prepared, value.failed, value.pending, value.total].every(count => Number.isSafeInteger(count) && count >= 0) && value.prepared > 0 && value.prepared < value.total ? value : null;
+}
 
 function MatchDiagnostics({ job, english }) {
   const summary = parserJobMatchSummary(job), w = (ko, en) => english ? en : ko;
@@ -53,7 +58,7 @@ export function ParserWorkbenchJobDetails({ job, english = false }) {
   </div>;
 }
 
-export default function ParserWorkbenchJobs({ jobs = [] }) {
+export default function ParserWorkbenchJobs({ jobs = [], compact = false }) {
   const { locale } = useConsolePreferences(), english = locale === "en";
   const w = (ko, en) => english ? en : ko;
   const [selected, setSelected] = useState(null), [offset, setOffset] = useState(0);
@@ -65,6 +70,19 @@ export default function ParserWorkbenchJobs({ jobs = [] }) {
     return Number.isFinite(parsed) ? new Date(parsed).toLocaleString(english ? "en" : "ko") : "—";
   };
   if (!latest.length && !history.length) return null;
+  if (compact) {
+    const all = [...latest, ...history], page = Math.min(offset, Math.max(0, Math.ceil(all.length / 5) - 1) * 5);
+    if (selectedJob) {
+      const partial = partialGeneration(selectedJob), failure = !partial && selectedJob.status === "failed" ? parserJobFailure(selectedJob, english) : null;
+      return <section className="pw-compact-job-detail"><div className="pw-format-modal-heading"><button type="button" className="back" onClick={() => setSelected(null)}>← {w("작업 목록", "Job list")}</button><strong>{parserJobKindLabel(selectedJob.kind, english)}</strong><span className="parser-job-state" data-status={partial ? "partial" : statusToken(selectedJob.status)}>{partial ? w(`일부 완료 / 준비 ${partial.prepared}, 개선 ${partial.failed}`, `Partially complete / ${partial.prepared} ready, ${partial.failed} need improvement`) : parserJobStatusLabel(selectedJob.status, english)}</span></div>{partial && <p className="pw-warning">{w("성공한 초안은 보존했습니다. 검증할 규칙을 선택해 먼저 진행하거나 실패한 형식만 다시 요청하세요.", "Prepared drafts were preserved. Select them to validate first, or retry only failed formats.")}</p>}{failure && <p className="pw-warning">{failure.message} {failure.action}</p>}<ParserSourcePager value={JSON.stringify(parserJobDiagnostics(selectedJob), null, 2)} label={w("작업 기술 기록", "Job technical record")} searchable /></section>;
+    }
+    return <section className="pw-compact-job-list"><p className="pw-inline-note">{w("일부 형식의 실패는 준비된 다른 규칙의 검증을 막지 않습니다. 작업을 선택하면 실패 단계와 검사 기록을 확인할 수 있습니다.", "One format's failure does not block validation of prepared rules. Select a job to inspect failure stages and checks.")}</p><DataTable label={w("모델 작업 목록", "Model jobs")} data={all.slice(page, page + 5)} getRowId={(row, index) => row.id || `${row.kind}:${index}`} columns={[
+      { id: "kind", header: w("작업", "Job"), render: row => <button type="button" className="text-button" onClick={() => setSelected(row)}>{parserJobKindLabel(row.kind, english)}</button> },
+      { id: "status", header: w("상태", "Status"), render: row => { const partial = partialGeneration(row); return <span className="parser-job-state" data-status={partial ? "partial" : statusToken(row.status)}>{partial ? w("일부 완료", "Partially complete") : parserJobStatusLabel(row.status, english)}</span>; } },
+      { id: "cause", header: w("기록", "Record"), render: row => { const partial = partialGeneration(row); return partial ? w(`초안 준비 ${partial.prepared}개 / 개선 필요 ${partial.failed}개`, `${partial.prepared} drafts ready / ${partial.failed} need improvement`) : row.status === "failed" ? parserJobFailure(row, english).message : "—"; } },
+      { id: "created", header: w("요청 시각", "Requested"), render: time },
+    ]} /><Pagination total={all.length} limit={5} offset={page} onOffsetChange={setOffset} label={w("모델 작업 페이지", "Model job pages")} /></section>;
+  }
   return <section className="pw-job-status" aria-label={w("모델 작업 상태", "Model job status")}>
     <h3>{w("모델 작업", "Model jobs")}</h3>
     <div className="pw-current-jobs">{latest.map((job, index) => {

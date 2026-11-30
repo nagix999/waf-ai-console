@@ -134,14 +134,14 @@ test("vendor options use Korean display ordering without changing or duplicating
   const values = [...html.matchAll(/<option value="([^"]+)">/g)].map(match => match[1]);
   assert.deepEqual(values, [...new Set(vendors)].sort((left, right) => left.localeCompare(right, "ko")));
 });
-test("recent rule work shows ten rows with page controls instead of hiding older work", () => {
+test("recent rule work shows five rows with page controls instead of hiding older work", () => {
   const Page = load("./ParserWorkbench.jsx", "ParserRecentWork");
   const sessions = Array.from({ length: 24 }, (_, index) => ({ id: `${index}`, name: `work-${String(index + 1).padStart(2, "0")}` }));
   const html = renderToStaticMarkup(createElement(Page, { sessions }));
-  assert.equal((html.match(/work-\d\d/g) || []).length, 10);
-  assert.match(html, /work-10/); assert.doesNotMatch(html, /work-11/);
+  assert.equal((html.match(/work-\d\d/g) || []).length, 5);
+  assert.match(html, /work-05/); assert.doesNotMatch(html, /work-06/);
   assert.match(html, /규칙 작업 페이지/); assert.match(html, /처음/); assert.match(html, /다음/); assert.match(html, /끝/);
-  assert.match(html, /24/); assert.match(html, /3페이지/);
+  assert.match(html, /24/); assert.match(html, /5페이지/);
 });
 test("review source and values are escaped and compare fields never borrow case denominators", () => {
   const Page = load("./ParserWorkbenchReview.jsx");

@@ -1,0 +1,31 @@
+.pw-input-wizard { width: 100%; max-width: none; padding: 20px 24px; }
+.pw-input-title { display: flex; align-items: center; justify-content: space-between; gap: 16px; margin-bottom: 16px; }
+.pw-input-title h2 { margin: 3px 0 0; font-size: 20px; }
+.pw-input-eyebrow { color: var(--muted); font-size: 12px; }
+.pw-input-title nav { display: flex; gap: 8px; }
+.pw-input-title nav button { display: flex; align-items: center; gap: 7px; border: 1px solid var(--line); border-radius: 7px; padding: 7px 11px; font-size: 12px; background: var(--panel); color: var(--muted); }
+.pw-input-title nav button.active { border-color: var(--accent); background: var(--pw-soft); color: var(--accent); }
+.pw-input-fields { gap: 12px; padding: 0; margin: 0; border: 0; min-width: 0; }
+.pw-input-fields .pw-field-pair { gap: 20px; }
+.pw-input-fields label { gap: 5px; font-size: 12px; }
+.pw-input-fields input, .pw-input-fields select { min-height: 36px; padding-block: 7px; }
+.pw-input-baseline { display: grid; gap: 7px; align-content: center; font-size: 12px; }
+.pw-input-baseline span { color: var(--muted); }
+.pw-input-footer { display: flex; justify-content: space-between; align-items: center; gap: 16px; border-top: 1px solid var(--line); padding-top: 14px; margin-top: 16px; }
+.pw-input-footer p { color: var(--muted); font-size: 12px; margin: 0; }
+.pw-source-preview.pw-source-preview-compact { margin: 0; padding: 0; border: 0; }
+.pw-source-preview-compact .pw-section-heading { margin-bottom: 8px; gap: 12px; }
+.pw-source-preview-compact .pw-section-heading p { font-size: 12px; margin-top: 3px; }
+.pw-source-preview-compact .pw-inline-note { margin: 6px 0; font-size: 12px; }
+.pw-source-preview-compact .data-table th, .pw-source-preview-compact .data-table td { padding: 9px 12px; }
+.pw-source-preview-compact .console-tabulator { --table-row-pad: 8px; }
+.pw-source-preview-compact .console-tabulator.tabulator .tabulator-header .tabulator-col .tabulator-col-content { padding: 9px 12px; }
+.pw-source-preview-compact .pagination { margin-top: 10px; padding-top: 0; gap: 7px; }
+.pw-source-preview-compact .pagination-controls button { min-height: 30px; padding: 4px 8px; }
+.pw-input-confirm dl { display: grid; grid-template-columns: 2fr 1fr 2fr; margin: 0 0 18px; gap: 18px; }
+.pw-input-confirm dl > div { padding: 15px; border: 1px solid var(--line); border-radius: 8px; background: var(--raised); min-width: 0; }
+.pw-input-confirm dt { color: var(--muted); font-size: 12px; margin-bottom: 8px; }
+.pw-input-confirm dd { margin: 0; font-weight: 600; overflow-wrap: anywhere; }
+.pw-input-confirm p, .pw-improvement-note { font-size: 12px; color: var(--muted); line-height: 1.6; }
+.pw-improvement-note { padding: 10px 12px; border-left: 3px solid var(--accent); background: var(--pw-soft); }
+@media (max-width: 650px) { .pw-input-wizard { padding: 14px; } .pw-input-title { align-items: flex-start; } .pw-input-title nav button span { display: none; } .pw-input-title nav { gap: 4px; } .pw-input-confirm dl { grid-template-columns: 1fr; gap: 8px; } .pw-input-confirm dl > div { padding: 10px; } .pw-input-footer { align-items: flex-start; flex-direction: column; gap: 12px; } .pw-input-footer .parser-actions { align-self: flex-end; } }

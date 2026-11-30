@@ -161,7 +161,7 @@
   .console-shell .console-sidebar { display: none; }
   .console-shell .console-mobile-toggle { display: grid; }
   .console-shell .console-header { display: flex; flex-wrap: wrap; padding: 12px 16px; gap: 10px; }
-  .console-header .console-header-actions { margin-left: auto; gap: 4px; }
+  .console-header .console-header-actions { margin-left: auto; gap: 4px; min-width: 0; max-width: 100%; flex-shrink: 1; flex-wrap: wrap; justify-content: flex-end; }
   .console-header .console-search { order: 3; flex-basis: 100%; max-width: none; }
   .console-header .console-health span, .console-admin-label { display: none; }
   .console-shell .console-content { padding: 20px 16px 32px; }

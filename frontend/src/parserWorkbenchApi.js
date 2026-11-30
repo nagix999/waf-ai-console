@@ -16,6 +16,7 @@ export const parserWorkbenchApi = {
   discover: (id, payload) => post(`${base}/sessions/${segment(id)}/discover`, payload),
   groups: (id, groups, expected_revision, unclassified_case_ids) => post(`${base}/sessions/${segment(id)}/groups`, { groups, expected_revision, ...(unclassified_case_ids ? { unclassified_case_ids } : {}) }),
   generate: (id, payload) => post(`${base}/sessions/${segment(id)}/generate`, payload),
+  selectGroups: (id, selected_group_ids, expected_revision) => post(`${base}/sessions/${segment(id)}/selection`, { selected_group_ids, expected_revision }),
   preview: (id, expected_revision) => post(`${base}/sessions/${segment(id)}/preview`, { expected_revision }),
   expectations: (id, items, expected_revision) => request(`${base}/sessions/${segment(id)}/expectations`, { method: "PUT", body: JSON.stringify({ items, expected_revision }), cache: "no-store" }),
   validate: (id, expected_revision) => post(`${base}/sessions/${segment(id)}/validate`, { expected_revision }),

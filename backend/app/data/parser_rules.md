@@ -94,6 +94,16 @@ existing approved Published Ground Truth official evaluation and administrator
 Production Review can apply the complete configuration. Successful parsing does
 not itself establish correct extraction or accurate security judgment.
 
+V2 workspaces additionally support selecting complete prepared format groups
+when other groups failed. This never selects only the passing examples of a
+failed rule. Excluded samples remain in the frozen comparison and retain the
+existing baseline/fallback path; regression, source-position and wrong-format
+matching checks are not waived. Candidate bundles merge selected rules with
+the existing baseline, and saving does not apply them to Production. The full
+v2 contract, selected/overall metric denominators and the fresh-family safeguard
+for follow-up improvement sessions are documented in
+[payload normalization](parser_payload_v3.md#selected-formats-and-partial-completion).
+
 ## Storage, API and deployment
 
 Migration `0031_parser_rule_workbench` adds encrypted workbench and job records.
@@ -111,6 +121,7 @@ blocked. Raw-data reads require administrator authorization and access auditing.
 | POST | `/sessions/{id}/discover` | Enqueue internal format discovery |
 | POST | `/sessions/{id}/groups` | Confirm groups and explicit optional rule-revision targets |
 | POST | `/sessions/{id}/generate` | Enqueue rules for the confirmed groups |
+| POST | `/sessions/{id}/selection` | V2 only: choose complete prepared format groups for qualification |
 | PUT | `/sessions/{id}/expectations` | Save human-confirmed parsed fields |
 | POST | `/sessions/{id}/validate` | Lock rules, reveal holdout and compare locally |
 | POST | `/sessions/{id}/save-candidate` | Save a qualified, inactive parser version |
@@ -189,9 +200,20 @@ a guarantee of faster real-model generation.
 
 The existing total budget remains two calls for discovery or N + 2 calls for N
 rule groups (two shared corrections). Restarting a worker does not reset it.
-Rules must still pass all authoring extraction/source-span checks; partial
-groups are not published after a failure. Unsupported inputs are not made valid
-by weakening HTTP structure or provenance checks.
+Rules must still pass all authoring extraction/source-span checks. V1 and v2
+without explicit selection retain the all-group gate; explicit v2 selection can
+qualify prepared groups separately while failed groups remain preserved.
+Unsupported inputs are not made valid by weakening HTTP structure or provenance
+checks. Detail adds selection/generation summaries; technical job failure
+statuses and original diagnostics remain available rather than being rewritten.
+
+After holdout disclosure, failed formats are improved in a new v2 session,
+using the `improvement_from_session_id`/`improvement_parent_revision` pair on
+creation. The previous saved candidate is its baseline, when available. Every
+frozen family from the parent and linked ancestors, including hidden holdout,
+is excluded from new holdout to prevent later parent disclosure from leaking
+into child validation. Fresh families are required. Old source, failures and
+approvals are unchanged.
 
 `GET /sessions/{id}/jobs` and the session detail retain their existing shape.
 Job `summary.diagnostics` adds bounded attempts, stages, fixed error codes,
