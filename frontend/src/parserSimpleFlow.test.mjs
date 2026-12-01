@@ -111,13 +111,56 @@ function reviewSession() {
       { case_id: "heldout", case_name: "HIDDEN_CASE_NAME", role: "holdout", heldout_hidden: true, raw_payload: "HIDDEN_RAW_PAYLOAD" }], expectations: [] };
 }
 
-test("review prioritizes current task and source comparison while moving optional settings into work actions", () => {
+test("review keeps group selection and collection confirmation inline with one field selection entry", () => {
   const Page = load("./ParserWorkbenchV2Review.jsx"), value = reviewSession();
   const html = renderToStaticMarkup(createElement(Page, { session: value, unified: true, onConfirmGroup() {}, onSelectGroups() {}, onModel() {}, onManageFormats() {} }));
-  assert.match(html, /현재 상태와 다음 작업/); assert.match(html, /검증 대상 1개 그룹/); assert.match(html, /작업 메뉴/);
+  assert.match(html, /현재 상태와 다음 작업/); assert.match(html, /<summary>검증 대상 1개 그룹<\/summary>/); assert.match(html, /<summary>도구<\/summary>/);
+  assert.match(html, /pw-simple-checks/); assert.match(html, /본문 수집 확인/);
+  assert.doesNotMatch(html, /pw-field-value-button|작업 메뉴|선택 완료|<dialog[^>]*open/);
   assert.doesNotMatch(html, /추출값이 맞음/, "An unverified model value must not offer one-click confirmation");
   assert.match(html, /추출된 필드/); assert.match(html, /올바른 추출값 지정/);
   assert.doesNotMatch(html, /확인할 설정 선택|완료하지 못한 설정 다시 만들기|>파싱 설정<|HIDDEN_CASE_NAME|HIDDEN_RAW_PAYLOAD/);
+});
+
+test("inline run settings retain explicit consent and the validated profile gate", () => {
+  const Setup = load("./ParserModelSetup.jsx"), base = { kind: "generate", profiles: [{ id: "profile-a", name: "검증된 내부 모델" }],
+    profileId: "profile-a", consent: false, useCodeFirst: true, autoRegroup: true,
+    onProfileChange() {}, onConsentChange() {}, onAutoRegroupChange() {}, onSubmit() {}, onCancel() {} };
+  const render = change => renderToStaticMarkup(createElement(Setup, { ...base, ...change }));
+  const html = render({});
+  assert.match(html, /pw-model-setup/); assert.match(html, /처리하지 못한 그룹의 생성용 원문과 Cookie 전체/);
+  assert.match(html, /별도 검증용 로그와 참고 판정은 보내지 않습니다/); assert.doesNotMatch(html, /<dialog/);
+  assert.match(html, /자동 보완 켜짐 \/ 추가 호출 최대 8회/);
+  assert.match(render({ autoRegroup: false }), /자동 보완 꺼짐/);
+  assert.match(render({ useCodeFirst: false }), /파서 초안을 만듭니다/);
+  assert.match(html.match(/<button[^>]*class="primary"[^>]*>/)[0], /disabled/);
+  assert.doesNotMatch(render({ consent: true }).match(/<button[^>]*class="primary"[^>]*>/)[0], /disabled/);
+  assert.match(render({ consent: true, profileId: "not-validated" }).match(/<button[^>]*class="primary"[^>]*>/)[0], /disabled/);
+});
+
+test("inline parser editing pins the selected source while leaving its form readable", () => {
+  const Page = load("./ParserWorkbenchV2Review.jsx"), value = reviewSession();
+  const html = renderToStaticMarkup(createElement(Page, { session: value, unified: true,
+    quickEditPanel: createElement("form", { "aria-label": "장비 표시 수정" }, createElement("input", { defaultValue: "#015#012" })) }));
+  assert.match(html, /저장하거나 취소하면 다른 로그로 이동할 수 있습니다/);
+  assert.match(html, /<select[^>]*aria-label="로그 목록 페이지"[^>]*disabled/);
+  assert.match(html, /<button[^>]*disabled[^>]*aria-label="다음 로그"/);
+  assert.match(html, /<button[^>]*disabled[^>]*title="본문:/);
+  assert.match(html, /<form aria-label="장비 표시 수정"><input value="#015#012"\/><\/form>/);
+  assert.match(html, /선택한 payload 원문/);
+});
+
+test("a saved candidate retains its next action while viewing an excluded failed group", () => {
+  const Page = load("./ParserWorkbenchV2Review.jsx"), value = reviewSession();
+  value.rules_locked = true; value.selected_group_ids = ["ready"];
+  value.workflow_summary = { version: "parser-workflow-v1", revision: value.revision, state: "saved", stage: "saved",
+    next_action: { kind: "create_official_test" }, can_save: false, blockers: [], production_applied: false };
+  value.cases[2] = { case_id: "heldout", role: "holdout", heldout_hidden: false, raw_payload: "synthetic capture",
+    case_name: "제외한 그룹의 기록", group_ids: ["failed"] };
+  const html = renderToStaticMarkup(createElement(Page, { session: value, unified: true, onModel() {} }));
+  assert.match(html, /pw-task-generation-detail/);
+  assert.match(html, /<button[^>]*class="primary"[^>]*>공식 평가/);
+  assert.doesNotMatch(html, /이 그룹만 다시 생성/);
 });
 
 test("simple review offers per-log confirmation only for source-verified extracted values", () => {

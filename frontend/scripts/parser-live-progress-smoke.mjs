@@ -60,7 +60,7 @@ try {
   await page.locator(".pw-source-preview .tabulator-row").first().waitFor();
   await page.locator(".pw-input-footer").getByRole("button", { name: "다음", exact: true }).click();
   await page.getByRole("button", { name: /^(로그 묶기|로그 선택하고 그룹 나누기|입력 고정 후 계속)$/, exact: true }).click();
-  const consent = () => page.getByRole("dialog").filter({ has: page.getByRole("combobox", { name: "검증된 내부 vLLM", exact: true }) });
+  const consent = () => page.locator("section.pw-model-setup:visible");
   async function approveModel() {
     await consent().getByRole("combobox").selectOption("00000001-1111-4111-8111-111111111111");
     await consent().getByRole("checkbox", { name: "이 내부 모델로 원문을 보내는 것을 확인했습니다.", exact: true }).check();
@@ -72,6 +72,7 @@ try {
   await board().waitFor();
   await board().getByRole("button", { name: "그룹 확정 후 파서 생성", exact: true }).click();
   await consent().waitFor();
+  await consent().locator(".pw-model-options > summary").click();
   assert.match(await consent().innerText(), /8/);
   await approveModel();
   const progress = () => page.locator(".pw-live-progress");
@@ -94,9 +95,11 @@ try {
   assert.equal(await page.evaluate(() => window.__PARSER_PROGRESS_READS.filter(path => /\/sessions\/[^/]+$/.test(path)).length), initialDetailReads,
     "Active polling fetches lightweight jobs without rereading the raw session");
   if (codeFirst) {
-    await progress().getByRole("button", { name: "문항별 진행 보기", exact: true }).click();
-    const outcomes = page.getByRole("dialog", { name: "문항별 규칙 검사", exact: true });
+    const outcomes = page.locator(".pw-live-details");
+    await outcomes.locator("summary").click();
     await outcomes.waitFor();
+    assert.equal(await outcomes.evaluate(node => node.open), true);
+    assert.equal(await page.locator("dialog[open]").count(), 0, "Per-log progress is read inline");
     assert.match(await outcomes.innerText(), /코드 초안/);
     assert.doesNotMatch(await outcomes.innerText(), /모델 시도|시도 0|모델 응답 대기/);
     await page.evaluate(() => fixture.workbench.advanceParserProgress());
@@ -107,13 +110,13 @@ try {
     assert.equal(await raw().evaluate(node => node.scrollTop), position);
     const codePath = join(output, "parser-code-first-Light-KR-1600.png");
     await page.screenshot({ path: codePath, fullPage: true, animations: "disabled" }); screenshots.push(codePath);
-    await page.keyboard.press("Escape"); await outcomes.waitFor({ state: "hidden" });
+    await outcomes.locator("summary").click();
     await page.locator(".pw-focus-review").waitFor();
     assert.equal(await page.evaluate(() => fixture.workbench.session.rules_locked), false,
       "Code-generated drafts still require human review and heldout verification");
     assert.deepEqual(errors, []); assert.deepEqual(external, []);
     console.log(JSON.stringify({ output, screenshots, errors, externalTraffic: external.length,
-      checks: "actual React; synthetic HTTP-only dataset; explicit consent; code draft source with zero model calls; per-log success; source scroll preserved; terminal modal retained; next review opens after close; human/heldout gate retained; no real model/database/network" }));
+      checks: "actual React; synthetic HTTP-only dataset; explicit inline consent; code draft source with zero model calls; per-log success; source scroll preserved; terminal inline details retained; next review opens after close; human/heldout gate retained; no real model/database/network" }));
   } else {
   await page.evaluate(() => fixture.workbench.advanceParserProgress());
   await progress().getByText("실패 1", { exact: true }).waitFor();
@@ -126,9 +129,11 @@ try {
     assert.ok(bounds.scrollWidth <= bounds.width + 2 && bounds.scrollHeight <= bounds.height + 2, "Desktop workspace remains contained");
   }
   await page.setViewportSize({ width: 1600, height: 1050 });
-  await progress().getByRole("button", { name: "문항별 진행 보기", exact: true }).click();
-  const outcomes = () => page.getByRole("dialog", { name: "문항별 규칙 검사", exact: true });
+  const outcomes = () => page.locator(".pw-live-details");
+  await outcomes().locator("summary").click();
   await outcomes().waitFor();
+  assert.equal(await outcomes().evaluate(node => node.open), true);
+  assert.equal(await page.locator("dialog[open]").count(), 0, "Per-log progress is inline, not a blocking dialog");
   assert.doesNotMatch(await outcomes().innerText(), /HELDOUT_SECRET|별도 본문 검증|별도 HTTP 검증/);
   assert.match(await outcomes().innerText(), /시작 문자열이 원문과 다릅니다/);
   assert.match(await outcomes().innerText(), /문자로 저장된 줄바꿈을 해석하지 못했습니다/,
@@ -136,27 +141,27 @@ try {
   const reasonsPath = join(output, "parser-live-reasons-Light-KR-1600.png");
   await page.screenshot({ path: reasonsPath, fullPage: true, animations: "disabled" }); screenshots.push(reasonsPath);
   await outcomes().getByRole("button", { name: "/@/로 끝나는 실제 값", exact: true }).click();
-  await outcomes().waitFor({ state: "hidden" });
+  assert.equal(await outcomes().evaluate(node => node.open), false);
   assert.equal(await raw().textContent(), "literal text /@/", "A result opens its actual frozen authoring source");
   await board().getByRole("button", { name: "본문 안의 실제 /@/ 값", exact: true }).click();
   assert.equal(await raw().textContent(), source);
-  await progress().getByRole("button", { name: "문항별 진행 보기", exact: true }).click();
+  await outcomes().locator("summary").click();
   for (const phase of ["correcting", "checking", "regrouping", "rechecking", "partial"]) {
     await page.evaluate(() => fixture.workbench.advanceParserProgress());
     await page.waitForFunction(expected => document.querySelector(".pw-live-progress")?.dataset.phase === expected, phase);
     await outcomes().waitFor();
     assert.equal(await raw().textContent(), source, "Progress does not automatically change the selected source");
   }
-  assert.equal(await page.locator(".pw-focus-review").count(), 0, "Completion does not dismiss a result modal being read");
+  assert.equal(await page.locator(".pw-focus-review").count(), 0, "Completion does not replace inline results being read");
   const resultsPath = join(output, "parser-live-results-Light-KR-1600.png");
   await page.screenshot({ path: resultsPath, fullPage: true, animations: "disabled" }); screenshots.push(resultsPath);
-  await page.keyboard.press("Escape"); await outcomes().waitFor({ state: "hidden" });
+  await outcomes().locator("summary").click();
   await page.locator(".pw-focus-review").waitFor();
   await progress().waitFor();
   assert.equal(await progress().getAttribute("data-phase"), "partial", "Read-only preview preserves the final authoring result");
   assert.deepEqual(errors, []); assert.deepEqual(external, []);
   console.log(JSON.stringify({ output, screenshots, errors, externalTraffic: external.length,
-    checks: "actual React; explicit internal transfer consent; automatic regroup policy disclosed; progress changes on jobs polling; source text/selection/scroll retained; no active raw-session reread; per-log source links; no heldout exposure; terminal results do not close an open modal; final snapshot survives a pure preview; desktop containment; no real model, database or network" }));
+    checks: "actual React; explicit inline internal transfer consent; automatic regroup policy disclosed; progress changes on jobs polling; source text/selection/scroll retained; no active raw-session reread; per-log source links; no heldout exposure; terminal results do not close inline details; final snapshot survives a pure preview; desktop containment; no real model, database or network" }));
   }
 } catch (error) {
   await page?.screenshot({ path: join(output, "failure.png"), fullPage: true });

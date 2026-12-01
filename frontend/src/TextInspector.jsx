@@ -12,7 +12,7 @@ function JsonText({ tokens, start, query, mark }) {
   });
 }
 
-export default function TextInspector({ value, label = "원문", empty = "기록된 내용이 없습니다.", compact = false, jsonText = false, searchRequest }) {
+export default function TextInspector({ value, label = "원문", empty = "기록된 내용이 없습니다.", compact = false, jsonText = false, searchRequest, sourceNotice }) {
   const originalText = useMemo(() => recordText(value), [value]);
   const parsed = useMemo(() => jsonText && typeof value === "string" ? parseJsonRecord(value) : null, [value, jsonText]);
   const structured = (value !== null && typeof value === "object") || !!parsed;
@@ -57,7 +57,7 @@ export default function TextInspector({ value, label = "원문", empty = "기록
       <div className="ux-toolbar">{!simple && <button type="button" className="secondary" aria-pressed={wrap} onClick={() => setWrap(value => !value)}>자동 줄바꿈</button>}<button type="button" className="secondary" disabled={!text || copying} onClick={copy}>{copying ? "복사 중…" : simple ? "복사" : "전체 복사"}</button></div>
     </div>
     {query && <p className="ux-muted">{structured && `${rawMode ? "원문" : "JSON"} 전체 검색 · `}대소문자 구분{matches.limited && " · 처음 200곳까지 표시"}</p>}
-    {parsed && <p className="ux-muted">보기만 정리하며 전체 복사는 저장된 원문을 복사합니다.</p>}
+    {parsed && <p className="ux-muted">{sourceNotice ?? "보기만 정리하며 전체 복사는 저장된 원문을 복사합니다."}</p>}
     {copied && <p className="ux-muted" role="status">{copied}</p>}
     {structured && <div hidden={!treeVisible}><JsonTree key={originalText} value={jsonValue} label={label} wrap={wrap} inspectJsonStrings={jsonText} onShowJson={() => setMode("json")} /></div>}
     {text ? !treeVisible && <pre className={`inspector-content${wrap ? " inspector-wrap" : ""}`} tabIndex={0} aria-label={label}><code>{structured && !rawMode ? <JsonText tokens={tokens} start={start} query={query} mark={mark} /> : start === undefined ? text : <>{text.slice(0, start)}<mark ref={mark}>{text.slice(start, start + query.length)}</mark>{text.slice(start + query.length)}</>}</code></pre> : <p className="empty">{empty}</p>}

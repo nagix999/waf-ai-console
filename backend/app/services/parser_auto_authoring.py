@@ -20,6 +20,7 @@ from . import parser_workbench as common
 from . import parser_workbench_v2 as service
 from .concurrency import call_slot
 from .parser_authoring_preanalysis import authoring_preanalysis
+from .parser_authoring_semantics import MATCH_SEMANTICS_POLICY, validate_match_conditions
 from .parser_jobs import safe_failure
 from .parser_rule_engine_v4 import inspect_rule, validate_bundle
 from .parser_versions import ParserVersionError
@@ -157,7 +158,8 @@ class AutoAuthoring:
         self.worker, self.legacy = worker, legacy
         self.engine, self.crypto, self.identifier, self.owner = engine, crypto, identifier, owner
         self.profile, self.key, self.document, self.check = profile, key, document, check
-        self.code_first = document.get("rule_contract_version") == 7
+        self.code_first = document.get("rule_contract_version") in (7, 8)
+        self.match_semantics = document.get("rule_contract_version") == 8
         self.automatic_enabled = not self.code_first or document.get("auto_regroup_failed") is True
         self.automatic_policy = deepcopy(POLICY) if self.automatic_enabled else None
         self.proposal_source = "model"
@@ -176,6 +178,8 @@ class AutoAuthoring:
                 "retained_rechecks": [], "retained_rechecks_done": []}}
         if self.code_first:
             self.progress["code_first_policy"] = deepcopy(CODE_FIRST_POLICY)
+        if self.match_semantics:
+            self.progress["match_semantics_policy"] = deepcopy(MATCH_SEMANTICS_POLICY)
         with Session(engine) as db:
             job = db.scalar(select(ParserWorkbenchJob).where(*worker._owned(identifier, owner)))
             if job is None:
@@ -185,6 +189,7 @@ class AutoAuthoring:
                     or document.get("automatic_regroup_policy") != self.automatic_policy
                     or self.code_first and (document.get("code_first_policy") != CODE_FIRST_POLICY
                         or type(document.get("auto_regroup_failed")) is not bool)
+                    or self.match_semantics and document.get("match_semantics_policy") != MATCH_SEMANTICS_POLICY
                     or self.call_limit != self.initial_limit + (POLICY["additional_call_limit"] if self.automatic_enabled else 0)):
                 raise ParserVersionError("parser_workbench_frozen_request_mismatch")
             workbench = common.get_session(db, job.workbench_id)
@@ -200,6 +205,7 @@ class AutoAuthoring:
                     or previous.get("request_hash") != self.progress["request_hash"]
                     or previous.get("automatic_regroup_policy") != self.automatic_policy
                     or previous.get("code_first_policy") != (CODE_FIRST_POLICY if self.code_first else None)
+                    or previous.get("match_semantics_policy") != (MATCH_SEMANTICS_POLICY if self.match_semantics else None)
                     or previous.get("kind") != "rule_generation"):
                 raise ParserVersionError("parser_workbench_frozen_request_mismatch")
             self.progress = previous
@@ -400,6 +406,8 @@ class AutoAuthoring:
             self.persist()
         try:
             proposal = RuleProposalV3.model_validate(proposal).model_dump(mode="json")
+            if self.match_semantics:
+                validate_match_conditions(proposal)
             if (group.get("content_scope") not in {"http_request", "http_partial"}
                     or proposal["content_scope"] != group.get("content_scope")):
                 raise ValueError("parser_code_draft_scope_protected")
@@ -477,7 +485,9 @@ class AutoAuthoring:
             feedback = WorkbenchOutputError(**saved) if correction and saved else None
             self.attempt, stage, proposal = None, "response", None
             try:
-                value = await self.call(inputs, self.legacy.FEEDBACK_RULE_INSTRUCTIONS, RuleProposalV3,
+                instructions = (self.legacy.SEMANTIC_RULE_INSTRUCTIONS if self.match_semantics
+                                else self.legacy.FEEDBACK_RULE_INSTRUCTIONS)
+                value = await self.call(inputs, instructions, RuleProposalV3,
                     "correcting" if correction else "regenerating" if automatic else "generating", group, feedback, record)
                 proposal = value.model_dump(mode="json")
                 candidate = {**group, "rule": proposal, "content_scope": proposal["content_scope"], "framing": proposal["framing"]}
@@ -491,6 +501,8 @@ class AutoAuthoring:
                     flags["framing"] = False
                 candidate["format_confirmation"] = flags
                 stage = "rule_validation"
+                if self.match_semantics:
+                    validate_match_conditions(proposal)
                 validate_bundle(service._bundle([candidate], validate=False))
                 self.groups[identifier] = candidate
                 stage = "authoring"
@@ -721,13 +733,16 @@ async def run(engine, crypto, identifier, owner, profile, key, document, check):
 def prepare_application(session, state, result, job, crypto):
     """Validate the whole replacement before the enclosing transaction commits."""
     request = common._decrypt(crypto, job.request_ciphertext)
-    code_first = request.get("rule_contract_version") == 7
+    code_first = request.get("rule_contract_version") in (7, 8)
+    match_semantics = request.get("rule_contract_version") == 8
     automatic_enabled = not code_first or request.get("auto_regroup_failed") is True
     automatic_policy = POLICY if automatic_enabled else None
-    if (request.get("rule_contract_version") not in (6, 7)
+    if (request.get("rule_contract_version") not in (6, 7, 8)
             or code_first and (request.get("code_first_policy") != CODE_FIRST_POLICY
                 or result.get("code_first_policy") != CODE_FIRST_POLICY
                 or type(request.get("auto_regroup_failed")) is not bool)
+            or match_semantics and (request.get("match_semantics_policy") != MATCH_SEMANTICS_POLICY
+                or result.get("match_semantics_policy") != MATCH_SEMANTICS_POLICY)
             or request.get("automatic_regroup_policy") != automatic_policy
             or result.get("automatic_regroup_policy") != automatic_policy
             or result.get("request_hash") != common.digest(request) or state.get("rules_locked")):
@@ -783,6 +798,11 @@ def prepare_application(session, state, result, job, crypto):
     for group in result["groups"]:
         if group.get("generation_status") != "generated":
             continue
+        if match_semantics:
+            try:
+                validate_match_conditions(group["rule"])
+            except WorkbenchOutputError:
+                raise ParserVersionError("parser_workbench_frozen_request_mismatch") from None
         records = result["_auto_state"]["authoring_results"].get(group["group_id"], [])
         if (len(records) != len(group["case_ids"]) or {record["case_id"] for record in records} != set(group["case_ids"])
                 or any(record["status"] != "passed" or record["source_valid"] is not True for record in records)

@@ -9,6 +9,7 @@ const EXTRACTION = new Set(["success", "failed", "error", "unknown"]);
 const RECOGNITION = new Set(["qualified", "failed", "error", "unknown"]);
 const STATUS = new Set(["pending", "checking", "passed", "failed"]);
 const CODE_WORDS = {
+  parser_match_conditions_contradictory: ["한 로그에서 동시에 만족할 수 없는 시작 조건입니다.", "These starting conditions cannot all match the same log."],
   parser_rule_not_matched: ["적용 조건이 로그와 맞지 않습니다.", "The matching conditions do not fit this log."],
   parser_prefix_mismatch: ["시작 문자열이 원문과 다릅니다.", "The starting text differs from the source."],
   parser_match_condition_failed: ["적용 조건을 확인하지 못했습니다.", "The matching condition could not be verified."],

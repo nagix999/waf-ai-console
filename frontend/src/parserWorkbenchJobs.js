@@ -24,6 +24,7 @@ const ERROR_CODES = new Set([
   "parser_source_mapping_invalid", "parser_source_invalid", "parser_source_encoding_invalid",
   "parser_rule_source_limit", "parser_rule_time_limit", "parser_request_not_qualified", "parser_rule_not_matched",
   "parser_prefix_mismatch", "parser_json_value_mismatch", "parser_json_string_missing", "parser_match_condition_failed",
+  "parser_match_conditions_contradictory",
   "parser_rule_label_invalid", "parser_rule_text_invalid", "parser_rule_id_duplicate", "source_span_invalid",
   "vllm_output_incomplete", "vllm_refusal", "vllm_completion_not_finished", "vllm_invalid_response",
 ]);
@@ -187,12 +188,20 @@ export function parserJobMatchSummary(job) {
 export function parserJobFailure(job, english = false) {
   const w = (ko, en) => english ? en : ko;
   const diagnostics = parserJobDiagnostics(job), value = diagnostics.error_code;
+  const lastAttempt = diagnostics.attempts.at(-1);
+  const contradictory = value === "parser_match_conditions_contradictory"
+    || (["parser_workbench_authoring_failed", "parser_workbench_invalid_rule"].includes(value)
+      && lastAttempt?.stage === "rule_validation" && (lastAttempt.code === "parser_match_conditions_contradictory"
+        || lastAttempt.issues?.some(issue => issue.type === "parser_match_conditions_contradictory")));
   const matchFailure = value === "parser_rule_not_matched"
     || (["parser_workbench_authoring_failed", "parser_authoring_not_qualified"].includes(value)
       && diagnostics.attempts.at(-1)?.issues?.some(issue => issue.type === "parser_rule_not_matched"));
   let message = w("작업을 완료하지 못했으며 자세한 원인은 기록되지 않았습니다.", "The job did not finish, and its cause was not recorded.");
   let action = w("다시 요청하면 새 작업 이력을 남깁니다.", "Request again to create a new job record.");
-  if (["parser_workbench_output_incomplete", "vllm_output_incomplete", "parser_workbench_completion_not_finished", "vllm_completion_not_finished"].includes(value)) {
+  if (contradictory) {
+    message = w("한 로그에서 동시에 만족할 수 없는 시작 조건입니다.", "The starting conditions cannot all be satisfied by one log.");
+    action = w("조건 조합을 고쳐야 합니다. 그룹 전체의 공통 구조로 다시 생성하거나 고급 편집에서 수정하세요.", "Correct the condition combination. Regenerate using the group's shared structure or edit it in Advanced edit.");
+  } else if (["parser_workbench_output_incomplete", "vllm_output_incomplete", "parser_workbench_completion_not_finished", "vllm_completion_not_finished"].includes(value)) {
     message = w("모델이 응답을 끝까지 생성하지 못했습니다.", "The model did not complete its response.");
     action = w("모델의 출력 한도와 종료 사유를 확인한 뒤 다시 요청하세요.", "Check the model output limit and finish reason before requesting again.");
   } else if (["parser_workbench_json_invalid", "parser_workbench_invalid_response", "vllm_invalid_response"].includes(value)) {

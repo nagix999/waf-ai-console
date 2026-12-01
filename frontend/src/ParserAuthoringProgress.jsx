@@ -1,13 +1,12 @@
 import { useState } from "react";
 import { useConsolePreferences } from "./consolePreferences.jsx";
-import Dialog from "./Dialog.jsx";
 import DataTable from "./DataTable.jsx";
 import Pagination from "./Pagination.jsx";
 import { currentParserAuthoringProgress, parserAuthoringPhaseLabel, parserAuthoringAttemptLabel,
   parserAuthoringCaseReasons, parserAutomaticStopLabel } from "./parserAuthoringProgress.js";
 import "./parserAuthoringProgress.css";
 
-export default function ParserAuthoringProgress({ session, onSelectCase, open: controlledOpen, onOpenChange }) {
+export default function ParserAuthoringProgress({ session, onSelectCase, open: controlledOpen, onOpenChange, hidden = false }) {
   const { locale } = useConsolePreferences(), english = locale === "en", w = (ko, en) => english ? en : ko;
   const [localOpen, setLocalOpen] = useState(false), [failedOnly, setFailedOnly] = useState(false), [offset, setOffset] = useState(0);
   const open = typeof controlledOpen === "boolean" ? controlledOpen : localOpen;
@@ -32,7 +31,7 @@ export default function ParserAuthoringProgress({ session, onSelectCase, open: c
     : good.includes(item[key]) ? w("성공", "Passed") : ["unknown", undefined].includes(item[key]) ? w("기록 없음", "Not recorded") : w("실패", "Failed");
   const label = item => session.cases?.find(row => row.case_id === item.case_id)?.case_name
     || w(`로그 ${progress.cases.indexOf(item) + 1}`, `Log ${progress.cases.indexOf(item) + 1}`);
-  return <>
+  return <div className="pw-authoring-status" hidden={hidden}>
     <section className="pw-live-progress" aria-label={w("규칙 생성과 적용 진행", "Rule authoring and inspection progress")} data-phase={progress.phase}>
       <div className="pw-live-phase"><span className={progress.running ? "pw-live-dot is-running" : "pw-live-dot"} aria-hidden="true" />
         <strong>{phaseLabel}</strong>
@@ -44,12 +43,13 @@ export default function ParserAuthoringProgress({ session, onSelectCase, open: c
         {!waiting && progress.checked > 0 && <><span data-result="passed">{w(`성공 ${progress.passed}`, `${progress.passed} passed`)}</span><span data-result="failed">{w(`실패 ${progress.failed}`, `${progress.failed} failed`)}</span></>}
         {finished && progress.checked < progress.total && <span>{w(`미검사 ${progress.total - progress.checked}`, `${progress.total - progress.checked} not checked`)}</span>}
         {progress.regrouped_group_count > 0 && <span>{w(`자동 분리 ${progress.regrouped_group_count}개 그룹`, `${progress.regrouped_group_count} groups created automatically`)}</span>}
-        <button type="button" className="text-button" onClick={() => setOpen(true)}>{w("문항별 진행 보기", "View per-log progress")}</button>
       </div>
       <div className="pw-live-meter">{checking && progress.total > 0 && <progress max={progress.total} value={progress.checked} aria-label={w("현재 시도의 규칙 검사 진행", "Rule inspection in this attempt")} />}</div>
       <span className="sr-only" role="status">{phaseLabel}</span>
     </section>
-    <Dialog open={open} title={w("문항별 규칙 검사", "Rule checks by log")} onClose={() => setOpen(false)} className="parser-dialog pw-live-dialog">
+    <details className="pw-live-details" open={open} onToggle={event => { if (event.currentTarget.open !== open) setOpen(event.currentTarget.open); }}>
+      <summary>{w("문항별 진행 보기", "View per-log progress")}</summary>
+      <div className="pw-live-details-body" aria-label={w("문항별 규칙 검사", "Rule checks by log")}>
       <div className="pw-live-dialog-heading"><strong>{phaseLabel}</strong><span>{[attemptLabel,
         w(`검사 ${progress.checked}/${progress.total}`, `Checked ${progress.checked}/${progress.total}`)].filter(Boolean).join(" / ")}</span>
         <label className="checkbox-row"><input type="checkbox" checked={failedOnly} onChange={event => { setFailedOnly(event.target.checked); setOffset(0); }} />{w("실패한 로그만", "Failed logs only")}</label></div>
@@ -78,6 +78,7 @@ export default function ParserAuthoringProgress({ session, onSelectCase, open: c
         {lineage.length > 0 && <p>{w("변경한 그룹의 수집 범위와 장비 표시는 다시 확인해야 합니다.", "Review collection scope and device notation for changed groups.")}</p>}
       </section>}
       <p className="pw-inline-note">{w("현재 시도의 생성용 로그 검사입니다. 새 시도를 시작하면 건수는 다시 집계됩니다. 추출값의 사람 확인과 운영 반영은 별도입니다.", "These checks cover authoring inputs in the current attempt. Counts restart for each attempt. Human extraction review and Production approval remain separate.")}</p>
-    </Dialog>
-  </>;
+      </div>
+    </details>
+  </div>;
 }

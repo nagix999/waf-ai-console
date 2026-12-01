@@ -105,6 +105,7 @@ export function parserWorkflowBlocker(item, session, english = false) {
 }
 
 const FAILURES = {
+  parser_match_conditions_contradictory: ["한 로그에서 동시에 만족할 수 없는 시작 조건입니다.", "These starting conditions cannot all match the same log."],
   parser_prefix_mismatch: ["시작 문자열이 일부 로그와 일치하지 않습니다.", "The starting text does not match some logs."],
   parser_marker_missing: ["추출에 필요한 시작 또는 종료 표식이 없습니다.", "Required extraction markers were not found."],
   parser_rule_not_matched: ["규칙의 적용 조건이 일부 로그와 맞지 않습니다.", "The rule conditions do not match some logs."],
@@ -116,6 +117,8 @@ export function parserGenerationFailure(session, groupId, english = false) {
   const record = session?.group_attempts?.find(row => row.group_id === groupId), attempt = record?.attempts?.at(-1);
   const inputLimit = attempt?.code === "parser_workbench_context_limit"
     && attempt.stage === "input_budget" && attempt.operation === "model_input_budget";
+  const conflictingMatch = attempt?.code === "parser_match_conditions_contradictory"
+    || attempt?.issues?.some(row => row.type === "parser_match_conditions_contradictory");
   const issue = attempt?.issues?.find(row => Object.hasOwn(FAILURES, row?.type));
   const blocker = session?.workflow_summary?.blockers?.find(row => row.code === "generation_failed" && (row.group_id === groupId || !row.group_id));
   const failureKinds = blocker?.failure_kinds || (blocker?.failure_kind ? [blocker.failure_kind] : []);
@@ -127,11 +130,14 @@ export function parserGenerationFailure(session, groupId, english = false) {
   const classified = [...new Set(failureKinds)].filter(kind => Object.hasOwn(kinds, kind));
   const reason = inputLimit ? english ? "The inputs exceeded the model context limit. No model call was made."
     : "입력이 모델의 처리 한도를 초과했습니다. 모델 호출은 실행하지 않았습니다."
+    : conflictingMatch ? FAILURES.parser_match_conditions_contradictory[english ? 1 : 0]
     : classified.length ? classified.map(kind => kinds[kind][english ? 1 : 0]).join(" ") : issue ? FAILURES[issue.type][english ? 1 : 0]
     : english ? "The model request or rule validation did not complete. Inspect the recorded stage before trying again." : "모델 실행이나 규칙 검사를 완료하지 못했습니다. 기록된 실패 단계를 먼저 확인하세요.";
   return { reason, next: inputLimit
     ? english ? "Split the group into smaller groups or choose a model with a larger input limit. Successful groups are preserved."
       : "그룹을 더 작게 나누거나 입력 한도가 큰 모델을 선택하세요. 성공한 그룹은 보존됩니다."
+    : conflictingMatch ? english ? "Correct the matching conditions so that they can select the logs in this group. Successful groups are preserved."
+      : "이 그룹의 로그를 선택할 수 있도록 식별 조건을 수정하세요. 성공한 그룹은 보존됩니다."
     : stopped
     ? english ? "The shared correction budget was exhausted. A separate retry keeps the successful groups." : "이번 작업의 교정 기회를 모두 사용했습니다. 성공한 그룹을 보존하고 이 그룹만 다시 요청할 수 있습니다."
     : classified.includes("execution") ? english ? "Review the selected model profile's connection, permissions and validation state before retrying." : "선택한 모델 프로필의 연결, 권한과 검증 상태를 확인한 뒤 다시 요청하세요."

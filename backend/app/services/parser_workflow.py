@@ -78,6 +78,8 @@ def _qualified(diagnostic):
 
 def _failure_kinds(attempt, job):
     last = (attempt.get("attempts") or [{}])[-1]
+    if last.get("code") == "parser_match_conditions_contradictory":
+        return ["matching"]
     fields = {item.get("field") for item in last.get("issues", []) if isinstance(item, dict)}
     stage = last.get("stage")
     kinds = [kind for kind, names in (("matching", {"match"}),

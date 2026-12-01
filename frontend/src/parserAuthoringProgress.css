@@ -15,6 +15,12 @@
 .pw-live-meter progress::-webkit-progress-value { background: var(--accent); border-radius: 3px; }
 .pw-live-meter progress::-moz-progress-bar { background: var(--accent); border-radius: 3px; }
 .pw-live-dialog { max-width: 1120px; }
+.pw-authoring-status { min-width: 0; }
+.pw-authoring-status[hidden] { display: none; }
+.pw-live-details { border: 1px solid var(--line); border-top: 0; border-radius: 0 0 8px 8px; background: var(--panel); }
+.pw-live-details-body { max-height: 185px; overflow: auto; padding: 0 10px 8px; }
+.pw-live-details-body .pw-live-dialog-heading { margin: 4px 0 8px; }
+.pw-live-details-body .console-tabulator-wrap { margin-top: 0; }
 .pw-live-result-detail { display: grid; gap: 4px; }
 .pw-live-result-detail small { display: block; color: var(--muted); font-size: 11px; line-height: 1.6; }
 .pw-live-dialog-heading { display: flex; flex-wrap: wrap; align-items: center; gap: 8px 16px; margin-bottom: 12px; }
@@ -29,4 +35,5 @@
 .pw-auto-regroup-option { border: 1px solid var(--line); background: var(--raised); border-radius: 8px; padding: 11px 13px; }
 .pw-auto-regroup-option p { margin: 6px 0 0; font-size: 12px; color: var(--muted); line-height: 1.6; }
 @media(max-height:820px) and (min-width:900px) { .pw-live-progress { padding: 4px 9px; gap: 3px 13px; } .pw-live-group { max-width: 150px; } .pw-live-stats > button { min-height: 25px; font-size: 11px; } }
+@media(max-height:820px) and (min-width:900px) { .pw-live-details-body { max-height: 155px; } }
 @media (max-width:700px) { .pw-live-stats { margin-left: 0; width: 100%; } .pw-live-dialog-heading > label { margin-left: 0; } }

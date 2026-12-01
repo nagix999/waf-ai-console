@@ -3,8 +3,7 @@ import { useConsolePreferences } from "./consolePreferences.jsx";
 import DataTable from "./DataTable.jsx";
 import Dialog from "./Dialog.jsx";
 import Pagination from "./Pagination.jsx";
-import TextInspector from "./TextInspector.jsx";
-import ParserSourcePager from "./ParserSourcePager.jsx";
+import ParserJsonInspector from "./ParserJsonInspector.jsx";
 import { parserJobDiagnostics, parserJobFailure, parserJobKindLabel, parserJobStatusLabel,
   parserJobTimeline, parserJobMatchSummary } from "./parserWorkbenchJobs.js";
 
@@ -54,7 +53,7 @@ export function ParserWorkbenchJobDetails({ job, english = false }) {
     {failure && <><p>{failure.message}</p><p>{failure.action}</p></>}
     <MatchDiagnostics job={job} english={english} />
     <p className="pw-inline-note">{w("오류 코드와 검사 기록만 표시합니다. 원문과 모델 응답 본문은 포함하지 않습니다. 호출 예약 수는 실제 전송 횟수와 다를 수 있습니다.", "Only error codes and validation records are shown, not raw inputs or model response text. Call reservations may differ from actual transmissions.")}</p>
-    <TextInspector value={parserJobDiagnostics(job)} label={w("기술 기록", "Technical record")} />
+    <ParserJsonInspector value={parserJobDiagnostics(job)} label={w("기술 기록", "Technical record")} />
   </div>;
 }
 
@@ -74,7 +73,7 @@ export default function ParserWorkbenchJobs({ jobs = [], compact = false }) {
     const all = [...latest, ...history], page = Math.min(offset, Math.max(0, Math.ceil(all.length / 5) - 1) * 5);
     if (selectedJob) {
       const partial = partialGeneration(selectedJob), failure = !partial && selectedJob.status === "failed" ? parserJobFailure(selectedJob, english) : null;
-      return <section className="pw-compact-job-detail"><div className="pw-format-modal-heading"><button type="button" className="back" onClick={() => setSelected(null)}>← {w("작업 목록", "Job list")}</button><strong>{parserJobKindLabel(selectedJob.kind, english)}</strong><span className="parser-job-state" data-status={partial ? "partial" : statusToken(selectedJob.status)}>{partial ? w(`일부 완료 / 준비 ${partial.prepared}, 개선 ${partial.failed}`, `Partially complete / ${partial.prepared} ready, ${partial.failed} need improvement`) : parserJobStatusLabel(selectedJob.status, english)}</span></div>{partial && <p className="pw-warning">{w("성공한 초안은 보존했습니다. 검증할 규칙을 선택해 먼저 진행하거나 실패한 형식만 다시 요청하세요.", "Prepared drafts were preserved. Select them to validate first, or retry only failed formats.")}</p>}{failure && <p className="pw-warning">{failure.message} {failure.action}</p>}<ParserSourcePager value={JSON.stringify(parserJobDiagnostics(selectedJob), null, 2)} label={w("작업 기술 기록", "Job technical record")} searchable /></section>;
+      return <section className="pw-compact-job-detail"><div className="pw-format-modal-heading"><button type="button" className="back" onClick={() => setSelected(null)}>← {w("작업 목록", "Job list")}</button><strong>{parserJobKindLabel(selectedJob.kind, english)}</strong><span className="parser-job-state" data-status={partial ? "partial" : statusToken(selectedJob.status)}>{partial ? w(`일부 완료 / 준비 ${partial.prepared}, 개선 ${partial.failed}`, `Partially complete / ${partial.prepared} ready, ${partial.failed} need improvement`) : parserJobStatusLabel(selectedJob.status, english)}</span></div>{partial && <p className="pw-warning">{w("성공한 초안은 보존했습니다. 검증할 규칙을 선택해 먼저 진행하거나 실패한 형식만 다시 요청하세요.", "Prepared drafts were preserved. Select them to validate first, or retry only failed formats.")}</p>}{failure && <p className="pw-warning">{failure.message} {failure.action}</p>}<ParserJsonInspector value={parserJobDiagnostics(selectedJob)} label={w("작업 기술 기록", "Job technical record")} /></section>;
     }
     return <section className="pw-compact-job-list"><p className="pw-inline-note">{w("일부 형식의 실패는 준비된 다른 규칙의 검증을 막지 않습니다. 작업을 선택하면 실패 단계와 검사 기록을 확인할 수 있습니다.", "One format's failure does not block validation of prepared rules. Select a job to inspect failure stages and checks.")}</p><DataTable label={w("모델 작업 목록", "Model jobs")} data={all.slice(page, page + 5)} getRowId={(row, index) => row.id || `${row.kind}:${index}`} columns={[
       { id: "kind", header: w("작업", "Job"), render: row => <button type="button" className="text-button" onClick={() => setSelected(row)}>{parserJobKindLabel(row.kind, english)}</button> },

@@ -21,6 +21,7 @@ from .parser_authoring_guidance import (
     authoring_structure_hints, authoring_layout_hints,
 )
 from .parser_authoring_preanalysis import authoring_preanalysis
+from .parser_authoring_semantics import MATCH_SEMANTICS_POLICY
 from .parser_jobs import approved_profile, safe_failure
 from .parser_rule_engine_v4 import ParserRuleError, inspect_rule, validate_bundle
 from .parser_versions import ParserVersionError
@@ -92,6 +93,14 @@ HEADER_RULE_INSTRUCTIONS = LAYOUT_RULE_INSTRUCTIONS.replace(
 
 FEEDBACK_RULE_INSTRUCTIONS = HEADER_RULE_INSTRUCTIONS + """
 교정의 case_checks는 실패 문항별 식별/추출/구조 인식 결과이고 match_checks/match_coverage는 조건별 검사 결과다. 식별 실패와 추출 실패를 따로 고친다. warning_codes와 content_scope를 대조해 HTTP 일부/본문 전용 가능성을 검토하되, 보이지 않는 메서드/버전/헤더를 만들거나 사람의 수집 범위 확인을 대신하지 않는다. 이 피드백 항목을 출력 키로 추가하지 않는다.
+"""
+
+# Contract 8 only. Earlier frozen authoring jobs keep the exact instructions
+# above; this does not change matching semantics in any runtime rule engine.
+SEMANTIC_RULE_INSTRUCTIONS = FEEDBACK_RULE_INSTRUCTIONS + """
+all은 한 로그가 모든 조건을 동시에 충족한다는 뜻이고, any는 한 로그가 하나 이상 충족한다는 뜻이다. 여러 로그의 조건을 all에 하나씩 나열하지 않는다.
+GET/POST처럼 메서드가 달라도 같은 HTTP 수집 형식일 수 있다. 메서드별 starts_with를 고정하기보다 표본 전체에 공통인 HTTP 구조나 JSON 키를 사용한다.
+한 all에 서로 공존할 수 없는 시작 문자열을 넣지 않는다. starts_with 값이 서로의 접두사가 아니면 모순이다. parser_match_conditions_contradictory는 이 모순을 뜻한다. all을 기계적으로 any로 바꾸지 말고 원문에서 공통 식별 구조를 다시 찾아 제안한다.
 """
 
 # Fixed structural warning codes only. Raw parsed fields and model text never
@@ -180,7 +189,7 @@ def enqueue_job(db, crypto, identifier, payload, actor, kind):
     case_map = {alias: identifier for identifier, alias in aliases.items()}
     samples = [{**s, "case_id": aliases[s["case_id"]]} for s in samples]
     automatic = kind == "rule_generation" and getattr(payload, "auto_regroup_failed", False) is True
-    request = {"schema_version": "parser-workbench-job-v2", "rule_contract_version": 7 if kind == "rule_generation" else 5,
+    request = {"schema_version": "parser-workbench-job-v2", "rule_contract_version": 8 if kind == "rule_generation" else 5,
         "samples": samples, "groups": groups,
         "case_map": case_map, "baseline_content_hash": frozen["baseline_content_hash"],
         "state_groups_hash": common.digest(state.get("groups", [])), "selected_group_ids": [g["group_id"] for g in groups],
@@ -189,6 +198,7 @@ def enqueue_job(db, crypto, identifier, payload, actor, kind):
         from .parser_auto_authoring import POLICY, CODE_FIRST_POLICY
         request.update(automatic_regroup_policy=deepcopy(POLICY) if automatic else None,
                        auto_regroup_failed=automatic, code_first_policy=deepcopy(CODE_FIRST_POLICY),
+                       match_semantics_policy=deepcopy(MATCH_SEMANTICS_POLICY),
                        workbench_id=row.id, state_group_count=len(state.get("groups", [])))
     if kind == "format_discovery":
         worker._budget(profile, common.canonical({"samples": samples}), HEADER_DISCOVERY_INSTRUCTIONS)
@@ -230,18 +240,19 @@ def validate_frozen_request(document, frozen, state, kind):
     samples = [{**s, "case_id": aliases[s["case_id"]]} for s in expected]
     groups = _groups_for_request(state, kind, document.get("selected_group_ids") if kind == "rule_generation" else None)
     contract = document.get("rule_contract_version")
-    if contract in (6, 7):
+    if contract in (6, 7, 8):
         from .parser_auto_authoring import POLICY, CODE_FIRST_POLICY
         automatic = contract == 6 or document.get("auto_regroup_failed") is True
         if (kind != "rule_generation"
-                or contract == 7 and (document.get("code_first_policy") != CODE_FIRST_POLICY
+                or contract in (7, 8) and (document.get("code_first_policy") != CODE_FIRST_POLICY
                     or type(document.get("auto_regroup_failed")) is not bool)
+                or contract == 8 and document.get("match_semantics_policy") != MATCH_SEMANTICS_POLICY
                 or document.get("automatic_regroup_policy") != (POLICY if automatic else None)
                 or type(document.get("state_group_count")) is not int
                 or document["state_group_count"] != len(state.get("groups", []))
                 or not isinstance(document.get("workbench_id"), str)):
             raise ParserVersionError("parser_workbench_frozen_request_mismatch")
-    if ((contract is not None and (type(contract) is not int or contract not in {3, 4, 5, 6, 7}))
+    if ((contract is not None and (type(contract) is not int or contract not in {3, 4, 5, 6, 7, 8}))
             or frozen.get("schema_version") != service.SCHEMA or document.get("schema_version") != "parser-workbench-job-v2"
             or document.get("samples") != samples or document.get("case_map") != {alias: i for i, alias in aliases.items()}
             or document.get("groups") != groups or document.get("state_groups_hash") != common.digest(state.get("groups", []))
@@ -268,7 +279,7 @@ def _persist_progress(engine, crypto, identifier, owner, progress):
 
 
 async def run(engine, crypto, identifier, owner, profile, key, document, kind, check):
-    if document.get("rule_contract_version") in (6, 7):
+    if document.get("rule_contract_version") in (6, 7, 8):
         from .parser_auto_authoring import run as automatic_run
         if kind != "rule_generation":
             raise ParserVersionError("parser_workbench_frozen_request_mismatch")
@@ -529,7 +540,7 @@ async def run(engine, crypto, identifier, owner, profile, key, document, kind, c
 
 def apply_result(session, state, result, job, crypto):
     request_contract = common._decrypt(crypto, job.request_ciphertext).get("rule_contract_version")
-    guarded_authoring = request_contract in (6, 7)
+    guarded_authoring = request_contract in (6, 7, 8)
     if guarded_authoring and result.get("kind") != "rule_generation":
         raise ParserVersionError("parser_workbench_frozen_request_mismatch")
     if result.get("kind") == "format_discovery":

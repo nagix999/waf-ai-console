@@ -16,8 +16,33 @@ function component(file) {
   return module.exports.default;
 }
 const TextInspector = component("./TextInspector.jsx");
+const ParserJsonInspector = component("./ParserJsonInspector.jsx");
 const AgentHistory = component("./AgentHistory.jsx");
 const render = (value, props = {}) => renderToStaticMarkup(createElement(TextInspector, { value, ...props }));
+
+test("parser technical objects use the execution inspector's three modes without claiming a stored source", () => {
+  const value = { match: { all: [{ kind: "starts_with", value: "GET " }] }, enabled: true, count: 2, missing: null };
+  const before = JSON.stringify(value);
+  const html = renderToStaticMarkup(createElement(ParserJsonInspector, { value, label: "규칙 기술 기록" }));
+  for (const mode of ["트리", "JSON", "원문"]) assert.ok(html.includes(`>${mode}</button>`));
+  assert.match(html, /규칙 기술 기록 트리/);
+  assert.match(html, /json-boolean/);
+  assert.match(html, /전달받은 데이터를 JSON으로 표시/);
+  assert.doesNotMatch(html, /저장된 원문을 복사/);
+  assert.equal(JSON.stringify(value), before);
+});
+
+test("parser serialized history remains exact and unsafe JSON remains raw", () => {
+  const source = ' { "marker": " /@/ ", "sequence": "#015#012", "cookie": "a=+%20" }\n';
+  const html = renderToStaticMarkup(createElement(ParserJsonInspector, { value: source, label: "파서 기록" }));
+  assert.match(html, />원문<\/button>/);
+  assert.match(html, /저장된 원문을 복사/);
+  for (const text of ['{"same":1,"same":2}', '{"number":9007199254740993}', '<script>window.JSON_EXECUTED=true</script>']) {
+    const raw = renderToStaticMarkup(createElement(ParserJsonInspector, { value: text }));
+    assert.doesNotMatch(raw, /class="json-tree|>트리<\/button>/);
+    assert.doesNotMatch(raw, /<script>/);
+  }
+});
 
 test("JSON values default to a typed tree; strings and absent records remain text", () => {
   const html = render({ text: "97", score: 0.97, checked: true, retry: false, missing: null, array: [], object: {} }, { label: "결과 JSON" });

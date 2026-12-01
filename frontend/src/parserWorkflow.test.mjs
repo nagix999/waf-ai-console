@@ -78,6 +78,17 @@ test("local input-budget failures explain that no model call or per-log check oc
   value.group_attempts[0].attempts = [{ ...attempt, stage: "response", operation: undefined }];
   assert.doesNotMatch(parserGenerationFailure(value, "g").reason, /호출은 실행하지 않았습니다/);
 });
+
+test("contradictory starts take priority over generic matching and never invent per-case failures", () => {
+  const value = { groups: [{ group_id: "g", case_ids: ["case-a"] }],
+    group_attempts: [{ group_id: "g", attempts: [{ stage: "rule_validation", code: "parser_match_conditions_contradictory",
+      issues: [{ field: "match.all", type: "parser_match_conditions_contradictory" }], failed_sample_ids: [] }] }],
+    workflow_summary: { blockers: [{ code: "generation_failed", group_id: "g", failure_kinds: ["matching"] }] } };
+  const result = parserGenerationFailure(value, "g");
+  assert.equal(result.reason, "한 로그에서 동시에 만족할 수 없는 시작 조건입니다.");
+  assert.match(result.next, /식별 조건을 수정/); assert.deepEqual(result.failedCaseIds, []);
+  assert.match(parserGenerationFailure(value, "g", true).reason, /cannot all match the same log/);
+});
 test("four phases distinguish generated, validated, saveable and saved rather than all turning complete", () => {
   const value = session("validation_not_started", "start_validation", { groups_confirmed: true, groups: [{ group_id: "g", rule: {}, generation_status: "generated" }] });
   assert.deepEqual(parserWorkflowPhases(value).map(row => row.state), [2, 2, 1, 0]);

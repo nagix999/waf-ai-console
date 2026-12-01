@@ -28,10 +28,11 @@ def deterministic_local_inspection(monkeypatch):
 
 def create(client, *, separator="\r\n", wrapped=False, scope="http_request", body_size=0):
     login(client)
-    identifiers = sources(client, ("/alpha", "/beta", "/gamma", "/delta", "/epsilon", "/zeta", "/eta", "/theta"))
+    paths = ("/alpha", "/beta", "/gamma", "/delta", "/epsilon", "/zeta", "/eta", "/theta")
+    identifiers = sources(client, paths)
     with client.app.state.session_factory() as db:
         for index, identifier in enumerate(identifiers):
-            raw = separator.join([f"{'GET' if index % 2 else 'POST'} /synthetic/{index}?q=test HTTP/1.1",
+            raw = separator.join([f"{'GET' if index % 2 else 'POST'} /synthetic{paths[index]}?q=test HTTP/1.1",
                 "Host: fixture.invalid", "User-Agent: synthetic-client", "", " /@/" + "X" * body_size])
             if wrapped:
                 raw = json.dumps({"capture": raw})
@@ -85,7 +86,8 @@ def test_regular_http_is_qualified_without_any_model_reservation(client, setting
     assert run(client, settings)
     request, result, metadata, status, frozen = documents(client, session, identifier)
     assert status == "completed", (result, metadata)
-    assert request["rule_contract_version"] == 7
+    assert request["rule_contract_version"] == 8
+    assert request["match_semantics_policy"] == automatic.MATCH_SEMANTICS_POLICY
     assert request["code_first_policy"] == automatic.CODE_FIRST_POLICY
     assert request["auto_regroup_failed"] is False and request["automatic_regroup_policy"] is None
     assert metadata["call_count"] == 0 and metadata["call_limit"] == 3

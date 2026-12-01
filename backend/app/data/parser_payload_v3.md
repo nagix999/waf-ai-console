@@ -203,7 +203,7 @@ also perform those authoring checks directly; it never skips qualification or
 human scope/framing confirmation gates.
 
 Earlier model-only requests froze `rule_contract_version=5`, or 6 when automatic
-regrouping was enabled. Contracts 3 through 6 and older jobs without this field
+regrouping was enabled. Contracts 3 through 7 and older jobs without this field
 retain their previous instructions, qualification and execution behavior;
 unknown contract versions fail closed. The runtime engine, rule schema and
 historical artifact hashes are unchanged.
@@ -235,7 +235,7 @@ from repeated unsuccessful correction attempts.
 ### Automatic regrouping and live authoring checks
 
 The optional `auto_regroup_failed` authoring request originally introduced
-contract 6. New generation uses contract 7 as described below, while existing
+contract 6. New generation uses contract 8 as described below, while existing
 queued contracts are not upgraded. The creation dialog explains the
 additional work before the user confirms transmission to the approved internal
 model. Automatic work has one regrouping round, at most five new groups, and
@@ -277,8 +277,8 @@ or public API v3 change is required.
 
 ### Code-first HTTP drafts
 
-New v2 rule-generation requests freeze contract 7 and
-`code_first_policy.version=parser-http-code-first-v1`, whether automatic
+Contract 7 introduced code-first v2 rule-generation requests. New contract 8
+retains `code_first_policy.version=parser-http-code-first-v1`, whether automatic
 regrouping is enabled or disabled. Format grouping remains contract 5. Model
 call limits are unchanged: group count plus two shared corrections, with at
 most eight additional calls when automatic regrouping is enabled. The approved
@@ -318,6 +318,33 @@ in plain text, including stored line breaks not interpreted, missing request
 version/boundary and mismatched selection conditions. Missing fields in older
 history remain unrecorded, not reconstructed. Raw values, predicates, free-form
 exceptions and model text are never included in these progress diagnostics.
+
+### Match-condition semantics in new authoring
+
+New rule-generation jobs freeze `rule_contract_version=8` and
+`match_semantics_policy.version=parser-match-semantics-v1`. Earlier jobs through
+contract 7 retain their exact instructions and checks; grouping remains contract
+5. This is an authoring contract, not a rule-schema or runtime-engine change.
+
+The instructions state that `all` means one log must satisfy every condition
+simultaneously. It does not list a separate alternative for each sample. HTTP
+captures with different methods, such as GET and POST, can share one collection
+format. A model should identify their common HTTP structure or JSON wrapper,
+rather than fix a separate method-specific prefix for each sample.
+
+After schema validation, code checks literal `starts_with` predicates in `all`.
+Two prefixes can coexist only when one is a prefix of the other. Contradictory
+prefixes produce `parser_match_conditions_contradictory`, stage
+`rule_validation`, and the fixed issue `match.all` before any sample is claimed
+to have failed parsing. Case, whitespace and Unicode remain exact. Duplicate or
+nested prefixes, `any`, and unrelated predicate types are not reinterpreted.
+
+The rejected proposal and fixed error enter the existing bounded correction
+feedback. The server never changes `all` into `any`, removes conditions, or
+weakens a rule automatically. Successful proposals still need the complete
+authoring-source checks, independent held-out checks, human confirmations and
+official Production approval. Shared correction and model-call limits are
+unchanged; this check does not introduce another model pass.
 
 Before grouping and rule generation, bounded code and fixed HTTP regular
 expressions inspect the already-admitted authoring samples. They distinguish
@@ -469,10 +496,17 @@ independent scroll areas; expected values are edited in a scrollable text area.
 Literal search and server-verified source highlights use Unicode code-point
 positions. Field selection and search scroll only their source pane; unchanged
 refreshes preserve reading positions. Display never changes the frozen payload
-or source positions. Technical job/rule records keep display-only paging.
+or source positions. Technical job/rule records use the same typed
+Tree / JSON / Raw inspector as execution results. Stored JSON strings retain
+their exact text; decoded API objects are identified as a JSON rendering.
 The source chooser is a short wizard. Group editing has its own URL so browser
-navigation can return to it. Scope and device notation corrections use small
-focused dialogs; JSON and regex editing remains optional in Advanced edit.
+navigation can return to it. Model selection and explicit transfer consent,
+group selection, scope/device-notation review, expected-value edits, failure
+reasons and candidate naming now stay inline. Ordinary actions do not open
+dialogs; source expansion, technical details, the heldout-lock warning and
+unsaved-edit protection retain focused dialogs. Editing locks the local log
+and field context until saved or canceled. JSON and regex editing remains
+optional in Advanced edit.
 Changing a declaration invalidates its human approval and the check. Unchanged
 groups retain their generation metadata, including rejected proposals that
 remain failed, not eligible rules. Refreshes retain the selected case and field;

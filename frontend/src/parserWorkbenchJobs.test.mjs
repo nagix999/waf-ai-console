@@ -22,6 +22,21 @@ const job = (number, status = "failed", changes = {}) => ({ id: `job-${number}`,
   session_revision: number, created_at: `2026-11-18T00:${String(number).padStart(2, "0")}:00Z`,
   error_code: status === "failed" ? "parser_workbench_output_incomplete" : null, ...changes });
 
+test("authoring condition contradictions are explicit and an older correction does not mask a new incomplete output", () => {
+  const contradiction = { attempt: 1, stage: "rule_validation", code: "parser_match_conditions_contradictory",
+    issues: [{ field: "match.all", type: "parser_match_conditions_contradictory" }] };
+  const current = job(1, "failed", { error_code: "parser_workbench_authoring_failed",
+    summary: { diagnostics: { attempts: [contradiction] } } });
+  assert.match(parserJobFailure(current).message, /동시에 만족할 수 없는 시작 조건/);
+  assert.match(parserJobFailure(current, true).message, /cannot all be satisfied/);
+  assert.deepEqual(parserJobDiagnostics(current).attempts[0].issues, contradiction.issues);
+  assert.match(parserJobFailure(job(2, "failed", { error_code: "parser_match_conditions_contradictory" })).message,
+    /동시에 만족할 수 없는 시작 조건/);
+  current.error_code = "parser_workbench_output_incomplete";
+  current.summary.diagnostics.attempts.push({ attempt: 2, stage: "response", code: "parser_workbench_output_incomplete" });
+  assert.match(parserJobFailure(current).message, /끝까지 생성하지/);
+});
+
 for (const status of ["completed", "pending", "running", "processing"]) {
   test(`a latest ${status} job supersedes an earlier failure without altering history`, () => {
     const jobs = [job(1), job(2, status)], before = JSON.stringify(jobs);

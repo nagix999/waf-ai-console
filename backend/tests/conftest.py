@@ -269,11 +269,12 @@ def legacy_parser_authoring_contracts(monkeypatch):
     def historical(db, crypto, identifier, payload, actor, kind):
         row = enqueue(db, crypto, identifier, payload, actor, kind)
         document = common._decrypt(crypto, row.request_ciphertext)
-        if kind != "rule_generation" or document.get("rule_contract_version") != 7:
+        if kind != "rule_generation" or document.get("rule_contract_version") not in (7, 8):
             return row
         automatic = document.get("auto_regroup_failed") is True
         document["rule_contract_version"] = 6 if automatic else 5
         document.pop("code_first_policy", None)
+        document.pop("match_semantics_policy", None)
         document.pop("auto_regroup_failed", None)
         if not automatic:
             for key in ("automatic_regroup_policy", "workbench_id", "state_group_count"):

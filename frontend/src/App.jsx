@@ -576,7 +576,7 @@ export function ResultView({ detail, onViewInput, onExecution, includePolicy = t
   </div>;
 }
 
-export function Settings({ onProductionChange, onViewDataset, tab: controlledTab, onTabChange, standalone = false, parserRoute, onParserRoute }) {
+export function Settings({ onProductionChange, onViewDataset, tab: controlledTab, onTabChange, standalone = false, parserRoute, onParserRoute, onParserEditingChange }) {
   const [localTab, setLocalTab] = useState("models");
   const tab = controlledTab ?? localTab;
   const setTab = onTabChange || setLocalTab;
@@ -586,7 +586,7 @@ export function Settings({ onProductionChange, onViewDataset, tab: controlledTab
     <button type="button" role="tab" aria-selected={tab === "schema"} onClick={() => setTab("schema")}>입력 스키마</button>
     <button type="button" role="tab" aria-selected={tab === "egress"} onClick={() => setTab("egress")}>내부 연결 허용</button>
     <button type="button" role="tab" aria-selected={tab === "keys"} onClick={() => setTab("keys")}>서비스 API Key</button>
-  </div>}{tab === "models" ? <ModelSettings onProductionChange={onProductionChange} onConfigureAgents={() => setTab("agents")} onInternalEgress={() => setTab("egress")} onViewDataset={onViewDataset} /> : ["agents", "prompts"].includes(tab) ? <ReadOnlyAgentRoles /> : tab === "instructions" ? <PromptSettings /> : tab === "concurrency" ? <ConcurrencySettings /> : tab === "schema" ? <InputSchemaSettings /> : tab === "parsers" ? <ParserManagement route={parserRoute} onNavigate={onParserRoute} /> : tab === "signature-explanations" ? <SignatureExplanations /> : tab === "egress" ? <InternalEgressSettings /> : <ServiceApiKeys />}</div>;
+  </div>}{tab === "models" ? <ModelSettings onProductionChange={onProductionChange} onConfigureAgents={() => setTab("agents")} onInternalEgress={() => setTab("egress")} onViewDataset={onViewDataset} /> : ["agents", "prompts"].includes(tab) ? <ReadOnlyAgentRoles /> : tab === "instructions" ? <PromptSettings /> : tab === "concurrency" ? <ConcurrencySettings /> : tab === "schema" ? <InputSchemaSettings /> : tab === "parsers" ? <ParserManagement route={parserRoute} onNavigate={onParserRoute} onInlineEditingChange={onParserEditingChange} /> : tab === "signature-explanations" ? <SignatureExplanations /> : tab === "egress" ? <InternalEgressSettings /> : <ServiceApiKeys />}</div>;
 }
 
 export function ModelSettings({ onProductionChange, onInternalEgress, onViewDataset, onConfigureAgents }) {
@@ -846,11 +846,14 @@ export default function App() {
 }
 
 function ConsoleApp() {
-  const { t } = useConsolePreferences();
+  const { t, locale } = useConsolePreferences();
   const [principal, setPrincipal] = useState(null);
   const [globalSearch, setGlobalSearch] = useState(null);
   const [checking, setChecking] = useState(true);
   const [logoutState, setLogoutState] = useState({ busy: false, error: "" });
+  const parserEditing = useRef(false);
+  const [parserLeave, setParserLeave] = useState(null);
+  const onParserEditingChange = useCallback(value => { parserEditing.current = value === true; }, []);
   const [navigation] = useState(() => createBrowserHistory({ browser: window, initialSnapshot: initialNavigationSnapshot, readHash: readAppHash, writeHash: writeAppHash, applyRoute: applyAppRoute }));
   const screen = useSyncExternalStore(navigation.subscribe, navigation.getSnapshot, navigation.getSnapshot);
   const { page, listState, selectedId, resultsPurpose, testResults, detailReturnPage, settingsTab, detailTab, days, serviceApiKeyId = "" } = screen;
@@ -868,7 +871,7 @@ function ConsoleApp() {
   const [summaryView, setSummaryView] = useState({ scope: "", summary: null, error: "", updatedAt: null });
   const { summary, error: summaryError, updatedAt } = summaryView.scope === summaryScope ? summaryView : { summary: null, error: "", updatedAt: null };
 
-  const onUnauthorized = useCallback(() => { navigation.reset(); setPrincipal(null); }, [navigation]);
+  const onUnauthorized = useCallback(() => { parserEditing.current = false; setParserLeave(null); navigation.reset(); setPrincipal(null); }, [navigation]);
   const logoutController = useMemo(() => createLogoutController({ logout: api.logout, onSuccess: onUnauthorized, onChange: setLogoutState }), [onUnauthorized]);
   async function checkSession() {
     try { setPrincipal(await api.me()); } catch { onUnauthorized(); }
@@ -894,7 +897,16 @@ function ConsoleApp() {
   if (checking) return <div className="loading full">{t("sessionLoading")}</div>;
   if (!principal) return <Login onLogin={checkSession} />;
 
-  function move(update) { navigation.navigate(update); window.scrollTo(0, 0); }
+  function move(update) {
+    const current = navigation.getSnapshot();
+    if (parserEditing.current && current.page === "settings" && current.settingsTab === "parsers") {
+      const next = update(current);
+      if (next.page !== "settings" || next.settingsTab !== "parsers") {
+        setGlobalSearch(null); setParserLeave({ next }); return;
+      }
+    }
+    navigation.navigate(update); window.scrollTo(0, 0);
+  }
   function openDetail(id) { move(current => ({ ...current, selectedId: id, executionSelection: null, detailReturnPage: current.page === "dashboard" ? "dashboard" : "analyses", detailTab: "result", page: "detail" })); }
   function testList(current) { return { ...current, resultsPurpose: "test", testResults: { ...current.testResults, view: "runs", runId: null }, page: "analyses" }; }
   function viewTests() { move(testList); }
@@ -928,6 +940,11 @@ function ConsoleApp() {
     onKeyChange: value => navigation.remember(current => ({ ...current, serviceApiKeyId: value })),
     updatedAt, onUnauthorized, onNavigate: navigate };
   return <ConsoleShell screen={screen} principal={principal} healthError={Boolean(summaryError)} onNavigate={navigate} onSearch={search} logoutState={logoutState} onLogout={() => logoutController.submit()}>
+    <Dialog open={Boolean(parserLeave)} title={locale === "en" ? "Unsaved parser edits" : "저장하지 않은 파서 수정"} onClose={() => setParserLeave(null)}>
+      <p>{locale === "en" ? "Unsaved edits will be discarded if you leave." : "저장하지 않은 수정이 있습니다. 나가면 작성 중인 내용은 사라집니다."}</p>
+      <div className="parser-actions"><button type="button" className="secondary" onClick={() => setParserLeave(null)}>{locale === "en" ? "Keep editing" : "계속 작성"}</button>
+        <button type="button" className="primary" onClick={() => { const next = parserLeave.next; parserEditing.current = false; setParserLeave(null); navigation.navigate(() => next); window.scrollTo(0, 0); }}>{locale === "en" ? "Discard edits and leave" : "수정 버리고 이동"}</button></div>
+    </Dialog>
     {globalSearch && <GlobalSearchResults key={`${globalSearch.field}:${globalSearch.query}`} search={globalSearch} onClose={() => setGlobalSearch(null)} onOpen={row => move(current => ({ ...current, page: "detail", selectedId: row.id, detailTab: "result", executionSelection: null, resultsPurpose: row.analysis_purpose === "test" ? "test" : "production", detailReturnPage: row.analysis_purpose === "test" && row.test_run_id ? "testRun" : "analyses", testResults: { ...current.testResults, runId: row.test_run_id || null, view: row.test_run_id ? "runs" : "items" } }))} />}
     {logoutState.error && <div className="error" role="alert">{logoutState.error}</div>}
     {mode === "stub" && <div className="runtime-banner"><Icon name="test" size={18} /><div><strong>{t("stubTitle")}</strong><span>{t("stubNote")}</span></div><span className="runtime-tag">STUB</span></div>}
@@ -949,7 +966,7 @@ function ConsoleApp() {
     {page === "apiDocs" && <ProductionApi />}
     {page === "feedback" && <Suspense fallback={<p role="status">{t("loading")}</p>}><FeedbackWorkspace state={screen.feedbackState} onStateChange={value => navigation.navigate(current => ({ ...current, feedbackState: typeof value === "function" ? value(current.feedbackState) : value }))} onUnauthorized={onUnauthorized} onOpen={(id, purpose, runId) => move(current => ({ ...current, page: "detail", selectedId: id, detailTab: "result", executionSelection: null, detailReturnPage: "feedback", resultsPurpose: purpose === "test" ? "test" : "production", testResults: { ...current.testResults, runId: runId || null, view: runId ? "runs" : "items" } }))} /></Suspense>}
     {page === "datasets" && <GroundTruthWorkspace initialCaseId={screen.groundTruthCaseId} id={screen.datasetId} initialState={screen.groundTruthState} listState={screen.datasetListState} onListStateChange={value => navigation.remember(current => ({ ...current, datasetListState: value }))} onSelect={id => id ? move(current => ({ ...current, page: "datasets", datasetId: id, groundTruthCaseId: undefined, groundTruthState: undefined })) : navigation.backTo(current => current.page === "datasets" && !current.datasetId, current => ({ ...current, page: "datasets", datasetId: null, groundTruthCaseId: undefined, groundTruthState: undefined }))} />}
-    {page === "settings" && <Settings standalone onProductionChange={setProductionName} onViewDataset={viewDataset} tab={settingsTab} onTabChange={tab => move(current => ({ ...current, settingsTab: tab }))} parserRoute={screen.parserRoute} onParserRoute={parserRoute => move(current => ({ ...current, parserRoute }))} />}
+    {page === "settings" && <Settings standalone onProductionChange={setProductionName} onViewDataset={viewDataset} tab={settingsTab} onTabChange={tab => move(current => ({ ...current, settingsTab: tab }))} parserRoute={screen.parserRoute} onParserRoute={parserRoute => move(current => ({ ...current, parserRoute }))} onParserEditingChange={onParserEditingChange} />}
     {page === "detail" && <Detail onResolved={resolveDetail} key={selectedId} id={selectedId} onBack={backFromDetail} onOpen={id => move(current => ({ ...current, selectedId: id, detailTab: "result", executionSelection: null }))} onSingleTest={useInSingleTest} onFeedback={detail => move(current => ({ ...current, page: "feedback", feedbackState: analysisFeedbackState(detail) }))} tab={detailTab} onTabChange={tab => navigation.navigate(current => ({ ...current, detailTab: tab }))} executionSelection={screen.executionSelection} onExecutionSelectionChange={executionSelection => navigation.navigate(current => ({ ...current, executionSelection }))} backLabel={t(detailReturnPage === "feedback" ? "feedback" : detailReturnPage === "testRun" || detailReturnPage === "analyses" && resultsPurpose === "test" ? "runs" : detailReturnPage === "test" ? "run" : detailReturnPage === "dashboard" ? "status" : "history")} />}
   </ConsoleShell>;
 }

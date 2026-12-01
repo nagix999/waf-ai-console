@@ -1,7 +1,7 @@
 import { useEffect, useRef, useState } from "react";
 import { useConsolePreferences } from "./consolePreferences.jsx";
 import ParserRuleEditor from "./ParserRuleEditor.jsx";
-import TextInspector from "./TextInspector.jsx";
+import ParserJsonInspector from "./ParserJsonInspector.jsx";
 import { latestGroupProposal } from "./parserWorkbenchV2.js";
 import { parserAuthoringCases, parserLogGroupDraft, parserLogGroupsPayload } from "./parserLogGroups.js";
 
@@ -46,7 +46,7 @@ export default function ParserAdvancedEdit({ session, busy, onSave, onClose, onD
     </select></label>
     {!session.rules_locked && current && onModel && <button type="button" className="secondary" disabled={busy || stale || dirty} onClick={() => onModel("generate", [current.group_id])}>{w("이 그룹의 파서 다시 만들기", "Recreate this group's parser")}</button>}
     {session.rules_locked ? <><p className="pw-warning">{w("검사를 시작한 파서는 수정할 수 없습니다. 새 로그로 개선 작업을 만들어 주세요.", "A parser is locked once checks begin. Start improvement work with fresh logs.")}</p>
-      {proposal && <TextInspector value={proposal} label={w("저장한 파서", "Saved parser")} />}
+      {proposal && <ParserJsonInspector value={proposal} label={w("저장한 파서", "Saved parser")} />}
       {onImprove && <button type="button" className="primary" disabled={busy} onClick={onImprove}>{w("새 개선 작업", "New improvement work")}</button>}</>
       : proposal ? <div onChangeCapture={() => setDirty(true)}>
         <label>{w("저장 방법", "Save as")}<select value={target ?? current.target_rule_id ?? ""} disabled={busy} onChange={event => setTarget(event.target.value)}>

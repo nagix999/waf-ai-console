@@ -3,7 +3,7 @@ import { useConsolePreferences } from "./consolePreferences.jsx";
 import { ParserFramingSummary } from "./ParserRuleEditor.jsx";
 import { parserQuickFramingValues, parserQuickReviewDraft } from "./ParserQuickReviewEditState.js";
 
-// Dialog content only. The parent owns the dialog, revision fence and save.
+// Inline editor content. The parent owns the revision fence and save.
 export default function ParserQuickReviewEdit({ group, kind, busy, onSave, onClose }) {
   const { locale } = useConsolePreferences(), w = (ko, en) => locale === "en" ? en : ko;
   const rule = group?.rule, initial = parserQuickFramingValues(rule);
@@ -60,8 +60,8 @@ export default function ParserQuickReviewEdit({ group, kind, busy, onSave, onClo
       <label className="checkbox-row"><input type="checkbox" disabled={disabled} checked={acknowledgeCapture} onChange={event => setAcknowledgeCapture(event.target.checked)} />
         {w("기존 처리 옵션을 위 옵션으로 바꾸는 것에 동의합니다.", "I agree to replace the current capture options with these options.")}</label></div>}
     {draft.issue && errors[draft.issue] && <p className="error" role="alert">{w(...errors[draft.issue])}</p>}
-    <p className="pw-inline-note">{w("초안만 수정합니다. 저장 후 원문 옆에서 다시 ‘맞음’을 눌러 확인해야 합니다. 원문과 운영 파서는 바뀌지 않습니다.",
-      "This edits a draft only. Confirm it again beside the source after saving. The original payload and Production parser are unchanged.")}</p>
+    <p className="pw-inline-note">{w("초안만 수정합니다. 저장 후 원문과 대조해 수집 방식을 다시 확인하세요. 원문과 운영 파서는 바뀌지 않습니다.",
+      "This edits a draft only. Confirm the collection details against the source again after saving. The original payload and Production parser are unchanged.")}</p>
     <div className="parser-actions"><button type="button" className="secondary" disabled={disabled} onClick={onClose}>{w("취소", "Cancel")}</button>
       <button type="submit" className="primary" disabled={disabled || !draft.rule || !draft.changed}>{w("수정 저장", "Save changes")}</button></div>
   </form>;
