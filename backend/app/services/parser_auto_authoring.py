@@ -1,4 +1,4 @@
-"""Opt-in authoring automation, with bounded calls and encrypted checkpoints.
+"""Code-first authoring and opt-in regrouping, with encrypted checkpoints.
 
 This is draft work only. It never sees held-out inputs or approves collection
 scope, framing, expected extraction values, or a Production configuration.
@@ -27,6 +27,7 @@ from .parser_workbench_diagnostics import WorkbenchOutputError, output_error
 
 POLICY = {"version": "parser-auto-regroup-v1", "max_rounds": 1,
           "max_new_groups": 5, "additional_call_limit": 8}
+CODE_FIRST_POLICY = {"version": "parser-http-code-first-v1"}
 PROGRESS_VERSION = "parser-authoring-progress-v1"
 REGROUP_GUIDANCE = """
 실패한 생성용 로그를 공통 수집 구조별로 다시 묶는다. parent_group_id가 다른 로그는 합치지 않는다.
@@ -121,14 +122,32 @@ def qualified(diagnostic):
 
 
 def case_result(sample, diagnostic, case_map):
+    from .parser_workbench_progress import CODES, WARNING_CODES
+
     details = [(key, diagnostic.get(key, {})) for key in ("match", "extraction", "recognition")]
     code = next((part.get("code") for _, part in details if part.get("status") in {
         "not_matched", "error", "failed"}), "parser_rule_qualified" if qualified(diagnostic) else "parser_source_invalid")
+    match_code = diagnostic.get("match", {}).get("code", "unrecorded_error")
+    if diagnostic.get("match", {}).get("status") != "matched":
+        failed = next((item for item in diagnostic.get("match", {}).get("checks", [])
+                       if item.get("matched") is False), None)
+        if failed and match_code == "parser_rule_not_matched":
+            detail = failed.get("code")
+            match_code = detail if detail not in {None, "parser_rule_not_matched"} else {
+                "starts_with": "parser_prefix_mismatch", "json_equals": "parser_json_value_mismatch",
+                "json_string_exists": "parser_json_string_missing", "marker_pair_exists": "parser_marker_missing",
+                "regex_match": "parser_regex_no_match"}.get(failed.get("kind"), match_code)
+    codes = {"match_code": match_code,
+             "extraction_code": diagnostic.get("extraction", {}).get("code", "unrecorded_error"),
+             "recognition_code": diagnostic.get("recognition", {}).get("code", "unrecorded_error")}
     return {"case_id": case_map[sample["case_id"]], "status": "passed" if qualified(diagnostic) else "failed",
         "match_status": diagnostic.get("match", {}).get("status", "unknown"),
         "extraction_status": diagnostic.get("extraction", {}).get("status", "unknown"),
         "recognition_status": diagnostic.get("recognition", {}).get("status", "unknown"),
-        "source_valid": diagnostic.get("source", {}).get("valid") is True, "code": code}
+        "source_valid": diagnostic.get("source", {}).get("valid") is True, "code": code,
+        **{key: value if isinstance(value, str) and value in CODES else "unrecorded_error" for key, value in codes.items()},
+        "warning_codes": list(dict.fromkeys(value for value in (diagnostic.get("parsed") or {}).get("warnings", [])
+                                            if isinstance(value, str) and value in WARNING_CODES))[:12]}
 
 
 class AutoAuthoring:
@@ -138,6 +157,10 @@ class AutoAuthoring:
         self.worker, self.legacy = worker, legacy
         self.engine, self.crypto, self.identifier, self.owner = engine, crypto, identifier, owner
         self.profile, self.key, self.document, self.check = profile, key, document, check
+        self.code_first = document.get("rule_contract_version") == 7
+        self.automatic_enabled = not self.code_first or document.get("auto_regroup_failed") is True
+        self.automatic_policy = deepcopy(POLICY) if self.automatic_enabled else None
+        self.proposal_source = "model"
         self.aliases = {identifier: alias for alias, identifier in document["case_map"].items()}
         self.samples = {sample["case_id"]: sample for sample in document["samples"]}
         self.originals = {group["group_id"]: deepcopy(group) for group in document["groups"]}
@@ -146,19 +169,23 @@ class AutoAuthoring:
         self.progress = {"schema_version": "parser-workbench-result-v2", "kind": "rule_generation",
             "request_hash": common.digest(document), "groups": [], "group_attempts": [],
             "unclassified_case_ids": document.get("unclassified_case_ids", []), "failed": False,
-            "automatic_regroup_policy": deepcopy(POLICY), "replaced_group_ids": [], "regroup_history": [],
+            "automatic_regroup_policy": self.automatic_policy, "replaced_group_ids": [], "regroup_history": [],
             "_auto_state": {"phase": "initial", "initial_done": [], "initial_repairs": 0,
                 "auto_repairs": 0, "regroup_attempted": False, "authoring_results": {}, "children": [],
                 "authoring_result_hashes": {}, "decisions": [], "regrouped_group_count": 0,
                 "retained_rechecks": [], "retained_rechecks_done": []}}
+        if self.code_first:
+            self.progress["code_first_policy"] = deepcopy(CODE_FIRST_POLICY)
         with Session(engine) as db:
             job = db.scalar(select(ParserWorkbenchJob).where(*worker._owned(identifier, owner)))
             if job is None:
                 raise ParserVersionError("parser_workbench_lease_lost")
             self.call_count, self.call_limit = job.metadata_json.get("call_count", 0), job.metadata_json.get("call_limit", 0)
             if (document.get("workbench_id") != job.workbench_id
-                    or document.get("automatic_regroup_policy") != POLICY
-                    or self.call_limit != self.initial_limit + POLICY["additional_call_limit"]):
+                    or document.get("automatic_regroup_policy") != self.automatic_policy
+                    or self.code_first and (document.get("code_first_policy") != CODE_FIRST_POLICY
+                        or type(document.get("auto_regroup_failed")) is not bool)
+                    or self.call_limit != self.initial_limit + (POLICY["additional_call_limit"] if self.automatic_enabled else 0)):
                 raise ParserVersionError("parser_workbench_frozen_request_mismatch")
             workbench = common.get_session(db, job.workbench_id)
             _, current_state = common.documents(workbench, crypto)
@@ -171,7 +198,8 @@ class AutoAuthoring:
         if previous is not None:
             if (previous.get("schema_version") != self.progress["schema_version"]
                     or previous.get("request_hash") != self.progress["request_hash"]
-                    or previous.get("automatic_regroup_policy") != POLICY
+                    or previous.get("automatic_regroup_policy") != self.automatic_policy
+                    or previous.get("code_first_policy") != (CODE_FIRST_POLICY if self.code_first else None)
                     or previous.get("kind") != "rule_generation"):
                 raise ParserVersionError("parser_workbench_frozen_request_mismatch")
             self.progress = previous
@@ -207,14 +235,18 @@ class AutoAuthoring:
             "group_id": group["group_id"] if group else None,
             "group_index": min(total_groups, list(self.groups or self.originals).index(group["group_id"]) + 1)
                 if group and group["group_id"] in (self.groups or self.originals) else 0,
-            "group_total": total_groups, "attempt": self.attempt or previous.get("attempt", 0),
+            "group_total": total_groups, "attempt": 0 if self.code_first and self.proposal_source == "code"
+                else self.attempt or previous.get("attempt", 0),
             "checked": passed + failed, "total": len(cases), "passed": passed, "failed": failed,
             "cases": cases, "regrouped_group_count": self.state["regrouped_group_count"],
             "remaining_call_budget": max(0, self.call_limit - self.call_count)}
+        if self.code_first:
+            self.progress["live_progress"]["proposal_source"] = self.proposal_source
         if persist:
             self.persist()
 
     async def call(self, inputs, instructions, model, phase, group=None, feedback=None, record=None):
+        self.proposal_source = "model"
         text = self.worker._correction_payload(self.profile, inputs, instructions, feedback)
         self.attempt = self.worker._reserve_call(self.engine, self.identifier, self.owner)
         self.call_count, self.wire_details = self.attempt, {}
@@ -245,6 +277,8 @@ class AutoAuthoring:
         self.worker._record_attempt(self.engine, self.identifier, self.owner, entry)
         detail = {**entry, "proposal": proposal, "failed_sample_ids": [self.document["case_map"].get(i, i)
             for i in error.failed_sample_ids] if error else []}
+        if self.code_first:
+            detail["proposal_source"] = "model"
         if error:
             detail["issues"] = error.issues
             for key in ("case_checks", "match_checks", "match_coverage"):
@@ -321,16 +355,107 @@ class AutoAuthoring:
             and all(row["status"] == "passed" and row["source_valid"] is True for row in rows)
             and self.state["authoring_result_hashes"].get(identifier) == common.digest(group["rule"]))
 
+    async def code_draft(self, group, samples, record):
+        """Inspect a deterministic draft without reserving a provider call.
+
+        The journal precedes inspection so a worker interruption can repeat the
+        local check, rather than turning that checkpoint into a model request.
+        A rejected draft is only a proposal; fallback still gets every sample.
+        """
+        if not self.code_first or record.get("code_checked"):
+            return False
+        self.proposal_source, self.attempt = "code", None
+        pending = record.get("code_draft_pending")
+        if pending:
+            proposal = pending.get("proposal")
+            if (not isinstance(proposal, dict) or pending.get("proposal_hash") != common.digest(proposal)
+                    or pending.get("case_ids") != group["case_ids"]):
+                raise ParserVersionError("parser_workbench_frozen_request_mismatch")
+        else:
+            rows = [{"case_id": self.document["case_map"][sample["case_id"]], "status": "pending"}
+                    for sample in samples]
+            self.live("checking", group, rows)
+            self.check()
+            try:
+                from .parser_http_drafts import compile_http_draft
+                compiled = await asyncio.to_thread(compile_http_draft, samples, group)
+            except Exception:
+                # Optional local candidate discovery must not discard the
+                # admitted originals or expose a parser/source exception.
+                compiled = None
+            self.check()
+            if compiled is None:
+                record["code_checked"] = True
+                record["code_draft_outcome"] = "not_applicable"
+                self.persist()
+                return False
+            proposal = compiled.get("proposal") if isinstance(compiled, dict) else None
+            if not isinstance(proposal, dict):
+                record["code_checked"] = True
+                record["code_draft_outcome"] = "rejected"
+                self.persist()
+                return False
+            record["code_draft_pending"] = {"proposal": deepcopy(proposal),
+                "proposal_hash": common.digest(proposal), "case_ids": list(group["case_ids"])}
+            self.persist()
+        try:
+            proposal = RuleProposalV3.model_validate(proposal).model_dump(mode="json")
+            if (group.get("content_scope") not in {"http_request", "http_partial"}
+                    or proposal["content_scope"] != group.get("content_scope")):
+                raise ValueError("parser_code_draft_scope_protected")
+            candidate = {**group, "rule": proposal, "content_scope": proposal["content_scope"],
+                         "framing": proposal["framing"], "proposal_source": "code"}
+            flags = dict(group.get("format_confirmation") or {"scope": False, "framing": False})
+            if group.get("content_scope") != proposal["content_scope"]:
+                flags["scope"] = False
+            if group.get("framing", {"kind": "none"}) != proposal["framing"]:
+                flags["framing"] = False
+            candidate["format_confirmation"] = flags
+            validate_bundle(service._bundle([candidate], validate=False))
+            self.groups[group["group_id"]] = candidate
+            await self.inspect(candidate, samples)
+        except ParserVersionError:
+            raise
+        except Exception as exc:
+            record["code_checked"] = True
+            record["code_draft_outcome"] = "rejected"
+            record.pop("code_draft_pending", None)
+            # Preserve the actual rejection in encrypted history without
+            # manufacturing a provider attempt, usage, or arbitrary error text.
+            detail = {"attempt": None, "stage": "authoring", "operation": "code_http_draft",
+                "proposal_source": "code", "code": "parser_code_draft_rejected", "failed_sample_ids": []}
+            if isinstance(exc, WorkbenchOutputError):
+                detail.update(code=exc.code, issues=exc.issues,
+                    failed_sample_ids=[self.document["case_map"][alias] for alias in exc.failed_sample_ids])
+            record["attempts"].append(detail)
+            self.groups[group["group_id"]] = deepcopy(group)
+            self.state["authoring_results"].pop(group["group_id"], None)
+            self.state["authoring_result_hashes"].pop(group["group_id"], None)
+            self.persist()
+            return False
+        record.update(status="generated", stop_reason="completed", code_checked=True,
+                      code_draft_outcome="qualified", proposal_source="code")
+        record.pop("code_draft_pending", None)
+        record["attempts"].append({"attempt": None, "stage": "authoring", "operation": "code_http_draft",
+            "proposal_source": "code", "code": "ok", "proposal": proposal, "failed_sample_ids": []})
+        candidate["generation_status"] = "generated"
+        self.persist()
+        return True
+
     async def author(self, group, *, automatic=False):
         identifier = group["group_id"]
         # A completed rule checkpoint can precede its queue's done marker.
         # Recover that verified completion without another model reservation.
         if self.completed(identifier):
+            if self.code_first:
+                self.proposal_source = self.attempts[identifier].get("proposal_source", "model")
             return
         group = deepcopy(group)
         self.groups.setdefault(identifier, group)
         record = self.attempts.setdefault(identifier, {"group_id": identifier, "status": "failed", "attempts": [], "calls": []})
         samples = [self.samples[self.aliases[i]] for i in group["case_ids"]]
+        if await self.code_draft(group, samples, record):
+            return
         inputs = {"group": self.legacy._wire_group(group, self.aliases), "samples": samples}
         try:
             observations = authoring_preanalysis(samples)
@@ -356,6 +481,9 @@ class AutoAuthoring:
                     "correcting" if correction else "regenerating" if automatic else "generating", group, feedback, record)
                 proposal = value.model_dump(mode="json")
                 candidate = {**group, "rule": proposal, "content_scope": proposal["content_scope"], "framing": proposal["framing"]}
+                if self.code_first:
+                    candidate["proposal_source"] = "model"
+                    record["proposal_source"] = "model"
                 flags = dict(group.get("format_confirmation") or {"scope": False, "framing": False})
                 if group.get("content_scope") != proposal["content_scope"]:
                     flags["scope"] = False
@@ -376,6 +504,13 @@ class AutoAuthoring:
                 if exc.code != "parser_workbench_context_limit":
                     raise
                 record["stop_reason"] = "nonrepairable"
+                if self.code_first:
+                    # This is a local input check, before reservation or
+                    # transmission. Keep its cause in encrypted group history
+                    # without inventing provider usage or per-case failures.
+                    record["attempts"].append({"attempt": None, "stage": "input_budget",
+                        "operation": "model_input_budget", "code": exc.code,
+                        "proposal_source": "model", "failed_sample_ids": []})
                 self.state["decisions"].append({"parent_group_id": identifier, "reason": "context_budget"})
                 break
             except Exception as exc:
@@ -533,7 +668,9 @@ class AutoAuthoring:
         if self.state["phase"] == "regroup":
             # A model call interrupted after reservation is not silently issued
             # again. Its consumed budget and completed parent drafts survive.
-            if not self.state["regroup_attempted"]:
+            if not self.automatic_enabled:
+                pass
+            elif not self.state["regroup_attempted"]:
                 await self.regroup()
             elif not self.state.get("children"):
                 self.state["decisions"].append({"reason": "regroup_interrupted"})
@@ -584,8 +721,15 @@ async def run(engine, crypto, identifier, owner, profile, key, document, check):
 def prepare_application(session, state, result, job, crypto):
     """Validate the whole replacement before the enclosing transaction commits."""
     request = common._decrypt(crypto, job.request_ciphertext)
-    if (request.get("rule_contract_version") != 6 or request.get("automatic_regroup_policy") != POLICY
-            or result.get("automatic_regroup_policy") != POLICY
+    code_first = request.get("rule_contract_version") == 7
+    automatic_enabled = not code_first or request.get("auto_regroup_failed") is True
+    automatic_policy = POLICY if automatic_enabled else None
+    if (request.get("rule_contract_version") not in (6, 7)
+            or code_first and (request.get("code_first_policy") != CODE_FIRST_POLICY
+                or result.get("code_first_policy") != CODE_FIRST_POLICY
+                or type(request.get("auto_regroup_failed")) is not bool)
+            or request.get("automatic_regroup_policy") != automatic_policy
+            or result.get("automatic_regroup_policy") != automatic_policy
             or result.get("request_hash") != common.digest(request) or state.get("rules_locked")):
         raise ParserVersionError("parser_workbench_frozen_request_mismatch")
     originals = {group["group_id"]: group for group in request["groups"]}
@@ -606,6 +750,10 @@ def prepare_application(session, state, result, job, crypto):
     service.validate_groups(list(all_groups.values()), frozen["cases"], state.get("unclassified_case_ids", []))
     history = result.get("regroup_history") or []
     grouped = {group["group_id"]: group for group in result["groups"]}
+    if not automatic_enabled and (history or removed or set(grouped) != set(originals)
+            or any(group["case_ids"] != originals[identifier]["case_ids"] for identifier, group in grouped.items())
+            or result["_auto_state"].get("regroup_attempted")):
+        raise ParserVersionError("parser_group_partition_required")
     lineage_ids = set()
     if sum(len(plan["children"]) for plan in history) > POLICY["max_new_groups"]:
         raise ParserVersionError("parser_groups_invalid")
@@ -640,14 +788,15 @@ def prepare_application(session, state, result, job, crypto):
                 or any(record["status"] != "passed" or record["source_valid"] is not True for record in records)
                 or result["_auto_state"]["authoring_result_hashes"].get(group["group_id"]) != common.digest(group["rule"])):
             raise ParserVersionError("parser_workbench_frozen_request_mismatch")
-    state["automatic_regrouping"] = {"schema_version": POLICY["version"], "job_id": job.id,
-        "round_count": int(result["_auto_state"]["regroup_attempted"]),
-        "lineage": [{"parent_group_id": plan["parent_group_id"],
-            "child_group_ids": [child["group_id"] for child in plan["children"]],
-            "retained_count": len(plan["retained"]),
-            "moved_count": sum(len(child["case_ids"]) for child in plan["children"])} for plan in history],
-        "stops": [{"group_id": decision.get("parent_group_id"), "code": decision["reason"]}
-                  for decision in result["_auto_state"]["decisions"]]}
+    if automatic_enabled:
+        state["automatic_regrouping"] = {"schema_version": POLICY["version"], "job_id": job.id,
+            "round_count": int(result["_auto_state"]["regroup_attempted"]),
+            "lineage": [{"parent_group_id": plan["parent_group_id"],
+                "child_group_ids": [child["group_id"] for child in plan["children"]],
+                "retained_count": len(plan["retained"]),
+                "moved_count": sum(len(child["case_ids"]) for child in plan["children"])} for plan in history],
+            "stops": [{"group_id": decision.get("parent_group_id"), "code": decision["reason"]}
+                      for decision in result["_auto_state"]["decisions"]]}
     if not history:
         return
     old_confirmation = {key: state.get(key) for key in (

@@ -7,7 +7,8 @@ import { buildSync } from "esbuild";
 import { createElement } from "react";
 import { renderToStaticMarkup } from "react-dom/server";
 import { safeParserAuthoringProgress, currentParserAuthoringProgress, mergeParserLiveJobs, parserJobsStillRunning,
-  parserAuthoringPhaseLabel, parserGenerationFinished, PARSER_AUTO_REGROUP_LIMITS } from "./parserAuthoringProgress.js";
+  parserAuthoringPhaseLabel, parserGenerationFinished, PARSER_AUTO_REGROUP_LIMITS,
+  parserAuthoringAttemptLabel, parserAuthoringCaseReasons, parserAutomaticStopLabel } from "./parserAuthoringProgress.js";
 
 const record = (extra = {}) => ({ schema_version: "parser-authoring-progress-v1", sequence: 2,
   phase: "checking", group_id: "group-a", attempt: 1, total: 3, checked: 2, passed: 1, failed: 1,
@@ -124,4 +125,101 @@ test("model waiting uses a phase label instead of a completed-looking progress b
   const html = renderToStaticMarkup(createElement(component(), { session: session(record({ phase: "regrouping" })) }));
   assert.match(html, /실패한 로그 자동 분리 중/); assert.match(html, /모델 응답 대기 중/);
   assert.doesNotMatch(html, /<progress/);
+});
+
+test("independent matching and recognition reasons remain visible without exposing arbitrary text", () => {
+  const failed = { ...record().cases[1], code: "parser_rule_not_matched", match_code: "parser_prefix_mismatch",
+    extraction_code: "ok", recognition_code: "parser_request_not_qualified", warning_codes: [
+      "request_protocol_not_recognized", "headers_terminator_missing", "escaped_line_endings_not_decoded", "PRIVATE SOURCE"] };
+  const value = safeParserAuthoringProgress(record({ cases: [record().cases[0], failed] }), cases);
+  assert.equal(value.cases[1].match_code, "parser_prefix_mismatch");
+  assert.equal(value.cases[1].recognition_code, "parser_request_not_qualified");
+  assert.equal(value.cases[1].warning_codes.length, 3);
+  const reasons = parserAuthoringCaseReasons(value.cases[1]);
+  assert.equal(reasons.length, 2);
+  assert.match(reasons[0], /식별.*시작 문자열/);
+  assert.match(reasons[1], /구조.*문자로 저장된 줄바꿈/);
+  assert.match(parserAuthoringCaseReasons(value.cases[1], true)[1], /Stored newline notation/);
+  assert.doesNotMatch(JSON.stringify(value), /PRIVATE/);
+});
+
+test("advisory warnings do not label a qualified capture as failed", () => {
+  const successful = { ...record().cases[0], warning_codes: ["request_protocol_not_recognized",
+    "headers_terminator_missing", "capture_http_partial"] };
+  assert.deepEqual(parserAuthoringCaseReasons(successful), []);
+  assert.deepEqual(parserAuthoringCaseReasons({ ...record().cases[1], status: "pending" }), []);
+});
+
+test("old records can explain only the failure code actually retained", () => {
+  const failed = { ...record().cases[1], code: "parser_rule_not_matched" };
+  assert.deepEqual(parserAuthoringCaseReasons(failed), ["식별: 적용 조건이 로그와 맞지 않습니다."]);
+  const missing = safeParserAuthoringProgress(record(), cases).cases[1];
+  assert.equal(Object.hasOwn(missing, "warning_codes"), false);
+  assert.deepEqual(parserAuthoringCaseReasons(missing), ["자세한 실패 이유가 기록되지 않았습니다."]);
+  assert.doesNotMatch(parserAuthoringCaseReasons(missing).join(""), /줄바꿈|HTTP 버전/);
+  const untrusted = safeParserAuthoringProgress(record({ cases: [{ ...failed,
+    match_code: "PRIVATE RULE TEXT", recognition_code: { secret: "PRIVATE" }, warning_codes: ["PRIVATE SOURCE"] }] }), cases);
+  assert.doesNotMatch(JSON.stringify(untrusted), /PRIVATE/);
+  assert.doesNotMatch(parserAuthoringCaseReasons(untrusted.cases[0]).join(""), /PRIVATE/);
+});
+
+test("known structure warnings explain failed recognition without turning missing fields into absence", () => {
+  const failed = { ...record().cases[1], match_status: "matched", recognition_code: "parser_request_not_qualified" };
+  assert.match(parserAuthoringCaseReasons({ ...failed, warning_codes: ["request_line_not_recognized"] })[0], /시작 줄/);
+  assert.match(parserAuthoringCaseReasons({ ...failed, warning_codes: ["request_protocol_not_recognized", "headers_terminator_missing"] })[0], /HTTP 버전과 헤더 경계/);
+  assert.match(parserAuthoringCaseReasons({ ...failed, warning_codes: ["headers_terminator_missing"] })[0], /경계를 찾지 못/);
+});
+
+test("code drafts use no fake model attempt or response wait", () => {
+  const progress = record({ proposal_source: "code", attempt: 0 });
+  const safe = safeParserAuthoringProgress(progress, cases);
+  assert.equal(safe.proposal_source, "code");
+  assert.equal(parserAuthoringAttemptLabel(safe), "코드 초안");
+  assert.equal(parserAuthoringAttemptLabel(safe, true), "Code draft");
+  const html = renderToStaticMarkup(createElement(component(), { session: session(progress) }));
+  assert.match(html, /코드로 만든 규칙 검사 중/); assert.match(html, /코드 초안/);
+  assert.doesNotMatch(html, /모델 응답 대기|시도 0/);
+  assert.equal(parserAuthoringAttemptLabel({ attempt: 2, proposal_source: "model" }), "모델 시도 2");
+  assert.equal(parserAuthoringAttemptLabel({ attempt: 0 }), null);
+  assert.equal(Object.hasOwn(safeParserAuthoringProgress(record({ proposal_source: "PRIVATE" }), cases), "proposal_source"), false);
+});
+
+test("a code-only generation completes the existing detail transition with zero model reservations", () => {
+  const value = session(record({ proposal_source: "code", attempt: 0, phase: "completed" }));
+  value.jobs[0] = { ...value.jobs[0], status: "completed", summary: { call_count: 0, applied_revision: 5,
+    progress: record({ proposal_source: "code", attempt: 0, phase: "completed" }) } };
+  value.groups = [{ group_id: "group-a", rule: {}, generation_status: "generated", proposal_source: "code" }];
+  value.group_attempts = [{ group_id: "group-a", status: "generated", proposal_source: "code", attempts: [
+    { attempt: null, operation: "code_http_draft", stage: "authoring", code: "ok", proposal_source: "code" }] }];
+  assert.equal(parserGenerationFinished(value, { jobId: "job-a", groupIds: ["group-a"], priorAttempts: {} }), true);
+  assert.equal(value.jobs[0].summary.call_count, 0);
+  assert.equal(currentParserAuthoringProgress(value).proposal_source, "code");
+});
+
+test("all backend regroup stop reasons have a visible explanation and unknown reasons stay generic", () => {
+  for (const code of ["context_budget", "rule_limit", "regroup_interrupted"]) {
+    const label = parserAutomaticStopLabel(code);
+    assert.doesNotMatch(label, /기술 기록/);
+    assert.notEqual(label, parserAutomaticStopLabel("PRIVATE SOURCE"));
+    assert.equal(typeof parserAutomaticStopLabel(code, true), "string");
+  }
+  assert.match(parserAutomaticStopLabel("context_budget"), /입력.*한도/);
+  assert.match(parserAutomaticStopLabel("rule_limit"), /규칙 수 한도/);
+  assert.match(parserAutomaticStopLabel("regroup_interrupted"), /중단/);
+  assert.doesNotMatch(parserAutomaticStopLabel("PRIVATE SOURCE"), /PRIVATE/);
+});
+
+test("bounded code attempt history still finishes only for the freshly applied job", () => {
+  const value = session();
+  value.jobs[0] = { ...value.jobs[0], status: "completed", summary: { applied_revision: 5, call_count: 0 } };
+  value.groups = [{ group_id: "group-a", rule: {}, generation_status: "generated", proposal_source: "code" }];
+  value.group_attempts = [{ group_id: "group-a", status: "generated", proposal_source: "code",
+    attempts: Array.from({ length: 30 }, () => ({ operation: "code_http_draft", code: "ok", attempt: null })) }];
+  const pending = { jobId: "job-a", groupIds: ["group-a"], priorAttempts: { "group-a": 30 } };
+  assert.equal(parserGenerationFinished(value, pending), true);
+  value.jobs[0].summary.applied_revision = 4;
+  assert.equal(parserGenerationFinished(value, pending), false);
+  value.jobs[0].summary.applied_revision = 5;
+  value.jobs[0].workbench_id = "other";
+  assert.equal(parserGenerationFinished(value, pending), false);
 });

@@ -14,6 +14,9 @@ from test_parser_capture_layout_versions import layout_bundle
 from test_parser_workbench import PREFIX, login, profile, run, sources
 
 
+pytestmark = pytest.mark.usefixtures("legacy_parser_authoring_contracts")
+
+
 def create(client):
     identifiers = sources(client)
     with client.app.state.session_factory() as db:

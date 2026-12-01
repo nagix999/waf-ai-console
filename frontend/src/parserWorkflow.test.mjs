@@ -60,6 +60,24 @@ test("unsupported diagnostic text is never echoed as a failure reason", () => {
   const result = parserGenerationFailure({ group_attempts: [{ group_id: "g", attempts: [{ issues: [{ type: "PRIVATE_RAW_PROVIDER_TEXT" }] }] }] }, "g");
   assert.doesNotMatch(result.reason, /PRIVATE_RAW_PROVIDER_TEXT/);
 });
+
+test("local input-budget failures explain that no model call or per-log check occurred", () => {
+  const attempt = { attempt: null, stage: "input_budget", operation: "model_input_budget",
+    code: "parser_workbench_context_limit", proposal_source: "model", failed_sample_ids: [] };
+  const value = { groups: [{ group_id: "g", generation_status: "failed", case_ids: ["case-a"] }],
+    group_attempts: [{ group_id: "g", attempts: [attempt] }],
+    workflow_summary: { blockers: [{ code: "generation_failed", group_id: "g", failure_kinds: ["execution"] }] } };
+  const result = parserGenerationFailure(value, "g");
+  assert.equal(result.reason, "입력이 모델의 처리 한도를 초과했습니다. 모델 호출은 실행하지 않았습니다.");
+  assert.match(result.next, /그룹을 더 작게|입력 한도가 큰 모델/);
+  assert.deepEqual(result.failedCaseIds, []);
+  assert.equal(result.attempt.attempt, null);
+  assert.match(parserGenerationFailure(value, "g", true).reason, /No model call was made/);
+  assert.match(parserGenerationFailure(value, "g", true).next, /larger input limit/);
+  // Context errors from another stage cannot claim a request was never sent.
+  value.group_attempts[0].attempts = [{ ...attempt, stage: "response", operation: undefined }];
+  assert.doesNotMatch(parserGenerationFailure(value, "g").reason, /호출은 실행하지 않았습니다/);
+});
 test("four phases distinguish generated, validated, saveable and saved rather than all turning complete", () => {
   const value = session("validation_not_started", "start_validation", { groups_confirmed: true, groups: [{ group_id: "g", rule: {}, generation_status: "generated" }] });
   assert.deepEqual(parserWorkflowPhases(value).map(row => row.state), [2, 2, 1, 0]);

@@ -254,6 +254,42 @@ def registered_vllm_target(client):
 
 
 @pytest.fixture
+def legacy_parser_authoring_contracts(monkeypatch):
+    """Exercise historical model-only jobs after the default admission advances.
+
+    This fixture is explicitly selected by versioned regression modules, never
+    by new code-first tests. Admission/authentication still use the real API;
+    the encrypted job is then frozen as an older queued contract before work.
+    """
+    from app.services import parser_workbench as common
+    from app.services import parser_workbench_jobs_v2 as jobs
+
+    enqueue = jobs.enqueue_job
+
+    def historical(db, crypto, identifier, payload, actor, kind):
+        row = enqueue(db, crypto, identifier, payload, actor, kind)
+        document = common._decrypt(crypto, row.request_ciphertext)
+        if kind != "rule_generation" or document.get("rule_contract_version") != 7:
+            return row
+        automatic = document.get("auto_regroup_failed") is True
+        document["rule_contract_version"] = 6 if automatic else 5
+        document.pop("code_first_policy", None)
+        document.pop("auto_regroup_failed", None)
+        if not automatic:
+            for key in ("automatic_regroup_policy", "workbench_id", "state_group_count"):
+                document.pop(key, None)
+        row.request_ciphertext = crypto.encrypt_text(common.canonical(document))
+        metadata = dict(row.metadata_json)
+        metadata["call_limit"] = len(document["groups"]) + 2 + (8 if automatic else 0)
+        if not automatic:
+            metadata.pop("progress_schema_version", None)
+        row.metadata_json = metadata
+        return row
+
+    monkeypatch.setattr(jobs, "enqueue_job", historical)
+
+
+@pytest.fixture
 def event_payload() -> dict:
     return {
         "event_id": "evt-001",

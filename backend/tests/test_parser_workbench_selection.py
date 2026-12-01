@@ -19,6 +19,9 @@ from test_parser_workbench import PREFIX, login, profile, run, sources
 from test_parser_workbench_v2 import v2_rule
 
 
+pytestmark = pytest.mark.usefixtures("legacy_parser_authoring_contracts")
+
+
 def _frozen(client, session):
     with client.app.state.session_factory() as db:
         frozen, _ = common.documents(db.get(ParserWorkbench, session["id"]), client.app.state.crypto)

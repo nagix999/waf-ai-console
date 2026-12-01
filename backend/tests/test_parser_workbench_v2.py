@@ -14,6 +14,9 @@ from app.services.parser_versions import BASELINE_ID
 from test_parser_workbench import PREFIX, login, profile, proposal, run, sources
 
 
+pytestmark = pytest.mark.usefixtures("legacy_parser_authoring_contracts")
+
+
 def v2_rule(*, scope="http_request", framing=None):
     return {**proposal(), "schema_version": "parser-rule-proposal-v2", "content_scope": scope,
             "framing": framing or {"kind": "none"}}

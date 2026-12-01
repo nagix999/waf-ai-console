@@ -202,11 +202,11 @@ The UI places preview before held-out validation. The validation endpoint can
 also perform those authoring checks directly; it never skips qualification or
 human scope/framing confirmation gates.
 
-Requests without automatic regrouping freeze `rule_contract_version=5` in the
-encrypted request. Contracts 3
-and 4, and older jobs without this field, retain their previous instructions,
-feedback and observation behavior; unknown contract versions fail closed. The
-runtime engine, rule schema and historical artifact hashes are unchanged.
+Earlier model-only requests froze `rule_contract_version=5`, or 6 when automatic
+regrouping was enabled. Contracts 3 through 6 and older jobs without this field
+retain their previous instructions, qualification and execution behavior;
+unknown contract versions fail closed. The runtime engine, rule schema and
+historical artifact hashes are unchanged.
 
 Contract 5 sends bounded per-sample correction feedback rather than only a
 deduplicated list of group-level errors. Condition positions and match coverage
@@ -234,9 +234,9 @@ from repeated unsuccessful correction attempts.
 
 ### Automatic regrouping and live authoring checks
 
-The optional `auto_regroup_failed` authoring request freezes a separate contract
-6. Omitted/false requests retain contract 5 and its original call budget;
-existing queued contracts are not upgraded. The creation dialog explains the
+The optional `auto_regroup_failed` authoring request originally introduced
+contract 6. New generation uses contract 7 as described below, while existing
+queued contracts are not upgraded. The creation dialog explains the
 additional work before the user confirms transmission to the approved internal
 model. Automatic work has one regrouping round, at most five new groups, and
 at most eight additional reserved model calls. Reservations are cumulative,
@@ -274,6 +274,50 @@ or a passed official evaluation. Human scope/framing review, heldout locking
 and expected-value review, candidate saving, official Ground Truth evaluation
 and Production Review remain separate. No DB migration, new runtime dependency
 or public API v3 change is required.
+
+### Code-first HTTP drafts
+
+New v2 rule-generation requests freeze contract 7 and
+`code_first_policy.version=parser-http-code-first-v1`, whether automatic
+regrouping is enabled or disabled. Format grouping remains contract 5. Model
+call limits are unchanged: group count plus two shared corrections, with at
+most eight additional calls when automatic regrouping is enabled. The approved
+internal profile and explicit transfer consent remain required for possible
+model fallback. Model context limits are checked before reserving or sending
+the fallback call, rather than blocking a fully local draft at admission. The
+frozen authoring sample-count and storage-size limits remain in force; an
+oversized unsupported group stops without silently shrinking its inputs.
+
+The server first observes every authoring input and builds a bounded draft for
+an unambiguous regular HTTP capture. It supports a whole raw request or one
+common JSON-string pointer, including a root JSON string. Actual CRLF/LF and
+recognized stored head separators are distinguished explicitly. Matching uses
+request syntax or the JSON pointer, never a sample's changing path, source IP,
+header value or request body. Body-only declarations are not reinterpreted as
+HTTP, and arbitrary HTTP-looking body text does not establish a request.
+
+The complete candidate must pass the existing rule schema and every input's
+matching, extraction, HTTP recognition and original-source mapping checks.
+Incomplete observations, competing request locations, mixed layouts and any
+failed input prevent code adoption for that group. Original inputs remain
+intact and the existing model path handles unsupported groups. Optional hints
+are not treated as complete coverage, and the compiler does not accept only a
+passing subset or silently infer a missing field.
+
+A successful code draft reserves no model call. Its source is recorded as code
+in encrypted work history and live progress, without fabricated model attempt,
+usage or provider output. Changing scope/framing does not inherit an earlier
+human confirmation. Code qualification never approves scope, framing, expected
+values or Production; the same independent validation and promotion path is
+required. This change concerns authoring only and does not rewrite a deployed
+parser or an old analysis snapshot.
+
+Per-input progress also carries bounded fixed matching, extraction and
+recognition codes plus allowlisted structural warnings. The UI explains these
+in plain text, including stored line breaks not interpreted, missing request
+version/boundary and mismatched selection conditions. Missing fields in older
+history remain unrecorded, not reconstructed. Raw values, predicates, free-form
+exceptions and model text are never included in these progress diagnostics.
 
 Before grouping and rule generation, bounded code and fixed HTTP regular
 expressions inspect the already-admitted authoring samples. They distinguish

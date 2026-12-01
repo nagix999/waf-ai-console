@@ -4,7 +4,7 @@ const STATES = {
   groups_unconfirmed: ["로그 그룹 확인 필요", "Confirm log groups", "비슷한 로그끼리 묶였는지 확인한 뒤 파서를 생성하세요.", "Review the groups of similar logs, then generate parsers."],
   grouping_failed: ["로그 그룹을 분류하지 못했습니다", "Log grouping failed", "모델의 그룹 분류 결과를 확인하거나 직접 로그 그룹을 구성하세요.", "Review the grouping failure or organize the logs manually."],
   generation_pending: ["파서 생성이 필요합니다", "Generate the parsers", "아직 생성하지 않은 그룹이 있습니다. 이미 생성된 파서는 보존합니다.", "Some groups do not have a parser yet. Existing parsers are preserved."],
-  generation_running: ["파서를 생성하고 있습니다", "Generating parsers", "현재 모델 작업이 끝나면 그룹별 결과와 다음 작업을 표시합니다.", "Results and the next action will appear when the current model job finishes."],
+  generation_running: ["파서를 생성하고 있습니다", "Generating parsers", "규칙을 만들고 로그에 적용해 확인하고 있습니다. 완료하면 결과와 다음 작업을 표시합니다.", "Rules are being prepared and checked against the logs. Results and the next action will appear when the job finishes."],
   generation_partial: ["일부 그룹의 파서 생성에 실패했습니다", "Some parsers could not be generated", "실패 원인을 확인하세요. 성공한 그룹은 보존되며 선택한 그룹부터 검증할 수 있습니다.", "Review the failed groups. Successful groups are preserved and can be validated separately."],
   generation_failed: ["파서를 생성하지 못했습니다", "Parser generation failed", "규칙 적용 실패와 모델 실행 오류를 구분해 확인하세요. 원인 확인 없이 재생성하지 마세요.", "Check whether rules failed or the model request failed before generating again."],
   scope_confirmation_required: ["수집 범위를 확인하세요", "Confirm the collection scope", "본문만 수집한 로그인지 원문과 실제 수집 방식을 대조해야 합니다.", "Compare the source and collection process before confirming a body-only capture."],
@@ -27,7 +27,7 @@ const STATES = {
 };
 
 const ACTIONS = {
-  confirm_groups: ["그룹 확정 후 파서 생성", "Confirm groups and generate parsers"], group_logs: ["로그 그룹 분류", "Group logs"], generate_rules: ["파서 생성", "Generate parsers"], wait: ["모델 작업 중", "Model job running"],
+  confirm_groups: ["그룹 확정 후 파서 생성", "Confirm groups and generate parsers"], group_logs: ["로그 그룹 분류", "Group logs"], generate_rules: ["파서 생성", "Generate parsers"], wait: ["작업 진행 중", "Job running"],
   review_generation: ["생성 실패 원인 보기", "Review generation failures"], confirm_scope: ["수집 범위 확인", "Confirm collection scope"],
   confirm_framing: ["장비 표시 확인", "Confirm device notation"], start_validation: ["파싱 검증 시작", "Start parsing validation"],
   review_expected: ["미확인 추출값 보기", "Review unconfirmed values"], review_mismatch: ["불일치 결과 보기", "Review mismatches"],
@@ -114,6 +114,8 @@ const FAILURES = {
 
 export function parserGenerationFailure(session, groupId, english = false) {
   const record = session?.group_attempts?.find(row => row.group_id === groupId), attempt = record?.attempts?.at(-1);
+  const inputLimit = attempt?.code === "parser_workbench_context_limit"
+    && attempt.stage === "input_budget" && attempt.operation === "model_input_budget";
   const issue = attempt?.issues?.find(row => Object.hasOwn(FAILURES, row?.type));
   const blocker = session?.workflow_summary?.blockers?.find(row => row.code === "generation_failed" && (row.group_id === groupId || !row.group_id));
   const failureKinds = blocker?.failure_kinds || (blocker?.failure_kind ? [blocker.failure_kind] : []);
@@ -123,9 +125,14 @@ export function parserGenerationFailure(session, groupId, english = false) {
   const group = session?.groups?.find(row => row.group_id === groupId);
   const failedCaseIds = [...new Set(attempt?.failed_sample_ids || [])].filter(id => group?.case_ids?.includes(id));
   const classified = [...new Set(failureKinds)].filter(kind => Object.hasOwn(kinds, kind));
-  const reason = classified.length ? classified.map(kind => kinds[kind][english ? 1 : 0]).join(" ") : issue ? FAILURES[issue.type][english ? 1 : 0]
+  const reason = inputLimit ? english ? "The inputs exceeded the model context limit. No model call was made."
+    : "입력이 모델의 처리 한도를 초과했습니다. 모델 호출은 실행하지 않았습니다."
+    : classified.length ? classified.map(kind => kinds[kind][english ? 1 : 0]).join(" ") : issue ? FAILURES[issue.type][english ? 1 : 0]
     : english ? "The model request or rule validation did not complete. Inspect the recorded stage before trying again." : "모델 실행이나 규칙 검사를 완료하지 못했습니다. 기록된 실패 단계를 먼저 확인하세요.";
-  return { reason, next: stopped
+  return { reason, next: inputLimit
+    ? english ? "Split the group into smaller groups or choose a model with a larger input limit. Successful groups are preserved."
+      : "그룹을 더 작게 나누거나 입력 한도가 큰 모델을 선택하세요. 성공한 그룹은 보존됩니다."
+    : stopped
     ? english ? "The shared correction budget was exhausted. A separate retry keeps the successful groups." : "이번 작업의 교정 기회를 모두 사용했습니다. 성공한 그룹을 보존하고 이 그룹만 다시 요청할 수 있습니다."
     : classified.includes("execution") ? english ? "Review the selected model profile's connection, permissions and validation state before retrying." : "선택한 모델 프로필의 연결, 권한과 검증 상태를 확인한 뒤 다시 요청하세요."
     : classified.includes("model_output") ? english ? "Inspect output-format diagnostics, then regenerate only this group if needed. Successful groups are preserved." : "기술 기록에서 출력 형식 문제를 확인한 뒤 필요하면 이 그룹만 다시 생성하세요. 성공한 그룹은 보존됩니다."

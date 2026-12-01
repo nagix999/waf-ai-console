@@ -12,7 +12,7 @@ from app.services.parser_versions import ParserVersionError, BASELINE_ID
 from app.services.provider_options import CompletionRejected
 from test_parser_workbench import PREFIX, login, sources, profile, proposal, run
 
-pytestmark = pytest.mark.usefixtures("registered_vllm_target")
+pytestmark = pytest.mark.usefixtures("registered_vllm_target", "legacy_parser_authoring_contracts")
 
 
 @pytest.fixture(autouse=True)

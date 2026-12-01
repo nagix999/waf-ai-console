@@ -180,22 +180,21 @@ def enqueue_job(db, crypto, identifier, payload, actor, kind):
     case_map = {alias: identifier for identifier, alias in aliases.items()}
     samples = [{**s, "case_id": aliases[s["case_id"]]} for s in samples]
     automatic = kind == "rule_generation" and getattr(payload, "auto_regroup_failed", False) is True
-    request = {"schema_version": "parser-workbench-job-v2", "rule_contract_version": 6 if automatic else 5,
+    request = {"schema_version": "parser-workbench-job-v2", "rule_contract_version": 7 if kind == "rule_generation" else 5,
         "samples": samples, "groups": groups,
         "case_map": case_map, "baseline_content_hash": frozen["baseline_content_hash"],
         "state_groups_hash": common.digest(state.get("groups", [])), "selected_group_ids": [g["group_id"] for g in groups],
         "unclassified_case_ids": list(state.get("unclassified_case_ids", []))}
-    if automatic:
-        from .parser_auto_authoring import POLICY
-        request.update(automatic_regroup_policy=deepcopy(POLICY), workbench_id=row.id,
-                       state_group_count=len(state.get("groups", [])))
+    if kind == "rule_generation":
+        from .parser_auto_authoring import POLICY, CODE_FIRST_POLICY
+        request.update(automatic_regroup_policy=deepcopy(POLICY) if automatic else None,
+                       auto_regroup_failed=automatic, code_first_policy=deepcopy(CODE_FIRST_POLICY),
+                       workbench_id=row.id, state_group_count=len(state.get("groups", [])))
     if kind == "format_discovery":
         worker._budget(profile, common.canonical({"samples": samples}), HEADER_DISCOVERY_INSTRUCTIONS)
-    else:
-        for group in groups:
-            wire = _wire_group(group, aliases)
-            worker._budget(profile, common.canonical({"group": wire, "samples": [s for s in samples
-                if s["case_id"] in wire["case_ids"]]}), FEEDBACK_RULE_INSTRUCTIONS)
+    # New rule jobs first inspect a local HTTP draft. Only the unsupported
+    # groups need a model input budget, checked by _correction_payload before
+    # reserving or sending that call. Frozen input/count/storage limits remain.
     state.update(validation=None, preview=None, inspection_cache=None)
     if kind == "format_discovery":
         # Preserve old proposals as an encrypted revision rather than lose them.
@@ -211,7 +210,7 @@ def enqueue_job(db, crypto, identifier, payload, actor, kind):
         encryption_key_version=crypto.key_version, created_by=actor,
         metadata_json={"workbench_version": 2, "sample_count": len(samples), "group_count": len(groups), "call_count": 0,
                        "call_limit": 2 if kind == "format_discovery" else len(groups) + 2 + (8 if automatic else 0),
-                       **({"progress_schema_version": "parser-authoring-progress-v1"} if automatic else {})})
+                       **({"progress_schema_version": "parser-authoring-progress-v1"} if kind == "rule_generation" else {})})
     db.add(job)
     db.flush()
     common.audit(db, actor, "enqueue_parser_workbench", row.id, "parser_workbench")
@@ -231,14 +230,18 @@ def validate_frozen_request(document, frozen, state, kind):
     samples = [{**s, "case_id": aliases[s["case_id"]]} for s in expected]
     groups = _groups_for_request(state, kind, document.get("selected_group_ids") if kind == "rule_generation" else None)
     contract = document.get("rule_contract_version")
-    if contract == 6:
-        from .parser_auto_authoring import POLICY
-        if (kind != "rule_generation" or document.get("automatic_regroup_policy") != POLICY
+    if contract in (6, 7):
+        from .parser_auto_authoring import POLICY, CODE_FIRST_POLICY
+        automatic = contract == 6 or document.get("auto_regroup_failed") is True
+        if (kind != "rule_generation"
+                or contract == 7 and (document.get("code_first_policy") != CODE_FIRST_POLICY
+                    or type(document.get("auto_regroup_failed")) is not bool)
+                or document.get("automatic_regroup_policy") != (POLICY if automatic else None)
                 or type(document.get("state_group_count")) is not int
                 or document["state_group_count"] != len(state.get("groups", []))
                 or not isinstance(document.get("workbench_id"), str)):
             raise ParserVersionError("parser_workbench_frozen_request_mismatch")
-    if ((contract is not None and (type(contract) is not int or contract not in {3, 4, 5, 6}))
+    if ((contract is not None and (type(contract) is not int or contract not in {3, 4, 5, 6, 7}))
             or frozen.get("schema_version") != service.SCHEMA or document.get("schema_version") != "parser-workbench-job-v2"
             or document.get("samples") != samples or document.get("case_map") != {alias: i for i, alias in aliases.items()}
             or document.get("groups") != groups or document.get("state_groups_hash") != common.digest(state.get("groups", []))
@@ -265,7 +268,7 @@ def _persist_progress(engine, crypto, identifier, owner, progress):
 
 
 async def run(engine, crypto, identifier, owner, profile, key, document, kind, check):
-    if document.get("rule_contract_version") == 6:
+    if document.get("rule_contract_version") in (6, 7):
         from .parser_auto_authoring import run as automatic_run
         if kind != "rule_generation":
             raise ParserVersionError("parser_workbench_frozen_request_mismatch")
@@ -525,6 +528,10 @@ async def run(engine, crypto, identifier, owner, profile, key, document, kind, c
 
 
 def apply_result(session, state, result, job, crypto):
+    request_contract = common._decrypt(crypto, job.request_ciphertext).get("rule_contract_version")
+    guarded_authoring = request_contract in (6, 7)
+    if guarded_authoring and result.get("kind") != "rule_generation":
+        raise ParserVersionError("parser_workbench_frozen_request_mismatch")
     if result.get("kind") == "format_discovery":
         state.update(groups=result["groups"], unclassified_case_ids=result["unclassified_case_ids"], groups_confirmed=False,
                      group_attempts=[], validation=None, preview=None, selected_group_ids=None)
@@ -532,7 +539,8 @@ def apply_result(session, state, result, job, crypto):
     else:
         groups = {g["group_id"]: g for g in state.get("groups", [])}
         automatic = result.get("automatic_regroup_policy")
-        if automatic is not None:
+        code_first = result.get("code_first_policy")
+        if guarded_authoring or automatic is not None or code_first is not None:
             from .parser_auto_authoring import prepare_application
             prepare_application(session, state, result, job, crypto)
             for identifier in result.get("replaced_group_ids", []):
@@ -559,7 +567,7 @@ def apply_result(session, state, result, job, crypto):
     state["groups"] = service.validate_groups(state["groups"], frozen["cases"], state.get("unclassified_case_ids", []))
     common.store_state(session, crypto, state, status=status)
     job.metadata_json = {**job.metadata_json, "generation_summary": service.generation_summary(state)}
-    if result.get("automatic_regroup_policy") is not None:
+    if guarded_authoring or result.get("automatic_regroup_policy") is not None or result.get("code_first_policy") is not None:
         job.metadata_json = {**job.metadata_json, "applied_revision": session.revision}
     job.result_ciphertext = crypto.encrypt_text(common.canonical(result))
     job.status = "failed" if result.get("failed") else "completed"

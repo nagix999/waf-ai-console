@@ -14,7 +14,7 @@ from app.services.provider_options import CompletionRejected
 from test_parser_workbench import PREFIX, login, profile, proposal, run, sources
 
 
-pytestmark = pytest.mark.usefixtures("registered_vllm_target")
+pytestmark = pytest.mark.usefixtures("registered_vllm_target", "legacy_parser_authoring_contracts")
 
 
 def _session(client, *, body=False):

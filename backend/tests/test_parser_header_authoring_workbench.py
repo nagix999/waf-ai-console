@@ -15,6 +15,9 @@ from test_parser_capture_layout_workbench import confirm, detail
 from test_parser_workbench import PREFIX, login, profile, run, sources
 
 
+pytestmark = pytest.mark.usefixtures("legacy_parser_authoring_contracts")
+
+
 @pytest.mark.parametrize("separator", ["\r\n", r"\r\n", r"\n", " /@/ ", "#015#012"])
 @pytest.mark.parametrize("wrapped", [False, True])
 def test_code_and_regex_candidates_reach_both_models_but_never_confirm_or_activate(

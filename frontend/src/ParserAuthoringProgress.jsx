@@ -3,7 +3,8 @@ import { useConsolePreferences } from "./consolePreferences.jsx";
 import Dialog from "./Dialog.jsx";
 import DataTable from "./DataTable.jsx";
 import Pagination from "./Pagination.jsx";
-import { currentParserAuthoringProgress, parserAuthoringPhaseLabel } from "./parserAuthoringProgress.js";
+import { currentParserAuthoringProgress, parserAuthoringPhaseLabel, parserAuthoringAttemptLabel,
+  parserAuthoringCaseReasons, parserAutomaticStopLabel } from "./parserAuthoringProgress.js";
 import "./parserAuthoringProgress.css";
 
 export default function ParserAuthoringProgress({ session, onSelectCase, open: controlledOpen, onOpenChange }) {
@@ -17,19 +18,14 @@ export default function ParserAuthoringProgress({ session, onSelectCase, open: c
   const rows = progress.cases.filter(item => !failedOnly || item.status === "failed");
   const page = Math.min(offset, Math.max(0, Math.ceil(rows.length / 10) - 1) * 10);
   const checking = ["checking", "rechecking"].includes(progress.phase);
-  const waiting = progress.running && ["pending", "generating", "correcting", "regrouping", "regenerating"].includes(progress.phase);
+  const waiting = progress.proposal_source !== "code" && progress.running
+    && ["pending", "generating", "correcting", "regrouping", "regenerating"].includes(progress.phase);
   const finished = ["completed", "partial", "failed"].includes(progress.phase);
   const regrouping = session.automatic_regrouping?.job_id === progress.job_id ? session.automatic_regrouping : null;
   const lineage = Array.isArray(regrouping?.lineage) ? regrouping.lineage : [];
   const newGroupCount = new Set(lineage.flatMap(item => Array.isArray(item.child_group_ids) ? item.child_group_ids : [])).size;
-  const stopWords = {
-    replacement_requires_review: ["기존 규칙을 교체할 후계 그룹 확인이 필요해 자동 분리를 멈췄습니다.", "Automatic regrouping stopped because the successor to an existing rule needs review."],
-    no_structural_change: ["새 그룹으로 나눌 구조 차이를 찾지 못했습니다.", "No structural difference was found for a new group."],
-    group_limit: ["그룹 수 한도에 도달했습니다.", "The group limit was reached."],
-    invalid_regroup_proposal: ["재분류 결과가 로그 배정 조건을 충족하지 못했습니다.", "The regrouping proposal did not satisfy the log partition requirements."],
-    regroup_request_failed: ["자동 분리 요청을 완료하지 못했습니다.", "The automatic regrouping request did not complete."],
-    input_budget: ["모델 입력 한도를 넘어 자동 분리를 진행하지 못했습니다.", "The model input limit prevented automatic regrouping."],
-  };
+  const phaseLabel = parserAuthoringPhaseLabel(progress.phase, english, progress.proposal_source);
+  const attemptLabel = parserAuthoringAttemptLabel(progress, english);
   const status = value => finished && ["pending", "checking"].includes(value) ? w("검사 안 됨", "Not checked")
     : ({ passed: w("적용 성공", "Applied"), failed: w("적용 실패", "Failed"), checking: w("검사 중", "Checking"), pending: w("대기", "Pending") })[value];
   const stage = (item, key, good) => ["pending", "checking"].includes(item.status) && item[key] === "unknown" ? "—"
@@ -39,8 +35,8 @@ export default function ParserAuthoringProgress({ session, onSelectCase, open: c
   return <>
     <section className="pw-live-progress" aria-label={w("규칙 생성과 적용 진행", "Rule authoring and inspection progress")} data-phase={progress.phase}>
       <div className="pw-live-phase"><span className={progress.running ? "pw-live-dot is-running" : "pw-live-dot"} aria-hidden="true" />
-        <strong>{parserAuthoringPhaseLabel(progress.phase, english)}</strong>
-        {progress.attempt > 0 && <span>{w(`시도 ${progress.attempt}`, `Attempt ${progress.attempt}`)}</span>}
+        <strong>{phaseLabel}</strong>
+        {attemptLabel && <span>{attemptLabel}</span>}
         {progress.group_id && <span className="pw-live-group">{group?.name || w("자동 분리한 그룹", "Automatically split group")}</span>}
       </div>
       <div className="pw-live-stats">{waiting ? <span>{progress.phase === "pending" ? w("작업 시작 대기 중", "Waiting for the job to start") : w("모델 응답 대기 중", "Waiting for the model")}</span>
@@ -51,14 +47,18 @@ export default function ParserAuthoringProgress({ session, onSelectCase, open: c
         <button type="button" className="text-button" onClick={() => setOpen(true)}>{w("문항별 진행 보기", "View per-log progress")}</button>
       </div>
       <div className="pw-live-meter">{checking && progress.total > 0 && <progress max={progress.total} value={progress.checked} aria-label={w("현재 시도의 규칙 검사 진행", "Rule inspection in this attempt")} />}</div>
-      <span className="sr-only" role="status">{parserAuthoringPhaseLabel(progress.phase, english)}</span>
+      <span className="sr-only" role="status">{phaseLabel}</span>
     </section>
     <Dialog open={open} title={w("문항별 규칙 검사", "Rule checks by log")} onClose={() => setOpen(false)} className="parser-dialog pw-live-dialog">
-      <div className="pw-live-dialog-heading"><strong>{parserAuthoringPhaseLabel(progress.phase, english)}</strong><span>{w(`시도 ${progress.attempt || 0} / 검사 ${progress.checked}/${progress.total}`, `Attempt ${progress.attempt || 0} / checked ${progress.checked}/${progress.total}`)}</span>
+      <div className="pw-live-dialog-heading"><strong>{phaseLabel}</strong><span>{[attemptLabel,
+        w(`검사 ${progress.checked}/${progress.total}`, `Checked ${progress.checked}/${progress.total}`)].filter(Boolean).join(" / ")}</span>
         <label className="checkbox-row"><input type="checkbox" checked={failedOnly} onChange={event => { setFailedOnly(event.target.checked); setOffset(0); }} />{w("실패한 로그만", "Failed logs only")}</label></div>
       <DataTable label={w("규칙 적용 결과", "Rule application results")} data={rows.slice(page, page + 10)} getRowId={item => item.case_id} columns={[
-        { id: "log", header: w("로그", "Log"), width: 300, render: item => <button type="button" className="text-button" disabled={!onSelectCase} onClick={() => { setOpen(false); onSelectCase?.(item.case_id); }}>{label(item)}</button> },
-        { id: "status", header: w("결과", "Result"), render: item => <span className="pw-live-result" data-result={item.status}>{status(item.status)}</span> },
+        { id: "log", header: w("로그", "Log"), width: 240, render: item => <button type="button" className="text-button" disabled={!onSelectCase} onClick={() => { setOpen(false); onSelectCase?.(item.case_id); }}>{label(item)}</button> },
+        { id: "status", header: w("결과 / 이유", "Result / reason"), width: 320, render: item => <div className="pw-live-result-detail">
+          <span className="pw-live-result" data-result={item.status}>{status(item.status)}</span>
+          {parserAuthoringCaseReasons(item, english).map(reason => <small key={reason}>{reason}</small>)}
+        </div> },
         { id: "match", header: w("식별", "Matching"), render: item => stage(item, "match_status", ["matched"]) },
         { id: "extract", header: w("추출", "Extraction"), render: item => stage(item, "extraction_status", ["success"]) },
         { id: "recognition", header: w("구조 인식", "Recognition"), render: item => stage(item, "recognition_status", ["qualified"]) },
@@ -71,9 +71,9 @@ export default function ParserAuthoringProgress({ session, onSelectCase, open: c
         <ul>{lineage.map((item, index) => <li key={`${item.parent_group_id}:${index}`}>
           <strong>{session.groups?.find(group => group.group_id === item.parent_group_id)?.name || w("기존 그룹", "Original group")}</strong>
           <span>{w(`로그 ${item.moved_count}건 이동 / 새 그룹 ${item.child_group_ids?.length || 0}개`, `${item.moved_count} logs moved / ${item.child_group_ids?.length || 0} new groups`)}</span>
-        </li>)}{(Array.isArray(regrouping.stops) ? regrouping.stops : []).filter(item => Object.hasOwn(stopWords, item.code)).map((item, index) => <li key={`${item.code}:${index}`}>
+        </li>)}{(Array.isArray(regrouping.stops) ? regrouping.stops : []).map((item, index) => <li key={`${item.code}:${index}`}>
           <strong>{item.group_id ? session.groups?.find(group => group.group_id === item.group_id)?.name || w("기존 그룹", "Original group") : w("전체 작업", "Overall work")}</strong>
-          <span>{w(...stopWords[item.code])}</span>
+          <span>{parserAutomaticStopLabel(item.code, english)}</span>
         </li>)}</ul>
         {lineage.length > 0 && <p>{w("변경한 그룹의 수집 범위와 장비 표시는 다시 확인해야 합니다.", "Review collection scope and device notation for changed groups.")}</p>}
       </section>}

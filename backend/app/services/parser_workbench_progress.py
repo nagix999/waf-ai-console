@@ -23,6 +23,15 @@ CODES = RULE_CODES | frozenset({"ok", "pending", "checking", "unrecorded_error",
     "parser_rule_qualified", "parser_rule_not_matched", "parser_request_not_qualified",
     "parser_prefix_mismatch", "parser_json_value_mismatch", "parser_json_string_missing",
     "parser_match_condition_failed", "parser_source_encoding_invalid", "parser_rule_source_limit"})
+WARNING_CODES = frozenset({
+    "request_protocol_not_recognized", "headers_terminator_missing",
+    "request_line_not_recognized", "request_target_not_recognized",
+    "escaped_line_endings_not_decoded", "header_line_not_recognized",
+    "capture_serialization_unverified", "capture_line_endings_ambiguous",
+    "capture_extracted_not_wire_format", "capture_http_partial", "capture_body_only",
+    "capture_inspection_limit",
+})
+DIAGNOSTIC_FIELDS = ("match_code", "extraction_code", "recognition_code")
 _IDENTIFIER = re.compile(r"^[a-zA-Z0-9_-]{1,36}$")
 REGROUP_VERSION = "parser-auto-regroup-v1"
 REGROUP_STOPS = frozenset({"replacement_requires_review", "no_structural_change", "group_limit",
@@ -124,8 +133,19 @@ def project_progress(value, authoring_case_ids):
             return None
         raw_code = row.get("code", "pending" if status == "pending" else "checking" if status == "checking" else "unrecorded_error")
         code = raw_code if isinstance(raw_code, str) and raw_code in CODES else "unrecorded_error"
-        cases.append({"case_id": identifier, "status": status, **fields,
-            "source_valid": row.get("source_valid", False), "code": code})
+        projected = {"case_id": identifier, "status": status, **fields,
+            "source_valid": row.get("source_valid", False), "code": code}
+        # Old records do not gain invented diagnoses. New records may explain
+        # independent stage failures, using fixed codes rather than raw values.
+        for key in DIAGNOSTIC_FIELDS:
+            if key in row:
+                stage_code = row[key]
+                projected[key] = stage_code if isinstance(stage_code, str) and stage_code in CODES else "unrecorded_error"
+        if isinstance(row.get("warning_codes"), list):
+            projected["warning_codes"] = list(dict.fromkeys(
+                warning for warning in row["warning_codes"][:12]
+                if isinstance(warning, str) and warning in WARNING_CODES))
+        cases.append(projected)
         seen.add(identifier)
     # Counts may summarize a prefix of the current pass. They may not claim
     # fewer successes/failures than the visible per-case records establish.
@@ -134,6 +154,9 @@ def project_progress(value, authoring_case_ids):
         return None
     result = {"schema_version": VERSION, "sequence": value["sequence"], "phase": value["phase"],
         **counts, "cases": cases}
+    proposal_source = value.get("proposal_source")
+    if isinstance(proposal_source, str) and proposal_source in {"code", "model"}:
+        result["proposal_source"] = proposal_source
     if value.get("group_id") is not None:
         if not _identifier(value["group_id"]):
             return None

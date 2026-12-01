@@ -14,7 +14,9 @@
 .pw-live-meter progress::-webkit-progress-bar { background: var(--raised); border-radius: 3px; }
 .pw-live-meter progress::-webkit-progress-value { background: var(--accent); border-radius: 3px; }
 .pw-live-meter progress::-moz-progress-bar { background: var(--accent); border-radius: 3px; }
-.pw-live-dialog { max-width: 980px; }
+.pw-live-dialog { max-width: 1120px; }
+.pw-live-result-detail { display: grid; gap: 4px; }
+.pw-live-result-detail small { display: block; color: var(--muted); font-size: 11px; line-height: 1.6; }
 .pw-live-dialog-heading { display: flex; flex-wrap: wrap; align-items: center; gap: 8px 16px; margin-bottom: 12px; }
 .pw-live-dialog-heading > span { color: var(--muted); font-size: 12px; }
 .pw-live-dialog-heading > label { margin-left: auto; font-size: 12px; }

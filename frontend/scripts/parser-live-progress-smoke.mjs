@@ -8,14 +8,25 @@ import { build } from "esbuild";
 import { parserWorkbenchV2Fixture } from "./parser-workbench-v2-fixture.mjs";
 
 const output = mkdtempSync(join(tmpdir(), "waf-parser-live-progress-"));
-const source = JSON.stringify({ message: "Synthetic source", padding: "원문 위치 보존😀 ".repeat(1400) }, null, 2);
-const offlineApi = parserWorkbenchV2Fixture({ partial: true, progress: true })
+const codeFirst = process.argv.includes("--code-first");
+const source = codeFirst ? "GET /health HTTP/1.1\r\nHost: example.invalid\r\n\r\n" + "Synthetic body ".repeat(1600)
+  : JSON.stringify({ message: "Synthetic source", padding: "원문 위치 보존😀 ".repeat(1400) }, null, 2);
+const offlineApi = parserWorkbenchV2Fixture({ partial: !codeFirst, progress: true, codeFirst })
   .replace("export async function request(path,options={})", "async function originalProgressRequest(path,options={})") + `
+const codeFirstSmoke=${JSON.stringify(codeFirst)};
+if(codeFirstSmoke)v2Cases.splice(0,v2Cases.length,...v2Cases.filter(c=>[id(654),id(657)].includes(c.case_id)));
 v2Cases[0].raw_payload=${JSON.stringify(source)};
 window.__PARSER_PROGRESS_READS=[];
 export async function request(path,options={}){
  if(!options.method||options.method==='GET')window.__PARSER_PROGRESS_READS.push(path);
- return originalProgressRequest(path,options);
+ const result=await originalProgressRequest(path,options);
+ if(codeFirstSmoke&&path.endsWith('/sessions')&&options.method==='POST'){
+  wb.session.split_summary={authoring_count:1,holdout_count:1};return v2Read();
+ }
+ if(codeFirstSmoke&&path.endsWith('/discover')){
+  wb.session.groups=wb.session.groups.filter(g=>g.group_id==='http');wb.session.unclassified_case_ids=[];return v2Read();
+ }
+ return result;
 }
 `;
 const bundle = await build({
@@ -82,6 +93,28 @@ try {
   assert.equal(await raw().evaluate(node => node.scrollTop), position, "Progress polling preserves the source reader and scroll");
   assert.equal(await page.evaluate(() => window.__PARSER_PROGRESS_READS.filter(path => /\/sessions\/[^/]+$/.test(path)).length), initialDetailReads,
     "Active polling fetches lightweight jobs without rereading the raw session");
+  if (codeFirst) {
+    await progress().getByRole("button", { name: "문항별 진행 보기", exact: true }).click();
+    const outcomes = page.getByRole("dialog", { name: "문항별 규칙 검사", exact: true });
+    await outcomes.waitFor();
+    assert.match(await outcomes.innerText(), /코드 초안/);
+    assert.doesNotMatch(await outcomes.innerText(), /모델 시도|시도 0|모델 응답 대기/);
+    await page.evaluate(() => fixture.workbench.advanceParserProgress());
+    await page.waitForFunction(() => document.querySelector(".pw-live-progress")?.dataset.phase === "completed");
+    await outcomes.waitFor();
+    assert.match(await outcomes.innerText(), /적용 성공/);
+    assert.equal(await page.evaluate(() => fixture.workbench.session.jobs.find(job => job.kind === 'rule_generation').summary.call_count), 0);
+    assert.equal(await raw().evaluate(node => node.scrollTop), position);
+    const codePath = join(output, "parser-code-first-Light-KR-1600.png");
+    await page.screenshot({ path: codePath, fullPage: true, animations: "disabled" }); screenshots.push(codePath);
+    await page.keyboard.press("Escape"); await outcomes.waitFor({ state: "hidden" });
+    await page.locator(".pw-focus-review").waitFor();
+    assert.equal(await page.evaluate(() => fixture.workbench.session.rules_locked), false,
+      "Code-generated drafts still require human review and heldout verification");
+    assert.deepEqual(errors, []); assert.deepEqual(external, []);
+    console.log(JSON.stringify({ output, screenshots, errors, externalTraffic: external.length,
+      checks: "actual React; synthetic HTTP-only dataset; explicit consent; code draft source with zero model calls; per-log success; source scroll preserved; terminal modal retained; next review opens after close; human/heldout gate retained; no real model/database/network" }));
+  } else {
   await page.evaluate(() => fixture.workbench.advanceParserProgress());
   await progress().getByText("실패 1", { exact: true }).waitFor();
   for (const width of [1600, 1366]) {
@@ -97,6 +130,11 @@ try {
   const outcomes = () => page.getByRole("dialog", { name: "문항별 규칙 검사", exact: true });
   await outcomes().waitFor();
   assert.doesNotMatch(await outcomes().innerText(), /HELDOUT_SECRET|별도 본문 검증|별도 HTTP 검증/);
+  assert.match(await outcomes().innerText(), /시작 문자열이 원문과 다릅니다/);
+  assert.match(await outcomes().innerText(), /문자로 저장된 줄바꿈을 해석하지 못했습니다/,
+    "Matching and stored-newline recognition failures are explained independently");
+  const reasonsPath = join(output, "parser-live-reasons-Light-KR-1600.png");
+  await page.screenshot({ path: reasonsPath, fullPage: true, animations: "disabled" }); screenshots.push(reasonsPath);
   await outcomes().getByRole("button", { name: "/@/로 끝나는 실제 값", exact: true }).click();
   await outcomes().waitFor({ state: "hidden" });
   assert.equal(await raw().textContent(), "literal text /@/", "A result opens its actual frozen authoring source");
@@ -119,6 +157,7 @@ try {
   assert.deepEqual(errors, []); assert.deepEqual(external, []);
   console.log(JSON.stringify({ output, screenshots, errors, externalTraffic: external.length,
     checks: "actual React; explicit internal transfer consent; automatic regroup policy disclosed; progress changes on jobs polling; source text/selection/scroll retained; no active raw-session reread; per-log source links; no heldout exposure; terminal results do not close an open modal; final snapshot survives a pure preview; desktop containment; no real model, database or network" }));
+  }
 } catch (error) {
   await page?.screenshot({ path: join(output, "failure.png"), fullPage: true });
   console.error(JSON.stringify({ output, failureScreenshot: join(output, "failure.png") })); throw error;
