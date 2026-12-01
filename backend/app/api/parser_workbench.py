@@ -84,6 +84,7 @@ class JobCreate(Revision):
     profile_id: str = Field(min_length=1, max_length=36)
     internal_data_confirmed: StrictBool
     group_ids: list[str] | None = Field(default=None, min_length=1, max_length=20)
+    auto_regroup_failed: StrictBool = False
 
     @model_validator(mode="after")
     def confirmed(self):
@@ -217,6 +218,8 @@ def detail(identifier: str, request: Request, db: DbSession, principal: Admin):
 @router.post("/sessions/{identifier}/discover", status_code=202)
 def discover(identifier: str, payload: JobCreate, request: Request, db: DbSession, principal: Admin):
     with errors(db):
+        if payload.auto_regroup_failed:
+            raise service.ParserVersionError("parser_workbench_auto_regroup_not_supported", 422)
         row = enqueue_job(db, request.app.state.crypto, identifier, payload, _actor(principal), "format_discovery")
         result = service.job_summary(row)
         db.commit()
@@ -250,6 +253,8 @@ def group_confirmation(identifier: str, group_id: str, payload: GroupConfirmatio
 @router.post("/sessions/{identifier}/generate", status_code=202)
 def generate(identifier: str, payload: JobCreate, request: Request, db: DbSession, principal: Admin):
     with errors(db):
+        if payload.auto_regroup_failed and _service(db, request.app.state.crypto, identifier) is service:
+            raise service.ParserVersionError("parser_workbench_auto_regroup_not_supported", 422)
         row = enqueue_job(db, request.app.state.crypto, identifier, payload, _actor(principal), "rule_generation")
         result = service.job_summary(row)
         db.commit()
@@ -312,9 +317,17 @@ def rule_detail(version_id: str, rule_id: str, request: Request, db: DbSession, 
 @router.get("/sessions/{identifier}/jobs")
 def jobs(identifier: str, request: Request, db: DbSession, principal: Admin):
     with errors(db):
-        service.get_session(db, identifier)
-        items = [service.job_summary(row) for row in db.scalars(select(ParserWorkbenchJob)
-            .where(ParserWorkbenchJob.workbench_id == identifier).order_by(ParserWorkbenchJob.created_at, ParserWorkbenchJob.id))]
+        workbench = service.get_session(db, identifier)
+        rows = list(db.scalars(select(ParserWorkbenchJob)
+            .where(ParserWorkbenchJob.workbench_id == identifier).order_by(ParserWorkbenchJob.created_at, ParserWorkbenchJob.id)))
+        latest = rows[-1] if rows else None
+        authoring_ids = None
+        from ..services.parser_workbench_progress import progress_job_is_current
+        if latest is not None and progress_job_is_current(latest, workbench.revision):
+            frozen = service._decrypt(request.app.state.crypto, workbench.input_ciphertext)
+            authoring_ids = {case["case_id"] for case in frozen.get("cases", []) if case.get("role") == "authoring"}
+        items = [service.job_summary(row, crypto=request.app.state.crypto if row is latest else None,
+            current_revision=workbench.revision, authoring_case_ids=authoring_ids) for row in rows]
         service.audit(db, _actor(principal), "list_parser_workbench_jobs", identifier, "parser_workbench")
         db.commit()
         return {"items": items}

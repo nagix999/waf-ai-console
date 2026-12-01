@@ -385,6 +385,8 @@ def confirm_groups(db, crypto, identifier, payload, actor):
         _preserve_group_generation(group, prior)
     state.update(groups=groups, unclassified_case_ids=list(payload.unclassified_case_ids), groups_confirmed=True,
         groups_confirmed_by=actor, groups_confirmed_at=utcnow().isoformat(), validation=None, preview=None, inspection_cache=None)
+    if "groups_confirmation_source" in state:
+        state["groups_confirmation_source"] = "human"
     if (state.get("selected_group_ids") is not None
             and not set(state["selected_group_ids"]) <= {group["group_id"] for group in groups}):
         # Removing/renaming a format requires a fresh explicit selection before
@@ -554,6 +556,8 @@ def _case_preview(case, bundle, baseline, crypto, expectations, groups):
 
 
 def preview_session(db, crypto, identifier, payload, actor):
+    from .parser_workbench_progress import progress_for_job
+
     row = old.edit_session(db, identifier, payload.expected_revision)
     frozen, state = old.documents(row, crypto)
     if state.get("rules_locked"):
@@ -561,6 +565,16 @@ def preview_session(db, crypto, identifier, payload, actor):
     groups = [g for g in _selected_groups(state) if g.get("rule")]
     if not groups:
         raise ParserVersionError("parser_generated_rules_required")
+    latest = db.scalar(select(ParserWorkbenchJob).where(ParserWorkbenchJob.workbench_id == row.id)
+        .order_by(ParserWorkbenchJob.created_at.desc(), ParserWorkbenchJob.id.desc()).limit(1))
+    preserve_progress = bool(latest and latest.status in {"completed", "failed"} and progress_for_job(
+        latest, crypto, current_revision=row.revision,
+        authoring_case_ids={case["case_id"] for case in frozen["cases"] if case["role"] == "authoring"}))
+    # A preview records a derived inspection only. Carry the last generation
+    # view across this one mutation, never across a rule/selection/source edit.
+    before = ((row.input_ciphertext, row.baseline_version_id,
+        digest(state.get("groups", [])), digest(state.get("selected_group_ids")),
+        digest(state.get("expectations", []))) if preserve_progress else None)
     baseline = get_version(db, row.baseline_version_id)
     bundle = candidate_bundle({**state, "groups": groups}, baseline, crypto)
     expectations = {i["case_id"]: i["fields"] for i in state.get("expectations", [])}
@@ -570,6 +584,10 @@ def preview_session(db, crypto, identifier, payload, actor):
         "created_by": actor, "created_at": utcnow().isoformat()}
     state["inspection_cache"] = None
     old.store_state(row, crypto, state)
+    if preserve_progress and before == (row.input_ciphertext, row.baseline_version_id,
+            digest(state.get("groups", [])), digest(state.get("selected_group_ids")),
+            digest(state.get("expectations", []))):
+        latest.metadata_json = {**latest.metadata_json, "progress_view_revision": row.revision}
     audit(db, actor, "preview_parser_authoring", row.id, "parser_workbench")
     return row
 
@@ -724,6 +742,10 @@ def save_candidate(db, crypto, identifier, payload, actor):
 
 
 def session_detail(db, crypto, identifier, actor):
+    from ..models import ParserConfiguration
+    from .parser_workflow import build_workflow_summary, validation_is_current
+    from .parser_workbench_progress import project_automatic_regrouping
+
     row = old.get_session(db, identifier)
     frozen, state = old.documents(row, crypto)
     baseline = get_version(db, row.baseline_version_id)
@@ -755,6 +777,26 @@ def session_detail(db, crypto, identifier, actor):
         prior = {a["group_id"]: a for a in group_attempts}
         prior.update({a["group_id"]: a for a in progress.get("group_attempts", [])})
         group_attempts = list(prior.values())
+    current_validation = False
+    try:
+        current_validation = bool(validation and _ready_rules(state) and validation_is_current(
+            state, frozen, baseline.content_hash, digest(candidate_bundle(state, baseline, crypto))))
+    except (ParserVersionError, ValueError):
+        # A stale/invalid candidate must block saving, never block the audited
+        # detail needed to understand and improve that workbench.
+        pass
+    candidate = db.get(ParserVersion, row.candidate_version_id) if row.candidate_version_id else None
+    configuration = db.get(ParserConfiguration, 1)
+    saved_current = bool(candidate and current_validation and validation.get("summary", {}).get("ready")
+        and row.metadata_json.get("review_revision") == row.revision
+        and candidate.content_hash == row.metadata_json.get("candidate_content_hash")
+        == validation.get("summary", {}).get("candidate_content_hash"))
+    workflow = build_workflow_summary(row, frozen, state, jobs, current_validation=current_validation,
+        saved_current=saved_current,
+        production_applied=(configuration.active_version_id == candidate.id if candidate and configuration
+                            else False if not candidate else None),
+        compare_fields=_compare_fields, group_attempts=group_attempts)
+    authoring_ids = {case["case_id"] for case in frozen["cases"] if case["role"] == "authoring"}
     audit(db, actor, "view_parser_workbench_raw", row.id, "parser_workbench")
     return {"id": row.id, "name": row.name, "status": row.status, "revision": row.revision, "workbench_version": 2,
         "normalization_contract": deepcopy(NORMALIZATION_CONTRACT), "baseline_version_id": row.baseline_version_id,
@@ -764,6 +806,9 @@ def session_detail(db, crypto, identifier, actor):
         "groups": state.get("groups", []), "groups_confirmed": bool(state.get("groups_confirmed")),
         "selected_group_ids": state.get("selected_group_ids"), "selection_summary": selection_summary(state),
         "generation_summary": generation_summary(state),
+        "automatic_regrouping": project_automatic_regrouping(state.get("automatic_regrouping"),
+            membership_is_automatic=state.get("groups_confirmation_source") == "automatic_regroup"),
+        "workflow_summary": workflow,
         "improvement_context": ({key: value for key, value in frozen["improvement_context"].items()
                                  if key != "excluded_holdout_family_ids"}
                                 if frozen.get("improvement_context") else None),
@@ -772,7 +817,9 @@ def session_detail(db, crypto, identifier, actor):
         "preview": state.get("preview"), "rules_locked": bool(state.get("rules_locked")),
         "holdout_revealed": bool(state.get("rules_locked")), "expectations": state.get("expectations", []),
         "validation_summary": validation.get("summary"), "cases": cases,
-        "jobs": [old.job_summary(j) for j in jobs]}
+        "jobs": [old.job_summary(j, crypto=crypto if j is latest else None,
+            current_revision=row.revision,
+            authoring_case_ids=authoring_ids) for j in jobs]}
 
 
 def rule_detail(db, crypto, version_id, rule_id, actor):

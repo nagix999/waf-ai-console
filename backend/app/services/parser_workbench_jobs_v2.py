@@ -24,7 +24,8 @@ from .parser_authoring_preanalysis import authoring_preanalysis
 from .parser_jobs import approved_profile, safe_failure
 from .parser_rule_engine_v4 import ParserRuleError, inspect_rule, validate_bundle
 from .parser_versions import ParserVersionError
-from .parser_workbench_diagnostics import WorkbenchOutputError, output_error
+from .parser_workbench_diagnostics import RULE_CODES, WorkbenchOutputError, output_error
+from .parser_match_diagnostics import diagnose_rule_match, summarize_rule_match
 from .test_runs import write_lock
 from .vllm_profiles import profile_fingerprint
 
@@ -80,6 +81,7 @@ HEADER_DISCOVERY_INSTRUCTIONS = LAYOUT_DISCOVERY_INSTRUCTIONS.replace(
     "이 작업에서 /@/는 장비의 수집 표기다.",
     "/@/는 장비의 수집 표기 후보이며 실제 역할은 원문 위치와 구조로 확인한다.",
 ) + HEADER_LAYOUT_GUIDANCE
+
 HEADER_RULE_INSTRUCTIONS = LAYOUT_RULE_INSTRUCTIONS.replace(
     "/@/는 이 작업의 장비 수집 표기다.",
     "/@/는 장비의 수집 표기 후보이며 실제 역할은 원문 위치와 구조로 확인한다.",
@@ -87,6 +89,37 @@ HEADER_RULE_INSTRUCTIONS = LAYOUT_RULE_INSTRUCTIONS.replace(
     "같은 /@/가 두 역할이면 두 값 모두 /@/다.",
     "같은 표기가 두 역할이면 각각 원문과 정확히 같은 문자열을 적고 앞뒤 공백도 보존한다.",
 ) + HEADER_LAYOUT_GUIDANCE
+
+FEEDBACK_RULE_INSTRUCTIONS = HEADER_RULE_INSTRUCTIONS + """
+교정의 case_checks는 실패 문항별 식별/추출/구조 인식 결과이고 match_checks/match_coverage는 조건별 검사 결과다. 식별 실패와 추출 실패를 따로 고친다. warning_codes와 content_scope를 대조해 HTTP 일부/본문 전용 가능성을 검토하되, 보이지 않는 메서드/버전/헤더를 만들거나 사람의 수집 범위 확인을 대신하지 않는다. 이 피드백 항목을 출력 키로 추가하지 않는다.
+"""
+
+# Fixed structural warning codes only. Raw parsed fields and model text never
+# enter explanatory records or ordinary plaintext attempt metadata.
+AUTHORING_WARNING_CODES = frozenset({
+    "request_protocol_not_recognized", "headers_terminator_missing",
+    "request_line_not_recognized", "escaped_line_endings_not_decoded",
+    "header_line_not_recognized", "request_target_not_recognized",
+    "capture_serialization_unverified", "capture_http_partial", "capture_body_only",
+})
+
+
+def _authoring_case_check(sample_id, diagnostic):
+    parsed = diagnostic.get("parsed") or {}
+    statuses = {"matched", "not_matched", "error", "success", "failed", "qualified"}
+    code = diagnostic["recognition"]["code"]
+    safe_code = code if code in RULE_CODES | {
+        "parser_request_not_qualified", "parser_rule_qualified",
+        "parser_source_encoding_invalid", "parser_rule_source_limit"} else "parser_request_not_qualified"
+    return {"sample_id": sample_id, "match_status": diagnostic["match"]["status"] if diagnostic["match"]["status"] in statuses else "unknown",
+        "extraction_status": diagnostic["extraction"]["status"] if diagnostic["extraction"]["status"] in statuses else "unknown",
+        "recognition_status": diagnostic["recognition"]["status"] if diagnostic["recognition"]["status"] in statuses else "unknown",
+        "recognition_code": safe_code,
+        "source_valid": diagnostic["source"]["valid"] is True,
+        "content_scope": diagnostic.get("content_scope") if diagnostic.get("content_scope") in {"http_request", "http_partial", "body_only"} else None,
+        "parse_status": parsed.get("parse_status") if parsed.get("parse_status") in {"success", "partial", "failed"} else None,
+        "warning_codes": list(dict.fromkeys(code for code in parsed.get("warnings", [])
+                                            if isinstance(code, str) and code in AUTHORING_WARNING_CODES))[:12]}
 
 
 class DiscoveredGroup(BaseModel):
@@ -146,18 +179,23 @@ def enqueue_job(db, crypto, identifier, payload, actor, kind):
     aliases = {s["case_id"]: f"c{i + 1:03d}" for i, s in enumerate(samples)}
     case_map = {alias: identifier for identifier, alias in aliases.items()}
     samples = [{**s, "case_id": aliases[s["case_id"]]} for s in samples]
-    request = {"schema_version": "parser-workbench-job-v2", "rule_contract_version": 4,
+    automatic = kind == "rule_generation" and getattr(payload, "auto_regroup_failed", False) is True
+    request = {"schema_version": "parser-workbench-job-v2", "rule_contract_version": 6 if automatic else 5,
         "samples": samples, "groups": groups,
         "case_map": case_map, "baseline_content_hash": frozen["baseline_content_hash"],
         "state_groups_hash": common.digest(state.get("groups", [])), "selected_group_ids": [g["group_id"] for g in groups],
         "unclassified_case_ids": list(state.get("unclassified_case_ids", []))}
+    if automatic:
+        from .parser_auto_authoring import POLICY
+        request.update(automatic_regroup_policy=deepcopy(POLICY), workbench_id=row.id,
+                       state_group_count=len(state.get("groups", [])))
     if kind == "format_discovery":
         worker._budget(profile, common.canonical({"samples": samples}), HEADER_DISCOVERY_INSTRUCTIONS)
     else:
         for group in groups:
             wire = _wire_group(group, aliases)
             worker._budget(profile, common.canonical({"group": wire, "samples": [s for s in samples
-                if s["case_id"] in wire["case_ids"]]}), HEADER_RULE_INSTRUCTIONS)
+                if s["case_id"] in wire["case_ids"]]}), FEEDBACK_RULE_INSTRUCTIONS)
     state.update(validation=None, preview=None, inspection_cache=None)
     if kind == "format_discovery":
         # Preserve old proposals as an encrypted revision rather than lose them.
@@ -172,7 +210,8 @@ def enqueue_job(db, crypto, identifier, payload, actor, kind):
         profile_id=profile.id, profile_fingerprint=profile_fingerprint(profile), request_ciphertext=crypto.encrypt_text(common.canonical(request)),
         encryption_key_version=crypto.key_version, created_by=actor,
         metadata_json={"workbench_version": 2, "sample_count": len(samples), "group_count": len(groups), "call_count": 0,
-                       "call_limit": 2 if kind == "format_discovery" else len(groups) + 2})
+                       "call_limit": 2 if kind == "format_discovery" else len(groups) + 2 + (8 if automatic else 0),
+                       **({"progress_schema_version": "parser-authoring-progress-v1"} if automatic else {})})
     db.add(job)
     db.flush()
     common.audit(db, actor, "enqueue_parser_workbench", row.id, "parser_workbench")
@@ -192,7 +231,14 @@ def validate_frozen_request(document, frozen, state, kind):
     samples = [{**s, "case_id": aliases[s["case_id"]]} for s in expected]
     groups = _groups_for_request(state, kind, document.get("selected_group_ids") if kind == "rule_generation" else None)
     contract = document.get("rule_contract_version")
-    if ((contract is not None and (type(contract) is not int or contract not in {3, 4}))
+    if contract == 6:
+        from .parser_auto_authoring import POLICY
+        if (kind != "rule_generation" or document.get("automatic_regroup_policy") != POLICY
+                or type(document.get("state_group_count")) is not int
+                or document["state_group_count"] != len(state.get("groups", []))
+                or not isinstance(document.get("workbench_id"), str)):
+            raise ParserVersionError("parser_workbench_frozen_request_mismatch")
+    if ((contract is not None and (type(contract) is not int or contract not in {3, 4, 5, 6}))
             or frozen.get("schema_version") != service.SCHEMA or document.get("schema_version") != "parser-workbench-job-v2"
             or document.get("samples") != samples or document.get("case_map") != {alias: i for i, alias in aliases.items()}
             or document.get("groups") != groups or document.get("state_groups_hash") != common.digest(state.get("groups", []))
@@ -219,15 +265,21 @@ def _persist_progress(engine, crypto, identifier, owner, progress):
 
 
 async def run(engine, crypto, identifier, owner, profile, key, document, kind, check):
+    if document.get("rule_contract_version") == 6:
+        from .parser_auto_authoring import run as automatic_run
+        if kind != "rule_generation":
+            raise ParserVersionError("parser_workbench_frozen_request_mismatch")
+        return await automatic_run(engine, crypto, identifier, owner, profile, key, document, check)
     from . import parser_workbench_jobs as worker
     current_attempt, wire_details = None, {}
     contract = document.get("rule_contract_version")
-    if contract is not None and (type(contract) is not int or contract not in {3, 4}):
+    if contract is not None and (type(contract) is not int or contract not in {3, 4, 5}):
         raise ParserVersionError("parser_workbench_frozen_request_mismatch")
-    layout_contract, header_contract = contract in {3, 4}, contract == 4
+    layout_contract, header_contract = contract in {3, 4, 5}, contract in {4, 5}
+    feedback_contract = contract == 5
     discovery_instructions = (HEADER_DISCOVERY_INSTRUCTIONS if header_contract else
                               LAYOUT_DISCOVERY_INSTRUCTIONS if layout_contract else DISCOVERY_INSTRUCTIONS)
-    rule_instructions = (HEADER_RULE_INSTRUCTIONS if header_contract else
+    rule_instructions = (FEEDBACK_RULE_INSTRUCTIONS if feedback_contract else HEADER_RULE_INSTRUCTIONS if header_contract else
                          LAYOUT_RULE_INSTRUCTIONS if layout_contract else RULE_INSTRUCTIONS)
     rule_model = RuleProposalV3 if layout_contract else RuleProposalV2
 
@@ -329,10 +381,15 @@ async def run(engine, crypto, identifier, owner, profile, key, document, kind, c
     for group_index, group in enumerate(document["groups"], 1):
         existing = next((a for a in progress["group_attempts"] if a["group_id"] == group["group_id"]), None)
         if existing and existing["status"] == "generated":
+            if feedback_contract:
+                existing.setdefault("stop_reason", "completed")
             continue
         if call_count >= call_limit:
             if existing is None:
-                progress["group_attempts"].append({"group_id": group["group_id"], "status": "failed", "attempts": []})
+                existing = {"group_id": group["group_id"], "status": "failed", "attempts": []}
+                progress["group_attempts"].append(existing)
+            if feedback_contract:
+                existing["stop_reason"] = "call_limit"
             progress["failed"] = True
             continue
         wire = _wire_group(group, aliases)
@@ -348,6 +405,8 @@ async def run(engine, crypto, identifier, owner, profile, key, document, kind, c
         attempts = existing or {"group_id": group["group_id"], "status": "failed", "attempts": []}
         if existing is None:
             progress["group_attempts"].append(attempts)
+        if feedback_contract:
+            attempts.pop("stop_reason", None)
         previous_failure = None
         candidate, latest_valid_candidate = None, None
         while True:
@@ -369,6 +428,13 @@ async def run(engine, crypto, identifier, owner, profile, key, document, kind, c
                 envelope = validate_bundle(service._bundle([candidate], validate=False))["rules"][0]
                 latest_valid_candidate = candidate
                 failed_ids, issues, stage = [], [], "authoring"
+                match_checks, case_checks = [], []
+                # Matching predicates are shared by all versions. Project only
+                # that declarative rule into the historical diagnostic schema;
+                # this explanatory pass never changes the qualified outcome.
+                match_definition = ({**{key: proposal[key] for key in (
+                    "name", "match", "extract", "capture", "reason_ko", "limitations_ko")},
+                    "schema_version": "parser-rule-proposal-v1"} if feedback_contract else None)
                 # Inspect match and extraction independently. Draft confirmations
                 # are not needed for authoring, but runtime/promotion still gate.
                 for sample in samples:
@@ -377,8 +443,22 @@ async def run(engine, crypto, identifier, owner, profile, key, document, kind, c
                                  and diagnostic["recognition"]["status"] == "qualified" and diagnostic["source"]["valid"])
                     if qualified:
                         continue
-                    if len(failed_ids) < 8:
+                    explain_sample = len(failed_ids) < 8
+                    if explain_sample:
                         failed_ids.append(sample["case_id"])
+                        if feedback_contract:
+                            try:
+                                case_checks.append(_authoring_case_check(sample["case_id"], diagnostic))
+                            except Exception:
+                                pass
+                    if feedback_contract and explain_sample and diagnostic["match"]["status"] == "not_matched":
+                        try:
+                            checks = diagnose_rule_match(sample["raw_payload"], match_definition)
+                            match_checks.extend({"sample_id": sample["case_id"], **item} for item in checks)
+                        except Exception:
+                            # Optional diagnostics cannot introduce a failure or
+                            # leak an exception, source value or predicate text.
+                            pass
                     for key in ("match", "extraction", "recognition"):
                         detail = diagnostic[key]
                         if detail["status"] in {"not_matched", "error", "failed"}:
@@ -386,10 +466,19 @@ async def run(engine, crypto, identifier, owner, profile, key, document, kind, c
                             if issue not in issues and len(issues) < 12:
                                 issues.append(issue)
                 if failed_ids:
+                    coverage = None
+                    if feedback_contract:
+                        try:
+                            coverage = summarize_rule_match(samples, match_definition)
+                        except Exception:
+                            pass
                     raise WorkbenchOutputError("parser_workbench_authoring_failed", stage, previous_rule=proposal,
-                        failed_sample_ids=failed_ids, issues=issues)
+                        failed_sample_ids=failed_ids, issues=issues, match_checks=match_checks[:64],
+                        match_coverage=coverage, case_checks=case_checks)
                 record(None, stage, group_index, previous_failure is not None)
                 attempts["status"] = "generated"
+                if feedback_contract:
+                    attempts["stop_reason"] = "completed"
                 attempts["attempts"].append({"attempt": current_attempt, "stage": stage, "code": "ok", "proposal": proposal, "failed_sample_ids": []})
                 candidate["generation_status"] = "generated"
                 progress["groups"].append(candidate)
@@ -400,8 +489,24 @@ async def run(engine, crypto, identifier, owner, profile, key, document, kind, c
                     call_count = current_attempt
                 error = failure(exc, stage, rule_model, proposal)
                 record(error, stage, group_index, previous_failure is not None)
-                attempts["attempts"].append({"attempt": current_attempt, "stage": error.stage, "code": error.code,
-                    "proposal": proposal, "failed_sample_ids": [document["case_map"].get(i, i) for i in error.failed_sample_ids], "issues": error.issues})
+                detail = {"attempt": current_attempt, "stage": error.stage, "code": error.code,
+                    "proposal": proposal, "failed_sample_ids": [document["case_map"].get(i, i) for i in error.failed_sample_ids], "issues": error.issues}
+                if feedback_contract:
+                    if error.match_checks:
+                        detail["match_checks"] = [{**item, "sample_id": document["case_map"].get(item["sample_id"], item["sample_id"])}
+                            for item in error.match_checks[:64]]
+                    if error.match_coverage:
+                        detail["match_coverage"] = error.match_coverage
+                    if error.case_checks:
+                        detail["case_checks"] = [{**item, "sample_id": document["case_map"].get(item["sample_id"], item["sample_id"])}
+                            for item in error.case_checks[:8]]
+                    if isinstance(exc, ParserVersionError):
+                        attempts["stop_reason"] = "call_limit" if error.code == "parser_workbench_attempt_limit" else "nonrepairable"
+                    elif not repairable(exc, error):
+                        attempts["stop_reason"] = "nonrepairable"
+                    elif repairs <= 0:
+                        attempts["stop_reason"] = "shared_repair_budget_exhausted"
+                attempts["attempts"].append(detail)
                 _persist_progress(engine, crypto, identifier, owner, progress)
                 if isinstance(exc, ParserVersionError):
                     # Lease/profile/revision failures remain hard failures. The
@@ -426,6 +531,12 @@ def apply_result(session, state, result, job, crypto):
         status = "discovered"
     else:
         groups = {g["group_id"]: g for g in state.get("groups", [])}
+        automatic = result.get("automatic_regroup_policy")
+        if automatic is not None:
+            from .parser_auto_authoring import prepare_application
+            prepare_application(session, state, result, job, crypto)
+            for identifier in result.get("replaced_group_ids", []):
+                groups.pop(identifier, None)
         for group in result["groups"]:
             groups[group["group_id"]] = group
         for group in result["group_attempts"]:
@@ -438,6 +549,8 @@ def apply_result(session, state, result, job, crypto):
                 attempt = {**attempt, "attempts": (previous.get("attempts", []) + attempt["attempts"])[-30:]}
             prior[attempt["group_id"]] = attempt
         state.update(groups=list(groups.values()), group_attempts=list(prior.values()), validation=None, preview=None)
+        if automatic is not None and result.get("regroup_history"):
+            state.update(selected_group_ids=None, inspection_cache=None)
         status = "generated" if not result.get("failed") and service._ready_rules(state) else "groups_confirmed"
     for group in state["groups"]:
         group.setdefault("rule_id", str(uuid.uuid5(uuid.UUID(session.id), group["group_id"])))
@@ -446,6 +559,8 @@ def apply_result(session, state, result, job, crypto):
     state["groups"] = service.validate_groups(state["groups"], frozen["cases"], state.get("unclassified_case_ids", []))
     common.store_state(session, crypto, state, status=status)
     job.metadata_json = {**job.metadata_json, "generation_summary": service.generation_summary(state)}
+    if result.get("automatic_regroup_policy") is not None:
+        job.metadata_json = {**job.metadata_json, "applied_revision": session.revision}
     job.result_ciphertext = crypto.encrypt_text(common.canonical(result))
     job.status = "failed" if result.get("failed") else "completed"
     job.error_code = "parser_workbench_authoring_failed" if result.get("failed") else None

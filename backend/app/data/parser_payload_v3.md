@@ -153,15 +153,20 @@ selection saved and the group board available without a model call. Generated
 grouping appears in place, not inside a modal the user must reopen. Successful
 rule generation leads directly to the source/extracted-value comparison.
 Group membership and names are edited only on the Organize groups screen.
+The workspace shows the current state, its reason, and the next concrete action.
+The four user-facing stages are log selection, parser generation, parsing
+validation and saving. Generation failure, missing human review and an actual
+extraction mismatch are separate states. A completed check is not a passed check.
 Review extraction shows short scope/framing confirmations beside source and
-extracted values, visible group checkboxes, and contextual Retry actions.
+extracted values. A dialog selects whole groups for validation; failed groups
+remain visible with their failure reason and an isolated regeneration action.
 The optional Advanced edit dialog contains technical matching/extraction edits,
 not mandatory approvals. No separate settings-selection or confirmation-save
 screen is needed. Per-log confirmation records only human-reviewed extracted
 values with valid source spans; it never infers absent or uncollected fields.
 
 Extraction inspection and the held-out check share one comparison workspace.
-"Check other logs" opens the explicit lock confirmation, saves the visible
+"Start parsing validation" opens the explicit lock confirmation, saves the
 selected group IDs if needed, and validates using the returned revision. These
 remain distinct revision-fenced operations, not a claimed atomic transaction.
 Check results appears only after the check; held-out raw stays hidden until
@@ -172,6 +177,23 @@ Original/reference verdict isolation, internal vLLM authorization,
 explicit transmission confirmation, egress checks, call slots and lease/revision
 fences remain in force.
 
+The administrator detail response adds a read-only `workflow_summary` derived
+from current state, human confirmations, selection and validation hashes. Its
+bounded fixed-code blockers point to the relevant group, case and field without
+copying raw text or rule strings. Missing reviewed extraction values do not
+imply a broken parser. An unqualified held-out case is not presented as a missing
+human confirmation. Editing a reviewed value invalidates the comparison; the
+user refreshes it without a model call. A faulty locked parser requires a new
+improvement draft and fresh held-out families, not editing references to force
+a pass. The save endpoint remains authoritative and independently checks all
+conditions. Production status is read from the actual active configuration,
+separate from saving a test candidate.
+
+The work list retains its lightweight catalog query. Records lacking a current
+task summary direct the user to details instead of inferring completion from
+legacy row status. Reading task summaries never generates rules or reruns the
+parser, and requires no new database table or migration.
+
 Authoring-only local preview does not expose held-out source. It distinguishes
 proposed rules, actual selection and fallback, with independent format,
 extraction, recognition and source-position diagnostics. Independent extraction
@@ -180,10 +202,78 @@ The UI places preview before held-out validation. The validation endpoint can
 also perform those authoring checks directly; it never skips qualification or
 human scope/framing confirmation gates.
 
-New jobs freeze `rule_contract_version=4` in the encrypted request. Contract 3
-and older jobs without this field retain their previous instructions and
-observation helpers; unknown contract versions fail closed. The runtime engine,
-rule schema and historical artifact hashes are unchanged.
+Requests without automatic regrouping freeze `rule_contract_version=5` in the
+encrypted request. Contracts 3
+and 4, and older jobs without this field, retain their previous instructions,
+feedback and observation behavior; unknown contract versions fail closed. The
+runtime engine, rule schema and historical artifact hashes are unchanged.
+
+Contract 5 sends bounded per-sample correction feedback rather than only a
+deduplicated list of group-level errors. Condition positions and match coverage
+explain which predicates did not match. Per-sample match, extraction,
+recognition and source-check results distinguish an incorrect identification
+condition from an extracted region that does not qualify for the declared
+scope. Only fixed codes, booleans, bounded counters and request-local sample
+aliases enter this feedback. Source values remain in the original approved
+model input and encrypted history, never in plaintext job metadata.
+
+The original all-authoring-samples qualification remains mandatory. A failed
+sample is not dropped, a failed rule is not marked successful, and a partial
+generation result does not become a partly qualified rule. Code/regex hints
+are still proposals, not human approval. Group-level stop reasons distinguish
+an exhausted correction opportunity from a non-repairable execution failure.
+This does not guarantee a real-model success rate; actual model quality and
+operational log coverage need separate verification.
+
+The existing call budget remains one initial request per group plus two
+correction calls shared by the job. Per-group correction guarantees are not
+introduced here. Later groups can therefore exhaust their correction
+opportunity after an unsuccessful initial proposal, even when their own rule
+has not yet been corrected. The recorded stop reason distinguishes that case
+from repeated unsuccessful correction attempts.
+
+### Automatic regrouping and live authoring checks
+
+The optional `auto_regroup_failed` authoring request freezes a separate contract
+6. Omitted/false requests retain contract 5 and its original call budget;
+existing queued contracts are not upgraded. The creation dialog explains the
+additional work before the user confirms transmission to the approved internal
+model. Automatic work has one regrouping round, at most five new groups, and
+at most eight additional reserved model calls. Reservations are cumulative,
+including worker recovery; splitting never resets the budget.
+
+Only frozen authoring inputs participate. The worker retains the complete
+per-input qualification partition, rather than using the eight diagnostic
+examples as the complete failure list. Schema, refusal and transport errors do
+not by themselves justify splitting a group. Structural differences guide
+regrouping; varying request paths or body values alone do not create new
+formats. An unchanged partition stops automatic regrouping. Group limits and
+vendor separation remain mandatory.
+
+Unaffected groups are preserved. Remaining inputs of a split parent must all
+pass the retained draft's checks. New child rules must pass all their own
+inputs. Changes are applied as one revision with encrypted lineage and the
+previous groups preserved in history. Scope/framing confirmations are cleared
+for changed groups, and new automatic membership is not attributed to a human
+review. Reviewed selection and validation are invalidated. Existing-rule
+replacement targets are never duplicated; an entirely failed replacement
+parent is retained when an unambiguous successor cannot be established.
+
+The audited administrator jobs response can project bounded authoring progress
+from encrypted results: current phase and attempt, checked/passed/failed counts,
+and per-input structural check status. Raw payloads, extracted values, rule
+strings and model text are excluded. Hidden holdout cases never appear here.
+Progress is revision-fenced, stored in batches and read through existing
+visibility-aware polling, approximately every 2.5 seconds. The UI updates the
+progress data without remounting readers or resetting the selected input and
+scroll. Model waiting is not reported as completed code inspection, and a new
+attempt has its own counters.
+
+These are authoring qualification results, not human-verified parsing accuracy
+or a passed official evaluation. Human scope/framing review, heldout locking
+and expected-value review, candidate saving, official Ground Truth evaluation
+and Production Review remain separate. No DB migration, new runtime dependency
+or public API v3 change is required.
 
 Before grouping and rule generation, bounded code and fixed HTTP regular
 expressions inspect the already-admitted authoring samples. They distinguish

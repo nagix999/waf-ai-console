@@ -1,9 +1,10 @@
 // Synthetic UI fixture. No production data, actual model calls or database.
 import { parserWorkbenchFixture } from "./parser-workbench-fixture.mjs";
 
-export function parserWorkbenchV2Fixture({ partial = false } = {}) {
+export function parserWorkbenchV2Fixture({ partial = false, progress = false } = {}) {
   return parserWorkbenchFixture().replace("export async function request(path,options={})", "async function legacyWorkbenchRequest(path,options={})") + `
 const v2PartialScenario=${JSON.stringify(partial)};
+const v2ProgressScenario=${JSON.stringify(progress)};
 const v2Contract={schema_version:'payload-normalization-v1',fields:[['method','메서드','Method'],['uri','요청 경로','Request path'],['protocol','HTTP 버전','HTTP version'],['headers','헤더','Headers'],['query','쿼리','Query'],['body','본문','Body']].map(([name,label_ko,label_en])=>({name,label_ko,label_en,type:['headers','query'].includes(name)?'pairs':'string',description_ko:'원문에서 확인한 값을 보존합니다.',description_en:'Preserve values observed in the source.'})),states:[{value:'extracted',label_ko:'추출됨',label_en:'Extracted'},{value:'unknown',label_ko:'확인 필요',label_en:'Needs confirmation'},{value:'uncollected',label_ko:'수집 대상 아님',label_en:'Not collected'}],scopes:[{value:'body_only',label_ko:'본문 전용',label_en:'Body only',required_fields:['body']}],principles:[{ko:'원본을 보존하고 없는 필드를 만들지 않습니다.',en:'Preserve the original and never invent missing fields.'}]};
 const v2Rule=(scope='body_only',framing={kind:'none'})=>({schema_version:'parser-rule-proposal-v2',name:scope==='body_only'?'본문 원문 추출':'HTTP 요청 추출',content_scope:scope,framing,match:{all:[{kind:'starts_with',value:scope==='body_only'?'{':'GET '}]},extract:{kind:'raw_payload'},capture:{line_endings:'actual',request_line_whitespace:'strict',skip_leading_blank_lines:false},reason_ko:'수집된 내용의 원문 위치를 유지하며 추출합니다.',limitations_ko:'다른 형식은 별도 규칙으로 확인합니다.'});
 const v2Cases=[
@@ -18,11 +19,32 @@ const v2Cases=[
 const v2Groups=()=>[{group_id:'body-literal',rule_id:'body-literal',name:'본문 / 실제 문자열 보존',waf_vendor:'Vendor A',case_ids:[id(651),id(652)]},{group_id:'body-tail',rule_id:'body-tail',name:'본문 / 확인할 끝 표시',waf_vendor:'Vendor A',case_ids:[id(653)]},{group_id:'http',rule_id:'http',name:'HTTP 전체 수집',waf_vendor:'Vendor A',case_ids:[id(654)]}].map(g=>({...g,format_confirmation:{scope:false,framing:false}}));
 function v2Error(code,status=409){const error=Error(code);error.status=status;throw error;}
 function v2Chosen(){const s=wb.session;return s.selected_group_ids==null?s.groups:s.groups.filter(g=>s.selected_group_ids.includes(g.group_id));}
+function v2WorkflowSummary(s){
+ const groups=s.groups||[],chosen=s.selected_group_ids==null?groups:groups.filter(g=>s.selected_group_ids.includes(g.group_id)),failed=chosen.filter(g=>g.generation_status==='failed'),prepared=chosen.filter(g=>g.rule&&g.generation_status!=='failed'),blockers=[];
+ let state='groups_unconfirmed',stage='groups',next={kind:groups.length?'confirm_groups':'group_logs'};
+ const add=(code,action,extra={})=>blockers.push({code,severity:'warning',count:1,action,...extra});
+ const active=(s.jobs||[]).find(job=>['pending','running','processing'].includes(job.status));
+ if(active){state='generation_running';stage='generation';next={kind:'wait'};}
+ else if(s.groups_confirmed){
+  if(failed.length){state=prepared.length?'generation_partial':'generation_failed';stage='generation';next={kind:'review_generation',group_id:failed[0].group_id};for(const g of failed)add('generation_failed',{kind:'review_generation',group_id:g.group_id},{group_id:g.group_id,failure_kinds:['matching']});}
+  else if(prepared.length<chosen.length){state='generation_pending';stage='generation';next={kind:'generate_rules'};}
+  else if(chosen.some(g=>g.rule.content_scope==='body_only'&&!g.format_confirmation?.scope)){const g=chosen.find(g=>g.rule.content_scope==='body_only'&&!g.format_confirmation?.scope);state='scope_confirmation_required';stage='review';next={kind:'confirm_scope',group_id:g.group_id};add('scope_unconfirmed',next,{group_id:g.group_id});}
+  else if(chosen.some(g=>g.rule.framing.kind!=='none'&&!g.format_confirmation?.framing)){const g=chosen.find(g=>g.rule.framing.kind!=='none'&&!g.format_confirmation?.framing);state='framing_confirmation_required';stage='review';next={kind:'confirm_framing',group_id:g.group_id};add('framing_unconfirmed',next,{group_id:g.group_id});}
+  else if(!s.rules_locked){state='validation_not_started';stage='validation';next={kind:'start_validation'};}
+  else if(!s.validation_summary){state='validation_stale';stage='validation';next={kind:'refresh_validation'};add('validation_stale',next);}
+  else if(s.validation_summary.ready){state=s.status==='saved'&&s.candidate_version_id?'saved':'ready_to_save';stage=state==='saved'?'saved':'save';next={kind:state==='saved'?'create_official_test':'save_candidate'};}
+  else{
+   stage='validation';for(const g of chosen){const c=s.cases.find(c=>c.role==='holdout'&&c.group_ids?.includes(g.group_id));if(!c){add('holdout_match_missing',{kind:'create_improvement',group_id:g.group_id},{group_id:g.group_id});continue;}for(const field of g.rule.content_scope==='body_only'?['body']:['method','uri']){const exp=s.expectations.find(row=>row.case_id===c.case_id)?.fields?.[field];if(!exp||exp.state==='unknown')add('expected_values_unconfirmed',{kind:'review_expected',group_id:g.group_id,case_id:c.case_id,field},{group_id:g.group_id,case_id:c.case_id,field});}}
+   const missing=blockers.find(b=>b.code==='holdout_match_missing');state=missing?'holdout_match_missing':blockers.length?'expected_values_required':'extraction_mismatch';next=missing?.action||blockers[0]?.action||{kind:'review_mismatch'};
+  }
+ }
+ return {version:'parser-workflow-v1',revision:s.revision,state,stage,next_action:next,can_save:state==='ready_to_save',rules_locked:s.rules_locked===true,production_applied:false,selection:{selected_count:chosen.length,excluded_count:groups.length-chosen.length,prepared_count:prepared.length,failed_count:failed.length},blockers,notices:[],counts:{},blockers_truncated:false,active_job_kind:active?.kind||null};
+}
 function v2Read(){
  const copy=JSON.parse(JSON.stringify(wb.session)),groups=copy.groups||[],prepared=groups.filter(g=>g.rule&&g.generation_status!=='failed').length,failed=groups.filter(g=>g.generation_status==='failed').length;
  copy.selected_group_ids??=null;copy.selection_summary={explicit:copy.selected_group_ids!==null,selected_count:copy.selected_group_ids?.length??groups.length,excluded_count:copy.selected_group_ids===null?0:groups.length-copy.selected_group_ids.length};
  copy.generation_summary={prepared,failed,pending:groups.length-prepared-failed,total:groups.length,outcome:groups.length&&prepared===groups.length?'all':prepared?'partial':failed?'none':'pending'};
- copy.holdout_revealed=Boolean(copy.rules_locked);
+ copy.holdout_revealed=Boolean(copy.rules_locked);copy.workflow_summary=v2WorkflowSummary(copy);
  if(!copy.rules_locked)copy.cases=copy.cases.map(c=>c.role==='holdout'?{case_id:c.case_id,case_name:c.case_name,waf_vendor:c.waf_vendor,role:c.role,heldout_hidden:true}:c);return copy;
 }
 function v2Preview(holdout=false){
@@ -61,12 +83,12 @@ export async function request(path,options={}){const base='/api/v1/admin/parser-
 if(path.startsWith(base+'/rules/'))return {rule:v2Rule('http_request'),normalization_contract:v2Contract};
 if(path===base+'/source-preview'){const offset=payload.offset??0,limit=payload.limit??50;return {items:v2Cases.slice(offset,offset+limit).map(c=>({case_id:c.case_id,case_name:c.case_name,waf_vendor:c.waf_vendor,parser_status:'partial',recommended:true})),total:v2Cases.length,offset,limit,scanned_count:v2Cases.length,scan_limited:false,recommended_case_ids:v2Cases.map(c=>c.case_id),limits:{max_cases:100,scan_limit:1000},recommendation:{strategy:'fixture',status_counts:{partial:v2Cases.length}}};}
 if(path===base+'/sessions'&&options.method==='POST'){await legacyWorkbenchRequest(path,options);wb.partialFailureInjected=false;wb.session={...wb.session,workbench_version:payload.workbench_version,normalization_contract:v2Contract,cases:JSON.parse(JSON.stringify(v2Cases)),source_summary:{...wb.session.source_summary,selected_count:v2Cases.length,source_total:v2Cases.length},split_summary:{authoring_count:5,holdout_count:2},groups:[],selected_group_ids:null,unclassified_case_ids:[id(655)],group_attempts:[]};return v2Read();}
-if(!wb.session||wb.session.workbench_version!==2)return legacyWorkbenchRequest(path,options);wb.reads.push({path,method:options.method||'GET'});if(path.endsWith('/jobs'))return{items:wb.session.jobs};if(!options.method||options.method==='GET')return v2Read();wb.writes.push({path,payload});if(payload.expected_revision!==wb.session.revision)throw Error('parser_workbench_revision_conflict');
+if(!wb.session||wb.session.workbench_version!==2)return legacyWorkbenchRequest(path,options);wb.reads.push({path,method:options.method||'GET'});if(path.endsWith('/jobs'))return{items:JSON.parse(JSON.stringify(wb.session.jobs))};if(!options.method||options.method==='GET')return v2Read();wb.writes.push({path,payload});if(payload.expected_revision!==wb.session.revision)throw Error('parser_workbench_revision_conflict');
 if(path.endsWith('/discover')){wb.session.groups=v2Groups();wb.session.groups_confirmed=false;wb.session.revision++;wb.session.jobs.push({id:id(671),kind:'discover',status:'completed'});return{};}
 if(path.endsWith('/groups')){if(wb.session.rules_locked)v2Error('parser_holdout_rules_locked');wb.session.groups=payload.groups.map(g=>{const prior=wb.session.groups.find(row=>row.group_id===g.group_id),changed=prior&&(JSON.stringify(prior.case_ids)!==JSON.stringify(g.case_ids)||prior.waf_vendor!==g.waf_vendor);return{...g,rule_id:g.group_id,...(prior?.generation_status?{generation_status:prior.generation_status}:{}),...(changed?{format_confirmation:{scope:false,framing:false}}:{})};});if(wb.session.selected_group_ids?.some(gid=>!wb.session.groups.some(g=>g.group_id===gid)))wb.session.selected_group_ids=null;wb.session.groups_confirmed=true;wb.session.unclassified_case_ids=payload.unclassified_case_ids||[];wb.session.preview=null;wb.session.validation_summary=null;wb.session.revision++;return v2Read();}
 if(path.endsWith('/selection')){const s=wb.session,ids=payload.selected_group_ids;if(s.rules_locked)v2Error('parser_holdout_rules_locked');if(!Array.isArray(ids)||!ids.length||ids.length>20||ids.length!==new Set(ids).size||ids.some(gid=>!s.groups.some(g=>g.group_id===gid)))v2Error('parser_rule_selection_invalid',422);const chosen=s.groups.filter(g=>ids.includes(g.group_id));if(!s.groups_confirmed||chosen.some(g=>!g.rule||g.generation_status==='failed'))v2Error('parser_generated_rules_required');const ordered=chosen.map(g=>g.group_id);if(JSON.stringify(s.selected_group_ids)!==JSON.stringify(ordered)){s.selected_group_ids=ordered;s.validation_summary=null;s.preview=null;s.status='generated';s.revision++;}return v2Read();}
 if(path.endsWith('/generate')){
- const s=wb.session;if(s.rules_locked)v2Error('parser_holdout_rules_locked');const ids=payload.group_ids;if(ids&&(!Array.isArray(ids)||!ids.length||new Set(ids).size!==ids.length||ids.some(gid=>!s.groups.some(g=>g.group_id===gid))))v2Error('parser_group_membership_invalid',422);
+ const s=wb.session,before=JSON.parse(JSON.stringify(s));if(s.rules_locked)v2Error('parser_holdout_rules_locked');const ids=payload.group_ids;if(ids&&(!Array.isArray(ids)||!ids.length||new Set(ids).size!==ids.length||ids.some(gid=>!s.groups.some(g=>g.group_id===gid))))v2Error('parser_group_membership_invalid',422);
  const selected=s.groups.filter(g=>ids?ids.includes(g.group_id):!g.rule||g.generation_status==='failed');if(!selected.length)v2Error('parser_generation_selection_empty',422);let failed=false;
  for(const g of selected){
   const previous=s.group_attempts.find(row=>row.group_id===g.group_id),attempts=[...(previous?.attempts||[])],value=v2Rule(g.group_id==='http'?'http_request':'body_only',g.group_id==='body-tail'?{kind:'terminal_marker',value:'/@/'}:{kind:'none'});
@@ -74,9 +96,21 @@ if(path.endsWith('/generate')){
   else{g.rule=value;g.generation_status='generated';attempts.push({attempt:attempts.length+1,stage:'authoring',code:'ok',proposal:value,failed_sample_ids:[]});}
   const entry={group_id:g.group_id,status:g.generation_status,attempts};if(previous)s.group_attempts.splice(s.group_attempts.indexOf(previous),1,entry);else s.group_attempts.push(entry);
  }
- s.validation_summary=null;s.preview=null;s.status=failed?'groups_confirmed':'generated';s.revision++;const job={id:id(672+s.jobs.length),kind:'rule_generation',status:failed?'failed':'completed',error_code:failed?'parser_workbench_authoring_failed':null};s.jobs.unshift(job);return job;
+ s.validation_summary=null;s.preview=null;s.status=failed?'groups_confirmed':'generated';s.revision++;const job={id:id(672+s.jobs.length),kind:'rule_generation',status:failed?'failed':'completed',error_code:failed?'parser_workbench_authoring_failed':null};s.jobs.unshift(job);
+ if(v2ProgressScenario){
+  const selectedCases=v2Cases.filter(c=>c.role==='authoring'&&selected.some(g=>g.case_ids.includes(c.case_id))),total=selectedCases.length;
+  const statuses=(checked,failIndex=-1)=>selectedCases.map((c,i)=>({case_id:c.case_id,status:i>=checked?'pending':i===failIndex?'failed':'passed',match_status:i>=checked?'unknown':i===failIndex?'not_matched':'matched',extraction_status:i>=checked?'unknown':'success',recognition_status:i>=checked?'unknown':i===failIndex?'failed':'qualified',source_valid:i<checked}));
+  const frame=(sequence,phase,checked,failedCount=0,attempt=1)=>({schema_version:'parser-authoring-progress-v1',sequence,phase,group_id:selected[0].group_id,group_index:1,group_total:selected.length,attempt,checked,total,passed:checked-failedCount,failed:failedCount,regrouped_group_count:0,remaining_call_budget:8,cases:statuses(checked,failedCount?Math.min(2,checked-1):-1)});
+  const frames=[frame(0,'generating',0),frame(1,'checking',Math.min(1,total)),frame(2,'checking',Math.min(2,total),total>1?1:0),frame(3,'correcting',0,0,2),frame(4,'checking',total,total?1:0,2),frame(5,'regrouping',total,total?1:0,2),frame(6,'rechecking',total,failed?1:0,3),frame(7,failed?'partial':'completed',total,failed?1:0,3)];
+  const completed=JSON.parse(JSON.stringify(s));completed.revision++;completed.jobs[0]={...job,workbench_id:s.id,session_revision:before.revision+1,summary:{applied_revision:completed.revision,progress:frames.at(-1)}};
+  wb.session={...before,revision:before.revision+1,status:'generating',jobs:[{...job,workbench_id:s.id,session_revision:before.revision+1,status:'running',summary:{progress:frames[0]}},...before.jobs]};
+  wb.pendingParserProgress={frames,index:0,completed};
+  wb.advanceParserProgress=()=>{const p=wb.pendingParserProgress;if(!p)return false;p.index=Math.min(p.frames.length-1,p.index+1);if(p.index===p.frames.length-1){wb.session=p.completed;wb.pendingParserProgress=null;}else wb.session.jobs[0].summary.progress=p.frames[p.index];return p.frames[p.index].phase;};
+  return JSON.parse(JSON.stringify(wb.session.jobs[0]));
+ }
+ return job;
 }
-if(path.endsWith('/preview')){if(wb.session.rules_locked)v2Error('parser_holdout_rules_locked');v2Preview();wb.session.revision++;return v2Read();}
+if(path.endsWith('/preview')){if(wb.session.rules_locked)v2Error('parser_holdout_rules_locked');const s=wb.session,previousRevision=s.revision;const progressJob=s.jobs.find(job=>['completed','failed','canceled'].includes(job.status)&&job.summary?.progress&&(job.summary.progress_revision===previousRevision||job.summary.applied_revision===previousRevision||job.session_revision===previousRevision));v2Preview();s.revision++;if(progressJob)progressJob.summary.progress_revision=s.revision;return v2Read();}
 if(path.endsWith('/expectations')){for(const item of payload.items){const c=wb.session.cases.find(c=>c.case_id===item.case_id);if(c?.role==='holdout'&&!wb.session.rules_locked)v2Error('parser_holdout_hidden',422);const at=wb.session.expectations.findIndex(row=>row.case_id===item.case_id);if(at<0)wb.session.expectations.push(item);else wb.session.expectations[at]=item;}wb.session.validation_summary=null;wb.session.revision++;return v2Read();}
 if(path.endsWith('/validate')){v2Validate();wb.session.revision++;return v2Read();}
 if(path.endsWith('/save-candidate')){if(!wb.session.validation_summary?.ready)v2Error('parser_workbench_validation_required');wb.session.candidate_version_id=id(670);wb.session.status='saved';wb.session.revision++;return v2Read();}

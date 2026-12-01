@@ -88,7 +88,7 @@ def test_model_proposes_hash_line_breaks_and_terminal_but_cannot_confirm_or_acti
         with client.app.state.session_factory() as db:
             job = db.scalar(select(ParserWorkbenchJob).where(ParserWorkbenchJob.id == response.json()["id"]))
             request = common._decrypt(client.app.state.crypto, job.request_ciphertext)
-            assert request["rule_contract_version"] == 4
+            assert request["rule_contract_version"] == 5
             assert "#015#012" not in json.dumps(job.metadata_json)
         assert run(client, settings)
         session = detail(client, session)
@@ -143,7 +143,7 @@ def test_v1_workbench_cannot_accept_new_layout_rules(client):
     assert response.status_code == 422
 
 
-@pytest.mark.parametrize("version", [5, "3", 3.0, True, False, {}, []])
+@pytest.mark.parametrize("version", [6, "3", 3.0, True, False, {}, []])
 def test_unknown_frozen_authoring_contract_is_not_silently_legacy(version):
     from app.services.parser_versions import ParserVersionError
     frozen = {"schema_version": "parser-workbench-v2", "cases": [], "baseline_content_hash": "baseline"}
@@ -155,7 +155,7 @@ def test_unknown_frozen_authoring_contract_is_not_silently_legacy(version):
         jobs.validate_frozen_request(request, frozen, state, "format_discovery")
 
 
-@pytest.mark.parametrize("version", [None, 3, 4])
+@pytest.mark.parametrize("version", [None, 3, 4, 5])
 def test_known_and_legacy_authoring_contracts_remain_supported(version):
     frozen = {"schema_version": "parser-workbench-v2", "cases": [], "baseline_content_hash": "baseline"}
     state = {"groups": [], "unclassified_case_ids": []}

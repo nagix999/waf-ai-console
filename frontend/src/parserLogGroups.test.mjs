@@ -155,7 +155,7 @@ function Page() {
 }
 test("group board exposes accessible move controls, selected raw text and one confirmation action without model calls", () => {
   let calls = 0; const html = renderToStaticMarkup(createElement(Page(), { session: sample(), profiles: [{ id: "synthetic-model" }], onModel() { calls++; } }));
-  assert.equal(calls, 0); assert.match(html, /파서 만들기/); assert.match(html, /첫 로그 그룹 이동/); assert.match(html, /draggable="true"/);
+  assert.equal(calls, 0); assert.match(html, /그룹 확정 후 파서 생성/); assert.match(html, /첫 로그 그룹 이동/); assert.match(html, /draggable="true"/);
   assert.match(html, /role="status" aria-live="polite"/); assert.match(html, /선택한 로그 원문/); assert.match(html, /synthetic/);
   assert.doesNotMatch(html, /HOLDOUT_PRIVATE|HIDDEN_CASE_NAME/);
 });
@@ -168,7 +168,7 @@ test("group board escapes labels and payload while keeping the original text unc
 test("locked groups stay read-only and the board explains why model actions are unavailable", () => {
   const value = sample(); value.rules_locked = true; value.groups_confirmed = true;
   const html = renderToStaticMarkup(createElement(Page(), { session: value, onContinue() {} }));
-  assert.match(html, /고정한 그룹/); assert.doesNotMatch(html, /draggable="true"/); assert.match(html, /읽은 내용 확인/);
+  assert.match(html, /고정한 그룹/); assert.doesNotMatch(html, /draggable="true"/); assert.match(html, /추출된 필드 보기/);
   const withoutModel = renderToStaticMarkup(createElement(Page(), { session: sample() }));
   assert.match(withoutModel, /검증된 내부 vLLM 프로필이 필요/);
 });
@@ -177,7 +177,7 @@ test("re-entering the board restores an in-memory draft and blocks it when the s
   const moved = moveParserLog({ ...args, caseId: "a2", targetGroupId: "b" }); moved.groups[0].name = "복원한 그룹";
   const store = new Map([[value.id, parserLogGroupCacheEntry(key, moved.groups, args.groups)]]);
   const html = renderToStaticMarkup(createElement(Page(), { session: value, draftStore: store }));
-  assert.match(html, /복원한 그룹/); assert.match(html, /파서를 만들 때 그룹 변경도 저장됩니다/); assert.doesNotMatch(html, /저장된 작업이 변경되었습니다/);
+  assert.match(html, /복원한 그룹/); assert.match(html, /그룹 변경이 아직 저장되지 않았습니다/); assert.match(html, /그룹 변경 저장/); assert.doesNotMatch(html, /저장된 작업이 변경되었습니다/);
   const stale = renderToStaticMarkup(createElement(Page(), { session: { ...value, revision: 5 }, draftStore: store }));
   assert.match(stale, /복원한 그룹/); assert.match(stale, /저장된 작업이 변경되었습니다/); assert.match(stale, /최신 그룹 다시 불러오기/);
   assert.doesNotMatch(stale, /draggable="true"/);

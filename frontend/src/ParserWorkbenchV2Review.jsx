@@ -53,7 +53,7 @@ function FieldExpectation({ item, field, group, expectation, value, busy, onSave
         <option value="absent">{w("수집된 구간에 없음 확인", "Confirmed absent in collected content")}</option>
         {(canUncollected || draft.state === "uncollected") && <option value="uncollected" disabled={!canUncollected}>{w("수집 대상 아님 확인", "Confirmed outside collection scope")}</option>}
       </select></label>
-      <button type="button" className="text-button" disabled={busy || value == null} onClick={() => setDraft({ state: "unknown", text: typeof value === "string" ? value : JSON.stringify(value, null, 2), copied: true })}>{w("읽은 값 채우기", "Copy extracted value")}</button>
+      <button type="button" className="text-button" disabled={busy || value == null} onClick={() => setDraft({ state: "unknown", text: typeof value === "string" ? value : JSON.stringify(value, null, 2), copied: true })}>{w("추출값 복사", "Copy extracted value")}</button>
     </div>
     {(draft.state === "present" || draft.copied) && <div className="pw-expectation-value">
       <span>{w("원문에서 확인한 값", "Value verified in the source")}</span>

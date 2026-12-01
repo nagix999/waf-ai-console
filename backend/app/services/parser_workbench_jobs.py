@@ -238,6 +238,8 @@ def _correction_payload(profile, payload, instructions, failure=None):
             feedback["match_checks"] = [item for item in failure.match_checks if item["matched"] is False][:12]
         if failure.match_coverage:
             feedback["match_coverage"] = failure.match_coverage
+        if failure.case_checks:
+            feedback["case_checks"] = failure.case_checks[:8]
         try:
             previous_bytes = len(canonical(previous).encode("utf-8")) if previous is not None else 0
         except UnicodeError:
@@ -261,6 +263,9 @@ def _correction_payload(profile, payload, instructions, failure=None):
             elif len(checks) > 1:
                 feedback["match_checks"] = checks[:max(1, len(checks) // 2)]
                 feedback["match_checks_omitted"] = True
+            elif "case_checks" in feedback:
+                feedback.pop("case_checks")
+                feedback["case_checks_omitted"] = True
             elif "match_coverage" in feedback:
                 feedback.pop("match_coverage")
                 feedback["match_coverage_omitted"] = True

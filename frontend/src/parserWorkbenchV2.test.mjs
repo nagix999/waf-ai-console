@@ -129,16 +129,16 @@ test("v2 review shows proposed versus selected rules without exposing hidden val
 test("unified review checks other logs from the same workspace instead of a duplicate validation page", () => {
   const Page = load("./ParserWorkbenchV2Review.jsx"), value = session();
   let html = renderToStaticMarkup(createElement(Page, { session: value, unified: true, onContinue() {}, onManageGroups() {} }));
-  assert.match(html, /다른 로그로 검사/);
+  assert.match(html, /현재 상태와 다음 작업/);
   assert.match(html, /로그 그룹/);
   assert.doesNotMatch(html, /선택한 규칙 검증|HELDOUT_PRIVATE/);
   // A historical verify URL must not expose validation inputs before locking.
   html = renderToStaticMarkup(createElement(Page, { session: value, unified: true, validation: true }));
-  assert.match(html, /다른 로그로 검사/);
+  assert.match(html, /현재 상태와 다음 작업/);
   assert.doesNotMatch(html, /HELDOUT_PRIVATE|비공개 검증용/);
   value.rules_locked = true;
   html = renderToStaticMarkup(createElement(Page, { session: value, unified: true, onBack() {} }));
-  assert.match(html, /검사 다시 실행/);
+  assert.match(html, /검증용 로그/);
   assert.doesNotMatch(html, />추출 확인<|선택한 규칙 검증/);
 });
 

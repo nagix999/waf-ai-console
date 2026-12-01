@@ -1,0 +1,125 @@
+// Actual React UI and synthetic API state only. No live service/model/network.
+import assert from "node:assert/strict";
+import { existsSync, readdirSync, mkdtempSync } from "node:fs";
+import { homedir, tmpdir } from "node:os";
+import { join } from "node:path";
+import { fileURLToPath, pathToFileURL } from "node:url";
+import { build } from "esbuild";
+import { parserWorkbenchV2Fixture } from "./parser-workbench-v2-fixture.mjs";
+
+const output = mkdtempSync(join(tmpdir(), "waf-parser-live-progress-"));
+const source = JSON.stringify({ message: "Synthetic source", padding: "원문 위치 보존😀 ".repeat(1400) }, null, 2);
+const offlineApi = parserWorkbenchV2Fixture({ partial: true, progress: true })
+  .replace("export async function request(path,options={})", "async function originalProgressRequest(path,options={})") + `
+v2Cases[0].raw_payload=${JSON.stringify(source)};
+window.__PARSER_PROGRESS_READS=[];
+export async function request(path,options={}){
+ if(!options.method||options.method==='GET')window.__PARSER_PROGRESS_READS.push(path);
+ return originalProgressRequest(path,options);
+}
+`;
+const bundle = await build({
+  stdin: { contents: `import {createRoot} from 'react-dom/client';import App from './App.jsx';import './styles.css';import './console.css';import './lifecycle.css';import './r3.css';import './workspacePolish.css';createRoot(document.getElementById('root')).render(<App/>);`, loader: "jsx", resolveDir: fileURLToPath(new URL("../src", import.meta.url)) },
+  plugins: [{ name: "offline-api", setup(builder) { builder.onLoad({ filter: /\/api\.js$/ }, () => ({ contents: offlineApi, loader: "js" })); } }],
+  bundle: true, write: false, outfile: join(output, "bundle.js"), platform: "browser", format: "iife", jsx: "automatic", define: { "process.env.NODE_ENV": '"production"' }, loader: { ".md": "text", ".woff2": "dataurl" }, logLevel: "silent",
+});
+const archive = join(homedir(), ".cache/uv/archive-v0");
+const driver = process.env.PLAYWRIGHT_MODULE || readdirSync(archive).map(name => join(archive, name, "playwright/driver/package/index.mjs")).find(existsSync);
+assert.ok(driver, "Use an already installed Playwright without downloading");
+const { chromium } = await import(pathToFileURL(driver).href);
+const browser = await chromium.launch({ executablePath: process.env.CHROMIUM_PATH || join(homedir(), ".cache/ms-playwright/chromium-1208/chrome-linux64/chrome"), headless: true, args: ["--no-sandbox"] });
+const errors = [], external = [], screenshots = [];
+let page;
+try {
+  page = await browser.newPage({ viewport: { width: 1600, height: 1050 }, reducedMotion: "reduce" });
+  page.setDefaultTimeout(15000); page.on("pageerror", error => errors.push(error.message));
+  await page.route("**/*", route => route.request().url().split("#")[0] === "https://fixture.invalid/"
+    ? route.fulfill({ contentType: "text/html", body: '<html lang="ko"><head><meta name="viewport" content="width=device-width,initial-scale=1"></head><body><div id="root"></div></body></html>' })
+    : (external.push(route.request().url()), route.abort()));
+  await page.goto("https://fixture.invalid/");
+  await page.evaluate(() => { localStorage.setItem("waf-console-theme", "light"); localStorage.setItem("waf-console-locale", "ko"); });
+  await page.addStyleTag({ content: bundle.outputFiles.find(file => file.path.endsWith(".css")).text });
+  await page.addScriptTag({ content: bundle.outputFiles.find(file => file.path.endsWith(".js")).text });
+  await page.locator(".r3-overview").waitFor();
+  await page.evaluate(() => { location.hash = "#configure/parsers"; });
+  await page.getByRole("button", { name: "파서 만들기", exact: true }).click();
+  await page.getByRole("combobox", { name: "평가 데이터셋", exact: true }).selectOption("00000620-1111-4111-8111-111111111111");
+  await page.getByRole("combobox", { name: "고정 버전", exact: true }).selectOption("00000621-1111-4111-8111-111111111111");
+  await page.locator(".pw-input-footer").getByRole("button", { name: "다음", exact: true }).click();
+  await page.locator(".pw-source-preview .tabulator-row").first().waitFor();
+  await page.locator(".pw-input-footer").getByRole("button", { name: "다음", exact: true }).click();
+  await page.getByRole("button", { name: /^(로그 묶기|로그 선택하고 그룹 나누기|입력 고정 후 계속)$/, exact: true }).click();
+  const consent = () => page.getByRole("dialog").filter({ has: page.getByRole("combobox", { name: "검증된 내부 vLLM", exact: true }) });
+  async function approveModel() {
+    await consent().getByRole("combobox").selectOption("00000001-1111-4111-8111-111111111111");
+    await consent().getByRole("checkbox", { name: "이 내부 모델로 원문을 보내는 것을 확인했습니다.", exact: true }).check();
+    await consent().getByRole("button", { name: /^(로그 묶기|파서 만들기)$/, exact: true }).click();
+    await consent().waitFor({ state: "hidden" });
+  }
+  await approveModel();
+  const board = () => page.locator(".parser-log-groups");
+  await board().waitFor();
+  await board().getByRole("button", { name: "그룹 확정 후 파서 생성", exact: true }).click();
+  await consent().waitFor();
+  assert.match(await consent().innerText(), /8/);
+  await approveModel();
+  const progress = () => page.locator(".pw-live-progress");
+  await progress().waitFor();
+  const raw = () => board().locator(".pw-source-viewer pre").first();
+  assert.equal(await raw().textContent(), source);
+  await raw().focus(); await raw().press("Control+End");
+  await page.waitForFunction(() => {
+    const node = document.querySelector(".parser-log-groups .pw-source-viewer pre");
+    return node && node.scrollTop > 0 && node.scrollTop + node.clientHeight >= node.scrollHeight - 2;
+  });
+  const position = await raw().evaluate(node => node.scrollTop);
+  assert.ok(position > 0);
+  const initialDetailReads = await page.evaluate(() => window.__PARSER_PROGRESS_READS.filter(path => /\/sessions\/[^/]+$/.test(path)).length);
+  const initialText = await progress().innerText();
+  await page.evaluate(() => fixture.workbench.advanceParserProgress());
+  await page.waitForFunction(previous => document.querySelector(".pw-live-progress")?.innerText !== previous, initialText);
+  assert.equal(await raw().textContent(), source);
+  assert.equal(await raw().evaluate(node => node.scrollTop), position, "Progress polling preserves the source reader and scroll");
+  assert.equal(await page.evaluate(() => window.__PARSER_PROGRESS_READS.filter(path => /\/sessions\/[^/]+$/.test(path)).length), initialDetailReads,
+    "Active polling fetches lightweight jobs without rereading the raw session");
+  await page.evaluate(() => fixture.workbench.advanceParserProgress());
+  await progress().getByText("실패 1", { exact: true }).waitFor();
+  for (const width of [1600, 1366]) {
+    await page.setViewportSize({ width, height: width === 1600 ? 1050 : 768 });
+    await page.evaluate(() => new Promise(resolve => requestAnimationFrame(() => requestAnimationFrame(resolve))));
+    const path = join(output, `parser-live-Light-KR-${width}.png`);
+    await page.screenshot({ path, fullPage: true, animations: "disabled" }); screenshots.push(path);
+    const bounds = await page.evaluate(() => ({ width: innerWidth, height: innerHeight, scrollWidth: document.documentElement.scrollWidth, scrollHeight: document.documentElement.scrollHeight }));
+    assert.ok(bounds.scrollWidth <= bounds.width + 2 && bounds.scrollHeight <= bounds.height + 2, "Desktop workspace remains contained");
+  }
+  await page.setViewportSize({ width: 1600, height: 1050 });
+  await progress().getByRole("button", { name: "문항별 진행 보기", exact: true }).click();
+  const outcomes = () => page.getByRole("dialog", { name: "문항별 규칙 검사", exact: true });
+  await outcomes().waitFor();
+  assert.doesNotMatch(await outcomes().innerText(), /HELDOUT_SECRET|별도 본문 검증|별도 HTTP 검증/);
+  await outcomes().getByRole("button", { name: "/@/로 끝나는 실제 값", exact: true }).click();
+  await outcomes().waitFor({ state: "hidden" });
+  assert.equal(await raw().textContent(), "literal text /@/", "A result opens its actual frozen authoring source");
+  await board().getByRole("button", { name: "본문 안의 실제 /@/ 값", exact: true }).click();
+  assert.equal(await raw().textContent(), source);
+  await progress().getByRole("button", { name: "문항별 진행 보기", exact: true }).click();
+  for (const phase of ["correcting", "checking", "regrouping", "rechecking", "partial"]) {
+    await page.evaluate(() => fixture.workbench.advanceParserProgress());
+    await page.waitForFunction(expected => document.querySelector(".pw-live-progress")?.dataset.phase === expected, phase);
+    await outcomes().waitFor();
+    assert.equal(await raw().textContent(), source, "Progress does not automatically change the selected source");
+  }
+  assert.equal(await page.locator(".pw-focus-review").count(), 0, "Completion does not dismiss a result modal being read");
+  const resultsPath = join(output, "parser-live-results-Light-KR-1600.png");
+  await page.screenshot({ path: resultsPath, fullPage: true, animations: "disabled" }); screenshots.push(resultsPath);
+  await page.keyboard.press("Escape"); await outcomes().waitFor({ state: "hidden" });
+  await page.locator(".pw-focus-review").waitFor();
+  await progress().waitFor();
+  assert.equal(await progress().getAttribute("data-phase"), "partial", "Read-only preview preserves the final authoring result");
+  assert.deepEqual(errors, []); assert.deepEqual(external, []);
+  console.log(JSON.stringify({ output, screenshots, errors, externalTraffic: external.length,
+    checks: "actual React; explicit internal transfer consent; automatic regroup policy disclosed; progress changes on jobs polling; source text/selection/scroll retained; no active raw-session reread; per-log source links; no heldout exposure; terminal results do not close an open modal; final snapshot survives a pure preview; desktop containment; no real model, database or network" }));
+} catch (error) {
+  await page?.screenshot({ path: join(output, "failure.png"), fullPage: true });
+  console.error(JSON.stringify({ output, failureScreenshot: join(output, "failure.png") })); throw error;
+} finally { await browser.close(); }

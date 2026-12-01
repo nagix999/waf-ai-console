@@ -359,10 +359,22 @@ def create_session(db, crypto, payload, actor):
     return row
 
 
-def job_summary(row):
-    return {"id": row.id, "kind": row.kind, "status": row.status, "session_revision": row.session_revision,
+def job_summary(row, *, crypto=None, current_revision=None, authoring_case_ids=None):
+    summary = dict(row.metadata_json or {})
+    # Live records belong to encrypted job results. A similarly named metadata
+    # property must never bypass the closed, authoring-only projection.
+    summary.pop("progress", None)
+    summary.pop("progress_revision", None)
+    if crypto is not None and authoring_case_ids is not None:
+        from .parser_workbench_progress import progress_for_job
+        progress = progress_for_job(row, crypto, current_revision=current_revision,
+                                    authoring_case_ids=authoring_case_ids)
+        if progress is not None:
+            summary["progress"] = progress
+            summary["progress_revision"] = current_revision
+    return {"id": row.id, "workbench_id": row.workbench_id, "kind": row.kind, "status": row.status, "session_revision": row.session_revision,
         "profile_id": row.profile_id, "error_code": row.error_code, "created_at": row.created_at,
-        "started_at": row.started_at, "completed_at": row.completed_at, "summary": row.metadata_json}
+        "started_at": row.started_at, "completed_at": row.completed_at, "summary": summary}
 
 
 def session_detail(db, crypto, identifier, actor):

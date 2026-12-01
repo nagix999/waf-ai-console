@@ -111,12 +111,12 @@ function reviewSession() {
       { case_id: "heldout", case_name: "HIDDEN_CASE_NAME", role: "holdout", heldout_hidden: true, raw_payload: "HIDDEN_RAW_PAYLOAD" }], expectations: [] };
 }
 
-test("simple review exposes needed confirmation and contextual actions without requiring a settings popup", () => {
+test("review prioritizes current task and source comparison while moving optional settings into work actions", () => {
   const Page = load("./ParserWorkbenchV2Review.jsx"), value = reviewSession();
   const html = renderToStaticMarkup(createElement(Page, { session: value, unified: true, onConfirmGroup() {}, onSelectGroups() {}, onModel() {}, onManageFormats() {} }));
-  assert.match(html, /이번에 저장할 그룹/); assert.match(html, /이 그룹에는 HTTP 본문만 담겨 있습니다/);
-  assert.doesNotMatch(html, /이 로그는 맞게 읽음/, "An unverified model value must not offer one-click confirmation");
-  assert.match(html, /다른 로그로 검사/); assert.match(html, /고급 편집/);
+  assert.match(html, /현재 상태와 다음 작업/); assert.match(html, /검증 대상 1개 그룹/); assert.match(html, /작업 메뉴/);
+  assert.doesNotMatch(html, /추출값이 맞음/, "An unverified model value must not offer one-click confirmation");
+  assert.match(html, /추출된 필드/); assert.match(html, /올바른 추출값 지정/);
   assert.doesNotMatch(html, /확인할 설정 선택|완료하지 못한 설정 다시 만들기|>파싱 설정<|HIDDEN_CASE_NAME|HIDDEN_RAW_PAYLOAD/);
 });
 
@@ -125,5 +125,5 @@ test("simple review offers per-log confirmation only for source-verified extract
   value.cases[0].valid_source_spans = true;
   value.cases[0].candidate.raw_source_spans = { body: [[0, 9]] };
   const html = renderToStaticMarkup(createElement(Page, { session: value, unified: true, onSaveExpectation() {} }));
-  assert.match(html, /이 로그는 맞게 읽음/);
+  assert.match(html, /추출값이 맞음/);
 });

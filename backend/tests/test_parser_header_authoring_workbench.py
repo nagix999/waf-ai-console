@@ -89,7 +89,7 @@ def test_code_and_regex_candidates_reach_both_models_but_never_confirm_or_activa
         with client.app.state.session_factory() as db:
             job = db.get(ParserWorkbenchJob, job_id)
             assert job.status == "completed", job.error_code
-            assert common._decrypt(client.app.state.crypto, job.request_ciphertext)["rule_contract_version"] == 4
+            assert common._decrypt(client.app.state.crypto, job.request_ciphertext)["rule_contract_version"] == 5
             assert "fixture.invalid" not in json.dumps(job.metadata_json)
             assert "request_candidates" not in json.dumps(job.metadata_json)
             assert db.get(ParserConfiguration, 1).active_version_id == BASELINE_ID
@@ -108,7 +108,7 @@ def test_code_and_regex_candidates_reach_both_models_but_never_confirm_or_activa
             assert not diagnostic["runtime_eligible"]
 
 
-@pytest.mark.parametrize("contract", [None, 3, 4])
+@pytest.mark.parametrize("contract", [None, 3, 4, 5])
 def test_queued_discovery_uses_its_frozen_authoring_instructions(client, registered_vllm_target, settings, monkeypatch, contract):
     login(client)
     response = client.post(PREFIX + "/sessions", json={"workbench_version": 2, "source": {"analysis_ids": sources(client)}})
@@ -130,8 +130,8 @@ def test_queued_discovery_uses_its_frozen_authoring_instructions(client, registe
         check()
         inputs = json.loads(text)
         assert instructions == ({None: jobs.DISCOVERY_INSTRUCTIONS, 3: jobs.LAYOUT_DISCOVERY_INSTRUCTIONS,
-                                 4: jobs.HEADER_DISCOVERY_INSTRUCTIONS}[contract])
-        assert ("format_observations" in inputs) == (contract == 4)
+                                 4: jobs.HEADER_DISCOVERY_INSTRUCTIONS, 5: jobs.HEADER_DISCOVERY_INSTRUCTIONS}[contract])
+        assert ("format_observations" in inputs) == (contract in {4, 5})
         return output_model.model_validate({"groups": [{"group_id": "http", "name": "Synthetic HTTP",
             "waf_vendor": "SyntheticVendor", "case_ids": [item["case_id"] for item in inputs["samples"]],
             "content_scope": "http_request", "framing": {"kind": "none"}}], "unclassified_case_ids": []})
