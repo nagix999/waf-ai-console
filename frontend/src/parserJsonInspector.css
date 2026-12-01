@@ -1,7 +1,74 @@
 .parser-json-inspector { min-width: 0; min-height: 0; display: flex; flex-direction: column; }
 .parser-json-inspector > .text-inspector { min-width: 0; min-height: 0; }
 .parser-json-inspector .inspector-content { max-height: min(52vh, 520px); overflow: auto; }
+.parser-json-inspector .inspector-search { position: relative; }
 .parser-json-inspector .inspector-json-head,
 .parser-json-inspector .inspector-tools { gap: 8px 12px; }
 .pw-selected-field > .parser-json-inspector { flex: 1 1 0; overflow: auto; }
 .pw-selected-field > .parser-json-inspector .inspector-content { min-height: 100px; }
+
+/* The execution viewer also lives inside a smaller, bounded result pane.
+   Keep its tools compact and reserve the remaining space for the JSON, rather
+   than letting a nested grid grow beyond the parser comparison workspace. */
+.pw-simple-review .pw-selected-field:has(> .parser-json-inspector) {
+  flex: 1 0 240px;
+  min-height: 240px;
+}
+.pw-simple-review .pw-selected-field > .parser-json-inspector {
+  flex: 1 0 210px;
+  min-height: 210px;
+  overflow: auto;
+}
+.pw-simple-review .pw-selected-field > .parser-json-inspector > .text-inspector {
+  display: flex;
+  flex-direction: column;
+  flex: 1 1 0;
+  gap: 6px;
+  min-height: 0;
+}
+.pw-simple-review .pw-selected-field > .parser-json-inspector .inspector-json-head,
+.pw-simple-review .pw-selected-field > .parser-json-inspector .inspector-tools {
+  flex: 0 0 auto;
+  gap: 4px 6px;
+}
+.pw-simple-review .pw-selected-field > .parser-json-inspector .json-legend { display: none; }
+.pw-simple-review .pw-selected-field > .parser-json-inspector .inspector-search {
+  min-width: 0;
+  flex: 1 1 80px;
+  flex-wrap: nowrap;
+  gap: 4px;
+}
+.pw-simple-review .pw-selected-field > .parser-json-inspector .inspector-search input {
+  width: 0;
+  min-width: 50px;
+  min-height: 28px;
+  height: 28px;
+  font-size: 11px;
+  padding: 4px 6px;
+}
+.pw-simple-review .pw-selected-field > .parser-json-inspector .ux-toolbar { flex-wrap: nowrap; gap: 4px; }
+.pw-simple-review .pw-selected-field > .parser-json-inspector :is(.inspector-tools, .inspector-modes) button {
+  min-height: 28px;
+  padding: 4px 7px;
+  font-size: 11px;
+}
+.pw-simple-review .pw-selected-field > .parser-json-inspector .text-inspector > .ux-muted {
+  flex: 0 0 auto;
+  margin: 0;
+  font-size: 10px;
+  line-height: 1.4;
+}
+.pw-simple-review .pw-selected-field > .parser-json-inspector .text-inspector > div:has(> .json-tree) {
+  flex: 1 1 0;
+  min-height: 100px;
+  overflow: hidden;
+}
+.pw-simple-review .pw-selected-field > .parser-json-inspector .text-inspector > pre,
+.pw-simple-review .pw-selected-field > .parser-json-inspector .json-tree.inspector-content {
+  flex: 1 1 0;
+  min-height: 100px;
+  max-height: none;
+  padding: 8px;
+  overscroll-behavior: contain;
+}
+.pw-simple-review .pw-selected-field > .parser-json-inspector .json-tree.inspector-content { height: 100%; }

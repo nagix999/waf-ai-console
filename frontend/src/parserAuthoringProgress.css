@@ -1,4 +1,5 @@
-.pw-live-progress { display: flex; flex-wrap: wrap; align-items: center; gap: 6px 18px; padding: 8px 12px; border: 1px solid var(--line); border-radius: 8px; background: var(--panel); min-width: 0; flex-shrink: 0; font-size: 12px; }
+.pw-live-progress { position: relative; display: flex; flex-wrap: wrap; align-items: center; gap: 6px 18px; padding: 8px 12px; border: 1px solid var(--line); border-radius: 8px; background: var(--panel); min-width: 0; flex-shrink: 0; font-size: 12px; }
+.pw-live-progress > .sr-only { top: 0; left: 0; }
 .pw-live-phase, .pw-live-stats { display: flex; align-items: center; flex-wrap: wrap; gap: 6px 11px; min-width: 0; }
 .pw-live-phase strong { font-size: 12px; }
 .pw-live-phase > span:not(.pw-live-dot) { color: var(--muted); font-size: 11px; }
@@ -18,7 +19,7 @@
 .pw-authoring-status { min-width: 0; }
 .pw-authoring-status[hidden] { display: none; }
 .pw-live-details { border: 1px solid var(--line); border-top: 0; border-radius: 0 0 8px 8px; background: var(--panel); }
-.pw-live-details-body { max-height: 185px; overflow: auto; padding: 0 10px 8px; }
+.pw-live-details-body { position: relative; max-height: 185px; overflow: auto; padding: 0 10px 8px; }
 .pw-live-details-body .pw-live-dialog-heading { margin: 4px 0 8px; }
 .pw-live-details-body .console-tabulator-wrap { margin-top: 0; }
 .pw-live-result-detail { display: grid; gap: 4px; }

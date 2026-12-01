@@ -203,7 +203,7 @@ also perform those authoring checks directly; it never skips qualification or
 human scope/framing confirmation gates.
 
 Earlier model-only requests froze `rule_contract_version=5`, or 6 when automatic
-regrouping was enabled. Contracts 3 through 7 and older jobs without this field
+regrouping was enabled. Contracts 3 through 8 and older jobs without this field
 retain their previous instructions, qualification and execution behavior;
 unknown contract versions fail closed. The runtime engine, rule schema and
 historical artifact hashes are unchanged.
@@ -235,7 +235,7 @@ from repeated unsuccessful correction attempts.
 ### Automatic regrouping and live authoring checks
 
 The optional `auto_regroup_failed` authoring request originally introduced
-contract 6. New generation uses contract 8 as described below, while existing
+contract 6. New generation uses contract 9 as described below, while existing
 queued contracts are not upgraded. The creation dialog explains the
 additional work before the user confirms transmission to the approved internal
 model. Automatic work has one regrouping round, at most five new groups, and
@@ -277,8 +277,8 @@ or public API v3 change is required.
 
 ### Code-first HTTP drafts
 
-Contract 7 introduced code-first v2 rule-generation requests. New contract 8
-retains `code_first_policy.version=parser-http-code-first-v1`, whether automatic
+Contract 7 introduced code-first v2 rule-generation requests. Contract 8 retains
+`code_first_policy.version=parser-http-code-first-v1`, whether automatic
 regrouping is enabled or disabled. Format grouping remains contract 5. Model
 call limits are unchanged: group count plus two shared corrections, with at
 most eight additional calls when automatic regrouping is enabled. The approved
@@ -321,7 +321,7 @@ exceptions and model text are never included in these progress diagnostics.
 
 ### Match-condition semantics in new authoring
 
-New rule-generation jobs freeze `rule_contract_version=8` and
+Contract 8 introduced `rule_contract_version=8` and
 `match_semantics_policy.version=parser-match-semantics-v1`. Earlier jobs through
 contract 7 retain their exact instructions and checks; grouping remains contract
 5. This is an authoring contract, not a rule-schema or runtime-engine change.
@@ -345,6 +345,47 @@ weakens a rule automatically. Successful proposals still need the complete
 authoring-source checks, independent held-out checks, human confirmations and
 official Production approval. Shared correction and model-call limits are
 unchanged; this check does not introduce another model pass.
+
+### Targeted correction and explicit partial HTTP in contract 9
+
+New generation freezes contract 9, the unchanged match-semantics policy, plus
+`match_repair_policy.version=parser-match-repair-v1` and
+`code_first_policy.version=parser-http-code-first-v2`. Jobs through contract 8
+retain their exact compiler and correction behavior. No runtime engine,
+public result schema, database migration or model-output DSL changes here.
+
+Only groups already declared `http_partial` use the extended local compiler.
+Every authoring input must expose one unambiguous source-mapped request method,
+target and HTTP version, and pass the existing v4 matching, extraction,
+partial recognition and source checks. A missing final header boundary does
+not disqualify that declared partial capture. The warning and unknown field
+states remain visible; missing headers or body are not invented or marked
+absent. Full-request groups keep the earlier strict compiler. Body-only input
+is not promoted to HTTP and a full-request declaration is not downgraded.
+Versionless lines, ambiguous/mixed locations and unsupported observations still
+fall back with all original inputs. In particular, a sparse `#015#012` capture
+with one unterminated header may not establish a layout in the unchanged
+observer, whereas a sufficiently observed stored layout can qualify. No new
+separator inference or core-reader rewrite is introduced.
+
+After a literal-prefix contradiction, the next bounded correction receives
+the actual zero-based conflicting condition indexes, a fixed explanation,
+the fields to preserve and, when available, a common HTTP matching candidate
+checked against every original. That candidate is labeled `matching_only`;
+it does not assert whole-rule qualification or human approval. The retry uses
+short dedicated instructions instead of repeating the full authoring guide.
+Only this matching edit is accepted: the server preserves the previous extract,
+capture, content scope and framing, and subjects the composed rule to the same
+whole-input/source checks. It never changes `all` to `any` or silently removes
+conditions. The actual model proposal and the server-preserved fields remain
+separate in encrypted attempt history, not ordinary metadata.
+
+The local repair plan is encrypted and checked by policy, previous-proposal
+hash, input membership and plan hash before reuse. Resuming that checkpoint
+does not repeat local observations or consume another shared correction slot.
+Code checks reserve no model call; existing provider-call and shared correction
+limits remain unchanged. Real-model correction quality and operational format
+coverage still require separate verification.
 
 Before grouping and rule generation, bounded code and fixed HTTP regular
 expressions inspect the already-admitted authoring samples. They distinguish

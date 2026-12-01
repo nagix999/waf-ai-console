@@ -20,7 +20,9 @@ from . import parser_workbench as common
 from . import parser_workbench_v2 as service
 from .concurrency import call_slot
 from .parser_authoring_preanalysis import authoring_preanalysis
-from .parser_authoring_semantics import MATCH_SEMANTICS_POLICY, validate_match_conditions
+from .parser_authoring_semantics import MATCH_CONTRADICTION_CODE, MATCH_SEMANTICS_POLICY, validate_match_conditions
+from .parser_authoring_repair import MATCH_REPAIR_INSTRUCTIONS, MATCH_REPAIR_POLICY, match_repair_context
+from .parser_http_drafts_v2 import CODE_FIRST_POLICY as CODE_FIRST_POLICY_V2
 from .parser_jobs import safe_failure
 from .parser_rule_engine_v4 import inspect_rule, validate_bundle
 from .parser_versions import ParserVersionError
@@ -158,8 +160,10 @@ class AutoAuthoring:
         self.worker, self.legacy = worker, legacy
         self.engine, self.crypto, self.identifier, self.owner = engine, crypto, identifier, owner
         self.profile, self.key, self.document, self.check = profile, key, document, check
-        self.code_first = document.get("rule_contract_version") in (7, 8)
-        self.match_semantics = document.get("rule_contract_version") == 8
+        self.code_first = document.get("rule_contract_version") in (7, 8, 9)
+        self.match_semantics = document.get("rule_contract_version") in (8, 9)
+        self.match_repair = document.get("rule_contract_version") == 9
+        self.code_first_policy = CODE_FIRST_POLICY_V2 if self.match_repair else CODE_FIRST_POLICY
         self.automatic_enabled = not self.code_first or document.get("auto_regroup_failed") is True
         self.automatic_policy = deepcopy(POLICY) if self.automatic_enabled else None
         self.proposal_source = "model"
@@ -177,9 +181,11 @@ class AutoAuthoring:
                 "authoring_result_hashes": {}, "decisions": [], "regrouped_group_count": 0,
                 "retained_rechecks": [], "retained_rechecks_done": []}}
         if self.code_first:
-            self.progress["code_first_policy"] = deepcopy(CODE_FIRST_POLICY)
+            self.progress["code_first_policy"] = deepcopy(self.code_first_policy)
         if self.match_semantics:
             self.progress["match_semantics_policy"] = deepcopy(MATCH_SEMANTICS_POLICY)
+        if self.match_repair:
+            self.progress["match_repair_policy"] = deepcopy(MATCH_REPAIR_POLICY)
         with Session(engine) as db:
             job = db.scalar(select(ParserWorkbenchJob).where(*worker._owned(identifier, owner)))
             if job is None:
@@ -187,9 +193,10 @@ class AutoAuthoring:
             self.call_count, self.call_limit = job.metadata_json.get("call_count", 0), job.metadata_json.get("call_limit", 0)
             if (document.get("workbench_id") != job.workbench_id
                     or document.get("automatic_regroup_policy") != self.automatic_policy
-                    or self.code_first and (document.get("code_first_policy") != CODE_FIRST_POLICY
+                    or self.code_first and (document.get("code_first_policy") != self.code_first_policy
                         or type(document.get("auto_regroup_failed")) is not bool)
                     or self.match_semantics and document.get("match_semantics_policy") != MATCH_SEMANTICS_POLICY
+                    or self.match_repair and document.get("match_repair_policy") != MATCH_REPAIR_POLICY
                     or self.call_limit != self.initial_limit + (POLICY["additional_call_limit"] if self.automatic_enabled else 0)):
                 raise ParserVersionError("parser_workbench_frozen_request_mismatch")
             workbench = common.get_session(db, job.workbench_id)
@@ -204,8 +211,9 @@ class AutoAuthoring:
             if (previous.get("schema_version") != self.progress["schema_version"]
                     or previous.get("request_hash") != self.progress["request_hash"]
                     or previous.get("automatic_regroup_policy") != self.automatic_policy
-                    or previous.get("code_first_policy") != (CODE_FIRST_POLICY if self.code_first else None)
+                    or previous.get("code_first_policy") != (self.code_first_policy if self.code_first else None)
                     or previous.get("match_semantics_policy") != (MATCH_SEMANTICS_POLICY if self.match_semantics else None)
+                    or previous.get("match_repair_policy") != (MATCH_REPAIR_POLICY if self.match_repair else None)
                     or previous.get("kind") != "rule_generation"):
                 raise ParserVersionError("parser_workbench_frozen_request_mismatch")
             self.progress = previous
@@ -383,7 +391,10 @@ class AutoAuthoring:
             self.live("checking", group, rows)
             self.check()
             try:
-                from .parser_http_drafts import compile_http_draft
+                if self.match_repair:
+                    from .parser_http_drafts_v2 import compile_http_draft_v2 as compile_http_draft
+                else:
+                    from .parser_http_drafts import compile_http_draft
                 compiled = await asyncio.to_thread(compile_http_draft, samples, group)
             except Exception:
                 # Optional local candidate discovery must not discard the
@@ -450,6 +461,27 @@ class AutoAuthoring:
         self.persist()
         return True
 
+    async def repair_plan(self, group, samples, record, previous):
+        """Checkpoint local repair guidance before reserving another model call."""
+        previous_hash = common.digest(previous)
+        cached = record.get("_match_repair_plan")
+        if cached and cached.get("previous_rule_hash") == previous_hash:
+            context = cached.get("context")
+            if (cached.get("policy") != MATCH_REPAIR_POLICY or cached.get("case_ids") != group["case_ids"]
+                    or not isinstance(context, dict) or cached.get("context_hash") != common.digest(context)):
+                raise ParserVersionError("parser_workbench_frozen_request_mismatch")
+            return deepcopy(context)
+        from .parser_http_drafts_v2 import common_http_match_hint
+        self.check()
+        candidate = await asyncio.to_thread(common_http_match_hint, samples, group)
+        self.check()
+        context = match_repair_context(previous, candidate)
+        record["_match_repair_plan"] = {"policy": deepcopy(MATCH_REPAIR_POLICY),
+            "previous_rule_hash": previous_hash, "case_ids": list(group["case_ids"]),
+            "context": context, "context_hash": common.digest(context)}
+        self.persist()
+        return deepcopy(context)
+
     async def author(self, group, *, automatic=False):
         identifier = group["group_id"]
         # A completed rule checkpoint can precede its queue's done marker.
@@ -473,23 +505,40 @@ class AutoAuthoring:
             inputs["format_observations"] = observations
         while True:
             correction = bool(record["calls"])
+            pending_repair = (self.match_repair and correction
+                and record.get("_repair_pending_for_call") == record["calls"][-1])
             repair_key = "auto_repairs" if automatic else "initial_repairs"
             limit = min(self.call_limit, self.state.get("auto_start_count", self.initial_limit) + 8) if automatic else self.initial_limit
-            if self.call_count >= limit or correction and self.state[repair_key] >= 2:
+            if self.call_count >= limit or correction and not pending_repair and self.state[repair_key] >= 2:
                 record["stop_reason"] = "call_limit" if self.call_count >= limit else "shared_repair_budget_exhausted"
                 break
-            if correction:
+            if correction and not pending_repair:
                 self.state[repair_key] += 1
+                if self.match_repair:
+                    record["_repair_pending_for_call"] = record["calls"][-1]
                 self.persist()
             saved = record.get("_feedback")
             feedback = WorkbenchOutputError(**saved) if correction and saved else None
-            self.attempt, stage, proposal = None, "response", None
+            self.attempt, stage, proposal, model_repair = None, "response", None, None
             try:
                 instructions = (self.legacy.SEMANTIC_RULE_INSTRUCTIONS if self.match_semantics
                                 else self.legacy.FEEDBACK_RULE_INSTRUCTIONS)
-                value = await self.call(inputs, instructions, RuleProposalV3,
+                call_inputs = inputs
+                if self.match_repair and feedback and feedback.code == MATCH_CONTRADICTION_CODE and feedback.previous_rule:
+                    plan = await self.repair_plan(group, samples, record, feedback.previous_rule)
+                    call_inputs = {**inputs, "match_repair": plan}
+                    instructions = MATCH_REPAIR_INSTRUCTIONS
+                value = await self.call(call_inputs, instructions, RuleProposalV3,
                     "correcting" if correction else "regenerating" if automatic else "generating", group, feedback, record)
                 proposal = value.model_dump(mode="json")
+                if "match_repair" in call_inputs:
+                    # This versioned repair accepts only the model's matching
+                    # edit. Preserve the actual response separately; a scope
+                    # change cannot turn the repair into a body-only escape.
+                    preserved = call_inputs["match_repair"]["preserved_fields"]
+                    model_repair = {"model_proposal": deepcopy(proposal),
+                        "server_preserved_fields": list(preserved)}
+                    proposal.update(deepcopy(preserved))
                 candidate = {**group, "rule": proposal, "content_scope": proposal["content_scope"], "framing": proposal["framing"]}
                 if self.code_first:
                     candidate["proposal_source"] = "model"
@@ -510,6 +559,8 @@ class AutoAuthoring:
                 record.update(status="generated", stop_reason="completed")
                 self.groups[identifier]["generation_status"] = "generated"
                 self.record(record, None, stage, group, correction, proposal)
+                if model_repair:
+                    record["attempts"][-1].update(model_repair)
                 self.persist()
                 return
             except ParserVersionError as exc:
@@ -530,6 +581,8 @@ class AutoAuthoring:
                     record["calls"].append(self.attempt)
                 error = WorkbenchOutputError(safe_failure(exc), "transport") if isinstance(exc, (httpx.HTTPError, TimeoutError)) else output_error(exc, stage, RuleProposalV3, proposal)
                 self.record(record, error, stage, group, correction, proposal)
+                if model_repair and self.attempt is not None:
+                    record["attempts"][-1].update(model_repair)
                 self.groups[identifier]["generation_status"] = "failed"
                 self.persist()
                 if not isinstance(exc, ValueError) or error.stage == "transport" or error.code == "parser_workbench_refusal":
@@ -733,16 +786,20 @@ async def run(engine, crypto, identifier, owner, profile, key, document, check):
 def prepare_application(session, state, result, job, crypto):
     """Validate the whole replacement before the enclosing transaction commits."""
     request = common._decrypt(crypto, job.request_ciphertext)
-    code_first = request.get("rule_contract_version") in (7, 8)
-    match_semantics = request.get("rule_contract_version") == 8
+    code_first = request.get("rule_contract_version") in (7, 8, 9)
+    match_semantics = request.get("rule_contract_version") in (8, 9)
+    match_repair = request.get("rule_contract_version") == 9
+    code_first_policy = CODE_FIRST_POLICY_V2 if match_repair else CODE_FIRST_POLICY
     automatic_enabled = not code_first or request.get("auto_regroup_failed") is True
     automatic_policy = POLICY if automatic_enabled else None
-    if (request.get("rule_contract_version") not in (6, 7, 8)
-            or code_first and (request.get("code_first_policy") != CODE_FIRST_POLICY
-                or result.get("code_first_policy") != CODE_FIRST_POLICY
+    if (request.get("rule_contract_version") not in (6, 7, 8, 9)
+            or code_first and (request.get("code_first_policy") != code_first_policy
+                or result.get("code_first_policy") != code_first_policy
                 or type(request.get("auto_regroup_failed")) is not bool)
             or match_semantics and (request.get("match_semantics_policy") != MATCH_SEMANTICS_POLICY
                 or result.get("match_semantics_policy") != MATCH_SEMANTICS_POLICY)
+            or match_repair and (request.get("match_repair_policy") != MATCH_REPAIR_POLICY
+                or result.get("match_repair_policy") != MATCH_REPAIR_POLICY)
             or request.get("automatic_regroup_policy") != automatic_policy
             or result.get("automatic_regroup_policy") != automatic_policy
             or result.get("request_hash") != common.digest(request) or state.get("rules_locked")):

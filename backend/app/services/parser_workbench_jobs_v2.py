@@ -22,6 +22,7 @@ from .parser_authoring_guidance import (
 )
 from .parser_authoring_preanalysis import authoring_preanalysis
 from .parser_authoring_semantics import MATCH_SEMANTICS_POLICY
+from .parser_authoring_repair import MATCH_REPAIR_POLICY
 from .parser_jobs import approved_profile, safe_failure
 from .parser_rule_engine_v4 import ParserRuleError, inspect_rule, validate_bundle
 from .parser_versions import ParserVersionError
@@ -189,16 +190,17 @@ def enqueue_job(db, crypto, identifier, payload, actor, kind):
     case_map = {alias: identifier for identifier, alias in aliases.items()}
     samples = [{**s, "case_id": aliases[s["case_id"]]} for s in samples]
     automatic = kind == "rule_generation" and getattr(payload, "auto_regroup_failed", False) is True
-    request = {"schema_version": "parser-workbench-job-v2", "rule_contract_version": 8 if kind == "rule_generation" else 5,
+    request = {"schema_version": "parser-workbench-job-v2", "rule_contract_version": 9 if kind == "rule_generation" else 5,
         "samples": samples, "groups": groups,
         "case_map": case_map, "baseline_content_hash": frozen["baseline_content_hash"],
         "state_groups_hash": common.digest(state.get("groups", [])), "selected_group_ids": [g["group_id"] for g in groups],
         "unclassified_case_ids": list(state.get("unclassified_case_ids", []))}
     if kind == "rule_generation":
-        from .parser_auto_authoring import POLICY, CODE_FIRST_POLICY
+        from .parser_auto_authoring import POLICY, CODE_FIRST_POLICY_V2
         request.update(automatic_regroup_policy=deepcopy(POLICY) if automatic else None,
-                       auto_regroup_failed=automatic, code_first_policy=deepcopy(CODE_FIRST_POLICY),
+                       auto_regroup_failed=automatic, code_first_policy=deepcopy(CODE_FIRST_POLICY_V2),
                        match_semantics_policy=deepcopy(MATCH_SEMANTICS_POLICY),
+                       match_repair_policy=deepcopy(MATCH_REPAIR_POLICY),
                        workbench_id=row.id, state_group_count=len(state.get("groups", [])))
     if kind == "format_discovery":
         worker._budget(profile, common.canonical({"samples": samples}), HEADER_DISCOVERY_INSTRUCTIONS)
@@ -240,19 +242,21 @@ def validate_frozen_request(document, frozen, state, kind):
     samples = [{**s, "case_id": aliases[s["case_id"]]} for s in expected]
     groups = _groups_for_request(state, kind, document.get("selected_group_ids") if kind == "rule_generation" else None)
     contract = document.get("rule_contract_version")
-    if contract in (6, 7, 8):
-        from .parser_auto_authoring import POLICY, CODE_FIRST_POLICY
+    if contract in (6, 7, 8, 9):
+        from .parser_auto_authoring import POLICY, CODE_FIRST_POLICY, CODE_FIRST_POLICY_V2
         automatic = contract == 6 or document.get("auto_regroup_failed") is True
         if (kind != "rule_generation"
-                or contract in (7, 8) and (document.get("code_first_policy") != CODE_FIRST_POLICY
+                or contract in (7, 8, 9) and (document.get("code_first_policy") != (
+                    CODE_FIRST_POLICY_V2 if contract == 9 else CODE_FIRST_POLICY)
                     or type(document.get("auto_regroup_failed")) is not bool)
-                or contract == 8 and document.get("match_semantics_policy") != MATCH_SEMANTICS_POLICY
+                or contract in (8, 9) and document.get("match_semantics_policy") != MATCH_SEMANTICS_POLICY
+                or contract == 9 and document.get("match_repair_policy") != MATCH_REPAIR_POLICY
                 or document.get("automatic_regroup_policy") != (POLICY if automatic else None)
                 or type(document.get("state_group_count")) is not int
                 or document["state_group_count"] != len(state.get("groups", []))
                 or not isinstance(document.get("workbench_id"), str)):
             raise ParserVersionError("parser_workbench_frozen_request_mismatch")
-    if ((contract is not None and (type(contract) is not int or contract not in {3, 4, 5, 6, 7, 8}))
+    if ((contract is not None and (type(contract) is not int or contract not in {3, 4, 5, 6, 7, 8, 9}))
             or frozen.get("schema_version") != service.SCHEMA or document.get("schema_version") != "parser-workbench-job-v2"
             or document.get("samples") != samples or document.get("case_map") != {alias: i for i, alias in aliases.items()}
             or document.get("groups") != groups or document.get("state_groups_hash") != common.digest(state.get("groups", []))
@@ -279,7 +283,7 @@ def _persist_progress(engine, crypto, identifier, owner, progress):
 
 
 async def run(engine, crypto, identifier, owner, profile, key, document, kind, check):
-    if document.get("rule_contract_version") in (6, 7, 8):
+    if document.get("rule_contract_version") in (6, 7, 8, 9):
         from .parser_auto_authoring import run as automatic_run
         if kind != "rule_generation":
             raise ParserVersionError("parser_workbench_frozen_request_mismatch")
@@ -540,7 +544,7 @@ async def run(engine, crypto, identifier, owner, profile, key, document, kind, c
 
 def apply_result(session, state, result, job, crypto):
     request_contract = common._decrypt(crypto, job.request_ciphertext).get("rule_contract_version")
-    guarded_authoring = request_contract in (6, 7, 8)
+    guarded_authoring = request_contract in (6, 7, 8, 9)
     if guarded_authoring and result.get("kind") != "rule_generation":
         raise ParserVersionError("parser_workbench_frozen_request_mismatch")
     if result.get("kind") == "format_discovery":

@@ -26,14 +26,15 @@ def deterministic_local_inspection(monkeypatch):
     monkeypatch.setattr(parser_authoring_guidance, "_Budget", Budget)
 
 
-def create(client, *, separator="\r\n", wrapped=False, scope="http_request", body_size=0):
+def create(client, *, separator="\r\n", wrapped=False, scope="http_request", body_size=0, complete_head=True, header_fields=2):
     login(client)
     paths = ("/alpha", "/beta", "/gamma", "/delta", "/epsilon", "/zeta", "/eta", "/theta")
     identifiers = sources(client, paths)
     with client.app.state.session_factory() as db:
         for index, identifier in enumerate(identifiers):
-            raw = separator.join([f"{'GET' if index % 2 else 'POST'} /synthetic{paths[index]}?q=test HTTP/1.1",
-                "Host: fixture.invalid", "User-Agent: synthetic-client", "", " /@/" + "X" * body_size])
+            lines = [f"{'GET' if index % 2 else 'POST'} /synthetic{paths[index]}?q=test HTTP/1.1",
+                "Host: fixture.invalid"] + (["User-Agent: synthetic-client"] if header_fields > 1 else [])
+            raw = separator.join(lines + (["", " /@/" + "X" * body_size] if complete_head else []))
             if wrapped:
                 raw = json.dumps({"capture": raw})
             db.get(Analysis, identifier).payload_ciphertext = client.app.state.crypto.encrypt_text(raw)
@@ -86,9 +87,10 @@ def test_regular_http_is_qualified_without_any_model_reservation(client, setting
     assert run(client, settings)
     request, result, metadata, status, frozen = documents(client, session, identifier)
     assert status == "completed", (result, metadata)
-    assert request["rule_contract_version"] == 8
+    assert request["rule_contract_version"] == 9
     assert request["match_semantics_policy"] == automatic.MATCH_SEMANTICS_POLICY
-    assert request["code_first_policy"] == automatic.CODE_FIRST_POLICY
+    assert request["code_first_policy"] == automatic.CODE_FIRST_POLICY_V2
+    assert request["match_repair_policy"] == automatic.MATCH_REPAIR_POLICY
     assert request["auto_regroup_failed"] is False and request["automatic_regroup_policy"] is None
     assert metadata["call_count"] == 0 and metadata["call_limit"] == 3
     assert result["live_progress"]["attempt"] == 0 and result["live_progress"]["proposal_source"] == "code"

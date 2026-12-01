@@ -233,7 +233,7 @@ export default function ParserReadReview({
     {quickEditPanel || confirmationChecks}
     {issuesPanel}
     {generationIssue && !inlineSetup && <section className="pw-task-generation-detail" aria-label={w("파서 생성 실패 원인", "Parser generation failure")}>
-      <strong>{failedGroup.name}</strong><p title={generationIssue.reason}>{generationIssue.reason}</p><small>{generationIssue.next}</small>
+      <strong title={failedGroup.name}>{failedGroup.name}</strong><p title={generationIssue.reason}>{generationIssue.reason}</p><small>{generationIssue.next}</small>
       {!locked && onModel && <button type="button" className="primary" disabled={busy || editingContext} onClick={() => onModel("generate", [failedGroup.group_id])}>{w("이 그룹만 다시 생성", "Regenerate this group")}</button>}
     </section>}
     <table className="pw-normalized-fields pw-field-summary"><thead><tr>
