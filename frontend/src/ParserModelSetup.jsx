@@ -3,7 +3,7 @@ import { useConsolePreferences } from "./consolePreferences.jsx";
 import { PARSER_AUTO_REGROUP_LIMITS } from "./parserAuthoringProgress.js";
 
 export default function ParserModelSetup({ kind, profiles, profileId, onProfileChange, consent, onConsentChange,
-  autoRegroup, onAutoRegroupChange, useCodeFirst, busy, disabled, onSubmit, onCancel }) {
+  autoRegroup, onAutoRegroupChange, useCodeFirst, groupCount = 0, busy, disabled, onSubmit, onCancel }) {
   const { locale } = useConsolePreferences(), w = (ko, en) => locale === "en" ? en : ko;
   const heading = useRef(null), discovering = kind === "discover";
   useEffect(() => { heading.current?.focus({ preventScroll: true }); }, [kind]);
@@ -22,11 +22,12 @@ export default function ParserModelSetup({ kind, profiles, profileId, onProfileC
         <small>{w("별도 검증용 로그와 참고 판정은 보내지 않습니다. 모델을 사용하면 GPU와 처리 시간이 소요됩니다.", "Held-out logs and reference verdicts are excluded. Model calls use GPU resources and processing time.")}</small></div>
       <button type="button" className="primary" disabled={busy || disabled || !consent || !profiles.some(profile => profile.id === profileId)} onClick={onSubmit}>{busy ? w("접수 중…", "Submitting…") : discovering ? w("로그 묶기", "Group logs") : w("파서 만들기", "Create parser")}</button>
     </div>
+    {useCodeFirst && !discovering && groupCount > 0 && <small className="pw-model-total-limit">{w(`이번 작업: ${groupCount}개 그룹 / 전체 모델 호출 최대 ${groupCount + 2 + (autoRegroup ? PARSER_AUTO_REGROUP_LIMITS.additionalCalls : 0)}회. 코드로 처리한 그룹에는 모델을 호출하지 않을 수 있습니다.`, `This job: ${groupCount} groups / at most ${groupCount + 2 + (autoRegroup ? PARSER_AUTO_REGROUP_LIMITS.additionalCalls : 0)} model calls. Groups handled by code may need no model call.`)}</small>}
     {useCodeFirst && !discovering && <details className="pw-inline-details pw-model-options"><summary>{autoRegroup
       ? w(`자동 보완 켜짐 / 추가 호출 최대 ${PARSER_AUTO_REGROUP_LIMITS.additionalCalls}회`, `Automatic repair on / up to ${PARSER_AUTO_REGROUP_LIMITS.additionalCalls} extra calls`)
       : w("자동 보완 꺼짐 / 추가 분리 호출 없음", "Automatic repair off / no extra regrouping calls")}</summary>
       <label className="checkbox-row"><input type="checkbox" checked={autoRegroup} disabled={busy} onChange={event => onAutoRegroupChange(event.target.checked)} />{w("실패한 로그 자동 분리 후 다시 생성", "Automatically regroup failed logs and generate again")}</label>
-      <p>{w(`최대 ${PARSER_AUTO_REGROUP_LIMITS.rounds}회 분리하고 새 그룹을 최대 ${PARSER_AUTO_REGROUP_LIMITS.newGroups}개 만듭니다. 추가 모델 호출은 최대 ${PARSER_AUTO_REGROUP_LIMITS.additionalCalls}회입니다. 수집 방식 확인과 운영 승인은 자동으로 처리하지 않습니다.`, `Regroup at most once into ${PARSER_AUTO_REGROUP_LIMITS.newGroups} new groups, with at most ${PARSER_AUTO_REGROUP_LIMITS.additionalCalls} extra model calls. Collection review and Production approval remain manual.`)}</p>
+      <p>{w(`실패한 로그를 벤더별로 모아 최대 ${PARSER_AUTO_REGROUP_LIMITS.rounds}회 다시 묶습니다. 회차마다 새 그룹은 최대 ${PARSER_AUTO_REGROUP_LIMITS.newGroups}개이며 추가 모델 호출은 전체 최대 ${PARSER_AUTO_REGROUP_LIMITS.additionalCalls}회입니다. 성공한 파서는 보존하고 수집 방식 확인과 운영 승인은 자동으로 처리하지 않습니다.`, `Regroup failed logs by vendor for up to ${PARSER_AUTO_REGROUP_LIMITS.rounds} rounds, with at most ${PARSER_AUTO_REGROUP_LIMITS.newGroups} new groups per round and ${PARSER_AUTO_REGROUP_LIMITS.additionalCalls} extra model calls overall. Successful parsers are preserved. Collection review and Production approval remain manual.`)}</p>
     </details>}
   </section>;
 }

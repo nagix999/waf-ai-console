@@ -25,7 +25,7 @@
 .pw-task-generation-detail p { margin: 0; font-size: 12px; line-height: 1.6; }
 .pw-task-generation-detail .parser-actions { gap: 8px; }
 .pw-task-stage-status { display: block; font-size: 11px; font-weight: 400; color: var(--muted); margin-top: 2px; }
-.pw-task-phases { display: grid; grid-template-columns: repeat(4, minmax(0, 1fr)); padding: 0; margin: 0; gap: 10px; list-style: none; flex-shrink: 0; }
+.pw-task-phases { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); padding: 0; margin: 0; gap: 10px; list-style: none; flex-shrink: 0; }
 .pw-task-phases li { display: flex; align-items: center; gap: 9px; padding: 8px 12px; border: 1px solid var(--line); border-radius: 8px; font-size: 12px; background: var(--panel); min-width: 0; }
 .pw-task-phases li > span { display: grid; place-items: center; border-radius: 50%; width: 24px; height: 24px; flex-shrink: 0; background: var(--raised); color: var(--muted); }
 .pw-task-phases li[data-state="1"] { border-color: color-mix(in srgb, var(--accent) 45%, var(--line)); background: var(--pw-soft); }

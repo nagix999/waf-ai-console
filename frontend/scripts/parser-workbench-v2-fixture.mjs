@@ -1,11 +1,12 @@
 // Synthetic UI fixture. No production data, actual model calls or database.
 import { parserWorkbenchFixture } from "./parser-workbench-fixture.mjs";
 
-export function parserWorkbenchV2Fixture({ partial = false, progress = false, codeFirst = false } = {}) {
+export function parserWorkbenchV2Fixture({ partial = false, progress = false, codeFirst = false, iterative = false } = {}) {
   return parserWorkbenchFixture().replace("export async function request(path,options={})", "async function legacyWorkbenchRequest(path,options={})") + `
 const v2PartialScenario=${JSON.stringify(partial)};
 const v2ProgressScenario=${JSON.stringify(progress)};
 const v2CodeFirstScenario=${JSON.stringify(codeFirst)};
+const v2IterativeScenario=${JSON.stringify(iterative)};
 const v2Contract={schema_version:'payload-normalization-v1',fields:[['method','메서드','Method'],['uri','요청 경로','Request path'],['protocol','HTTP 버전','HTTP version'],['headers','헤더','Headers'],['query','쿼리','Query'],['body','본문','Body']].map(([name,label_ko,label_en])=>({name,label_ko,label_en,type:['headers','query'].includes(name)?'pairs':'string',description_ko:'원문에서 확인한 값을 보존합니다.',description_en:'Preserve values observed in the source.'})),states:[{value:'extracted',label_ko:'추출됨',label_en:'Extracted'},{value:'unknown',label_ko:'확인 필요',label_en:'Needs confirmation'},{value:'uncollected',label_ko:'수집 대상 아님',label_en:'Not collected'}],scopes:[{value:'body_only',label_ko:'본문 전용',label_en:'Body only',required_fields:['body']}],principles:[{ko:'원본을 보존하고 없는 필드를 만들지 않습니다.',en:'Preserve the original and never invent missing fields.'}]};
 const v2Rule=(scope='body_only',framing={kind:'none'})=>({schema_version:'parser-rule-proposal-v2',name:scope==='body_only'?'본문 원문 추출':'HTTP 요청 추출',content_scope:scope,framing,match:{all:[{kind:'starts_with',value:scope==='body_only'?'{':'GET '}]},extract:{kind:'raw_payload'},capture:{line_endings:'actual',request_line_whitespace:'strict',skip_leading_blank_lines:false},reason_ko:'수집된 내용의 원문 위치를 유지하며 추출합니다.',limitations_ko:'다른 형식은 별도 규칙으로 확인합니다.'});
 const v2Cases=[
@@ -104,6 +105,18 @@ if(path.endsWith('/generate')){
   const statuses=(checked,failIndex=-1)=>selectedCases.map((c,i)=>({case_id:c.case_id,status:i>=checked?'pending':i===failIndex?'failed':'passed',match_status:i>=checked?'unknown':i===failIndex?'not_matched':'matched',extraction_status:i>=checked?'unknown':'success',recognition_status:i>=checked?'unknown':i===failIndex?'failed':'qualified',source_valid:i<checked,...(i===failIndex?{code:'parser_rule_not_matched',match_code:'parser_prefix_mismatch',extraction_code:'ok',recognition_code:'parser_request_not_qualified',warning_codes:['request_protocol_not_recognized','headers_terminator_missing','escaped_line_endings_not_decoded']}:{})}));
   const frame=(sequence,phase,checked,failedCount=0,attempt=1)=>({schema_version:'parser-authoring-progress-v1',sequence,phase,group_id:selected[0].group_id,group_index:1,group_total:selected.length,attempt:codeOnly?0:attempt,...(v2CodeFirstScenario?{proposal_source:codeOnly?'code':'model'}:{}),checked,total,passed:checked-failedCount,failed:failedCount,regrouped_group_count:0,remaining_call_budget:8,cases:statuses(checked,failedCount?Math.min(2,checked-1):-1)});
   const frames=codeOnly?[frame(0,'checking',0),frame(1,'checking',total),frame(2,'completed',total)]:[frame(0,'generating',0),frame(1,'checking',Math.min(1,total)),frame(2,'checking',Math.min(2,total),total>1?1:0),frame(3,'correcting',0,0,2),frame(4,'checking',total,total?1:0,2),frame(5,'regrouping',total,total?1:0,2),frame(6,'rechecking',total,failed?1:0,3),frame(7,failed?'partial':'completed',total,failed?1:0,3)];
+  if(v2IterativeScenario){
+   const all=v2Cases.filter(c=>c.role==='authoring'),outcomes=new Map(all.map(c=>[c.case_id,{case_id:c.case_id,status:'pending',match_status:'unknown',extraction_status:'unknown',recognition_status:'unknown',source_valid:false}]));
+   for(const f of frames){
+    if(['checking','rechecking','completed','partial'].includes(f.phase))for(const g of selected){
+     const rows=f.cases.filter(c=>g.case_ids.includes(c.case_id)),qualified=rows.length===g.case_ids.length&&rows.every(c=>c.status==='passed');
+     for(const row of rows)if(qualified||row.status==='failed')outcomes.set(row.case_id,JSON.parse(JSON.stringify(row)));
+    }
+    const values=[...outcomes.values()],passed=values.filter(c=>c.status==='passed').length,failures=values.filter(c=>c.status==='failed').length;
+    f.global_progress={schema_version:'parser-iterative-progress-v1',scope:'authoring',total:all.length,passed,failed:failures,unchecked:all.length-passed-failures,remaining:all.length-passed,round:f.sequence>=6?2:f.sequence>=5?1:0,max_rounds:2,call_count:Math.min(f.sequence,4),call_limit:selected.length+18,target_total:total,stop_reason:f.phase==='partial'?'no_improvement':f.phase==='completed'?'completed':null,cases:JSON.parse(JSON.stringify(values))};
+   }
+   s.iterative_authoring={schema_version:'parser-iterative-authoring-v1',job_id:job.id,round_count:2,lineage:[],stops:failed?[{round:2,code:'no_improvement'}]:[]};
+  }
   const callSummary=v2CodeFirstScenario?{call_count:selected.filter(g=>g.group_id!=='http').length}:{};
   const completed=JSON.parse(JSON.stringify(s));completed.revision++;completed.jobs[0]={...job,workbench_id:s.id,session_revision:before.revision+1,summary:{...callSummary,applied_revision:completed.revision,progress:frames.at(-1)}};
   if(codeOnly&&!v2ProgressScenario){wb.session=completed;return JSON.parse(JSON.stringify(completed.jobs[0]));}

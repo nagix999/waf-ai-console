@@ -23,6 +23,7 @@ CODES = RULE_CODES | frozenset({"ok", "pending", "checking", "unrecorded_error",
     "parser_rule_qualified", "parser_rule_not_matched", "parser_request_not_qualified",
     "parser_prefix_mismatch", "parser_json_value_mismatch", "parser_json_string_missing",
     "parser_match_condition_failed", "parser_source_encoding_invalid", "parser_rule_source_limit"})
+CODES = CODES | {"parser_group_not_qualified", "parser_bundle_regression_failed"}
 WARNING_CODES = frozenset({
     "request_protocol_not_recognized", "headers_terminator_missing",
     "request_line_not_recognized", "request_target_not_recognized",
@@ -154,6 +155,11 @@ def project_progress(value, authoring_case_ids):
         return None
     result = {"schema_version": VERSION, "sequence": value["sequence"], "phase": value["phase"],
         **counts, "cases": cases}
+    if "global_progress" in value:
+        from .parser_iterative_progress import project_global
+        global_progress = project_global(value["global_progress"], known)
+        if global_progress is not None:
+            result["global_progress"] = global_progress
     proposal_source = value.get("proposal_source")
     if isinstance(proposal_source, str) and proposal_source in {"code", "model"}:
         result["proposal_source"] = proposal_source

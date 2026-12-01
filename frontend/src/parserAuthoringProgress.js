@@ -9,6 +9,8 @@ const EXTRACTION = new Set(["success", "failed", "error", "unknown"]);
 const RECOGNITION = new Set(["qualified", "failed", "error", "unknown"]);
 const STATUS = new Set(["pending", "checking", "passed", "failed"]);
 const CODE_WORDS = {
+  parser_group_not_qualified: ["이 그룹의 자동 검사가 아직 완료되지 않았습니다.", "Automatic checks for this group are not complete."],
+  parser_bundle_regression_failed: ["새 파서가 다른 로그의 추출 결과와 충돌해 이 초안을 채택하지 않았습니다.", "The new parser conflicted with extraction for other logs, so this draft was not accepted."],
   parser_match_conditions_contradictory: ["한 로그에서 동시에 만족할 수 없는 시작 조건입니다.", "These starting conditions cannot all match the same log."],
   parser_rule_not_matched: ["적용 조건이 로그와 맞지 않습니다.", "The matching conditions do not fit this log."],
   parser_prefix_mismatch: ["시작 문자열이 원문과 다릅니다.", "The starting text differs from the source."],
@@ -52,18 +54,42 @@ const WARNING_CODES = new Set(["request_protocol_not_recognized", "headers_termi
 const number = value => Number.isSafeInteger(value) && value >= 0 && value <= 1_000_000 ? value : null;
 const identifier = value => typeof value === "string" && IDENTIFIER.test(value);
 
-export const PARSER_AUTO_REGROUP_LIMITS = Object.freeze({ rounds: 1, newGroups: 5, additionalCalls: 8 });
+// Bounds for a new generation request. Frozen older jobs keep their own
+// progress and recorded limits; these values never reinterpret that history.
+export const PARSER_AUTO_REGROUP_LIMITS = Object.freeze({ rounds: 2, newGroups: 5, additionalCalls: 16 });
 
-export function safeParserAuthoringProgress(value, cases = []) {
-  if (value?.schema_version !== "parser-authoring-progress-v1" || !PHASES.has(value.phase)
-    || number(value.sequence) === null) return null;
-  const counters = Object.fromEntries(["checked", "total", "passed", "failed"].map(key => [key, number(value[key])]));
-  if (Object.values(counters).some(count => count === null) || counters.total > 100
-    || counters.checked > counters.total || counters.passed + counters.failed !== counters.checked) return null;
-  const known = new Set((Array.isArray(cases) ? cases : []).filter(item => item.role === "authoring" && item.heldout_hidden !== true).map(item => item.case_id));
-  if (counters.total > known.size) return null;
+export function safeParserGlobalProgress(value, cases = []) {
+  if (value?.schema_version !== "parser-iterative-progress-v1" || value.scope !== "authoring") return null;
+  const known = new Set((Array.isArray(cases) ? cases : []).filter(item => item.role === "authoring"
+    && item.heldout_hidden !== true).map(item => item.case_id));
+  const keys = ["total", "passed", "failed", "unchecked", "remaining", "round", "max_rounds", "call_count", "call_limit"];
+  const counts = Object.fromEntries(keys.map(key => [key, number(value[key])]));
+  if (Object.values(counts).some(count => count === null) || counts.total !== known.size || counts.total > 100
+    || counts.total !== counts.passed + counts.failed + counts.unchecked
+    || counts.remaining !== counts.failed + counts.unchecked || counts.round > counts.max_rounds
+    || counts.max_rounds > 2 || counts.call_count > counts.call_limit || counts.call_limit > 1000) return null;
+  // A stop code is technical metadata. Rendering maps only fixed known codes;
+  // unknown values must produce an explicit generic reason, never raw text.
+  let rows;
+  if (Array.isArray(value.cases)) {
+    rows = safeCaseProgressRows(value.cases, known);
+    if (!rows || rows.length !== counts.total || rows.filter(row => row.status === "passed").length !== counts.passed
+      || rows.filter(row => row.status === "failed").length !== counts.failed) return null;
+  }
+  return { schema_version: value.schema_version, scope: "authoring", ...counts,
+    ...(rows ? { cases: rows } : {}),
+    ...(number(value.target_total) !== null && value.target_total <= counts.total ? { target_total: value.target_total } : {}),
+    stop_reason: value.stop_reason == null ? null : PARSER_ITERATIVE_STOP_CODES.has(value.stop_reason)
+      ? value.stop_reason : "unrecorded_error" };
+}
+
+const PARSER_ITERATIVE_STOP_CODES = new Set(["completed", "automatic_disabled", "no_structural_failures", "no_improvement",
+  "same_partition", "round_limit", "call_limit", "group_limit", "rule_limit", "replacement_requires_review",
+  "invalid_partition", "regroup_failed", "remote_interrupted", "context_budget"]);
+
+function safeCaseProgressRows(values, known) {
   const seen = new Set(), checkedCases = [];
-  for (const item of (Array.isArray(value.cases) ? value.cases : []).slice(0, 100)) {
+  for (const item of (Array.isArray(values) ? values : []).slice(0, 100)) {
     if (!identifier(item?.case_id) || !known.has(item.case_id) || seen.has(item.case_id) || !STATUS.has(item.status)) continue;
     if (item.status === "passed" && (item.match_status !== "matched" || item.extraction_status !== "success"
       || item.recognition_status !== "qualified" || item.source_valid !== true)) return null;
@@ -77,9 +103,24 @@ export function safeParserAuthoringProgress(value, cases = []) {
       recognition_status: RECOGNITION.has(item.recognition_status) ? item.recognition_status : "unknown",
       source_valid: item.source_valid === true, ...diagnostics });
   }
+  return checkedCases;
+}
+
+export function safeParserAuthoringProgress(value, cases = []) {
+  if (value?.schema_version !== "parser-authoring-progress-v1" || !PHASES.has(value.phase)
+    || number(value.sequence) === null) return null;
+  const counters = Object.fromEntries(["checked", "total", "passed", "failed"].map(key => [key, number(value[key])]));
+  if (Object.values(counters).some(count => count === null) || counters.total > 100
+    || counters.checked > counters.total || counters.passed + counters.failed !== counters.checked) return null;
+  const known = new Set((Array.isArray(cases) ? cases : []).filter(item => item.role === "authoring" && item.heldout_hidden !== true).map(item => item.case_id));
+  if (counters.total > known.size) return null;
+  const checkedCases = safeCaseProgressRows(value.cases, known);
+  if (!checkedCases) return null;
+  const global = safeParserGlobalProgress(value.global_progress, cases);
   return { schema_version: value.schema_version, sequence: value.sequence, phase: value.phase, ...counters,
     ...(["code", "model"].includes(value.proposal_source) ? { proposal_source: value.proposal_source } : {}),
     ...(identifier(value.group_id) ? { group_id: value.group_id } : {}),
+    ...(global ? { global_progress: global } : {}),
     ...Object.fromEntries(["group_index", "group_total", "attempt", "regrouped_group_count", "remaining_call_budget"]
       .filter(key => number(value[key]) !== null).map(key => [key, value[key]])), cases: checkedCases };
 }
@@ -131,14 +172,14 @@ export function parserJobsStillRunning(jobs, sessionId, revision) {
 
 export function parserAuthoringPhaseLabel(phase, english = false, proposalSource) {
   if (proposalSource === "code" && ["generating", "checking", "rechecking"].includes(phase)) {
-    return english ? "Inspecting a code-generated rule" : "코드로 만든 규칙 검사 중";
+    return english ? "Checking a code-generated parser" : "코드로 만든 파서 검사 중";
   }
   const words = {
-    pending: ["생성 대기", "Waiting to generate"], generating: ["규칙 생성 중", "Generating rules"],
-    checking: ["로그에 규칙 적용 중", "Applying rules to logs"], correcting: ["규칙 교정 중", "Correcting rules"],
+    pending: ["생성 대기", "Waiting to generate"], generating: ["파서 생성 중", "Generating parsers"],
+    checking: ["로그 자동 검사 중", "Checking logs"], correcting: ["파서 보완 중", "Improving parsers"],
     regrouping: ["실패한 로그 자동 분리 중", "Automatically regrouping failed logs"],
-    regenerating: ["분리한 그룹의 규칙 생성 중", "Generating rules for split groups"],
-    rechecking: ["분리 후 규칙 적용 중", "Checking rules after regrouping"],
+    regenerating: ["재분류한 로그의 파서 생성 중", "Generating parsers for regrouped logs"],
+    rechecking: ["재분류한 로그 검사 중", "Checking regrouped logs"],
     completed: ["생성 검사 완료", "Authoring checks complete"], partial: ["생성 검사 일부 완료", "Some authoring checks need attention"],
     failed: ["생성 검사 중단", "Authoring checks stopped"],
   };
@@ -157,6 +198,9 @@ export function parserAuthoringCaseReasons(item, english = false) {
   if (item?.status !== "failed") return [];
   const words = value => value?.[english ? 1 : 0];
   const messages = [], seen = new Set();
+  if (item.code === "parser_bundle_regression_failed") {
+    const message = words(CODE_WORDS[item.code]); messages.push(message); seen.add(message);
+  }
   const firstFailure = ["not_matched", "error"].includes(item.match_status) ? "match"
     : ["failed", "error"].includes(item.extraction_status) ? "extraction"
       : ["failed", "error"].includes(item.recognition_status) ? "recognition" : "source";
@@ -194,6 +238,17 @@ export function parserAuthoringCaseReasons(item, english = false) {
 
 export function parserAutomaticStopLabel(code, english = false) {
   const words = {
+    completed: ["자동 생성 작업을 마쳤습니다. 확인과 별도 검증은 계속할 수 있습니다.", "Automatic generation has finished. Review and separate validation can continue."],
+    no_structural_failures: ["자동 재분류로 처리할 수 있는 항목이 없어 보완을 종료했습니다.", "Automatic repair stopped because no remaining items can be handled by regrouping."],
+    no_improvement: ["개선되는 로그가 없어 자동 보완을 종료했습니다.", "Automatic repair stopped because no additional logs improved."],
+    same_partition: ["다르게 묶을 구조 차이를 찾지 못해 자동 보완을 종료했습니다.", "Automatic repair stopped because no different grouping was found."],
+    invalid_partition: ["새 그룹이 로그 배정 조건을 충족하지 못해 이전 결과를 유지했습니다.", "The new groups did not meet the partition requirements; previous results were retained."],
+    regroup_failed: ["재분류 작업을 끝내지 못했습니다. 완료된 결과는 유지합니다.", "Regrouping could not finish. Completed results are retained."],
+    remote_interrupted: ["모델 작업이 중단되어 자동 보완을 종료했습니다. 완료된 결과는 유지합니다.", "Automatic repair stopped after a model interruption. Completed results are retained."],
+    round_limit: ["자동 보완 횟수 한도에 도달했습니다.", "The automatic repair round limit was reached."],
+    call_limit: ["모델 호출 한도에 도달했습니다. 이미 완료된 결과는 유지합니다.", "The model call limit was reached. Completed results are retained."],
+    manual_review_required: ["추가 처리를 위해 사람의 확인이 필요합니다.", "Further processing requires human review."],
+    automatic_disabled: ["자동 보완을 사용하지 않은 작업입니다.", "Automatic repair was not enabled for this job."],
     replacement_requires_review: ["기존 규칙을 교체할 그룹을 확인해야 합니다.", "Review which group should replace the existing rule."],
     no_structural_change: ["나눌 구조 차이를 찾지 못해 원래 그룹을 유지했습니다.", "No structural difference was found, so the original group was retained."],
     group_limit: ["그룹 수 한도에 도달했습니다.", "The group limit was reached."],
@@ -212,8 +267,9 @@ export function parserGenerationFinished(session, pending) {
   const job = (session.jobs || []).find(item => item.id === pending.jobId);
   const appliedCurrentJob = job && ["completed", "failed"].includes(job.status)
     && job.workbench_id === session.id && job.summary?.applied_revision === session.revision;
-  const lineage = session.automatic_regrouping?.job_id === pending.jobId && Array.isArray(session.automatic_regrouping.lineage)
-    ? session.automatic_regrouping.lineage : [];
+  const regrouping = session.iterative_authoring?.job_id === pending.jobId ? session.iterative_authoring
+    : session.automatic_regrouping?.job_id === pending.jobId ? session.automatic_regrouping : null;
+  const lineage = Array.isArray(regrouping?.lineage) ? regrouping.lineage : [];
   const childGroups = new Set(lineage.flatMap(item => Array.isArray(item.child_group_ids) ? item.child_group_ids : []));
   return (session.groups || []).some(group => {
     const attempt = session.group_attempts?.find(item => item.group_id === group.group_id);

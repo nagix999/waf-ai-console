@@ -65,7 +65,8 @@ for(const c of wb.session.cases){
  if(c.candidate)c.candidate.headers=headers;
  for(const diagnostic of c.rule_diagnostics||[])if(diagnostic.parsed)diagnostic.parsed.headers=headers;
 }
-if(stressMode==='progress'){
+if(stressMode==='progress'||stressMode==='iterative'){
+ if(stressMode==='iterative'){wb.session.groups[0].format_confirmation.scope=false;v2Preview();}
  const rows=stressCases.filter(c=>c.role==='authoring').map((c,i)=>({case_id:c.case_id,status:i<30?i%4===0?'failed':'passed':'pending',
   match_status:i<30?i%4===0?'not_matched':'matched':'unknown',extraction_status:i<30?'success':'unknown',
   recognition_status:i<30?i%4===0?'failed':'qualified':'unknown',source_valid:i<30,
@@ -74,6 +75,12 @@ if(stressMode==='progress'){
  wb.session.jobs=[{id:id(1990),kind:'rule_generation',status:'running',workbench_id:id(640),session_revision:9,
   summary:{call_count:2,progress:{schema_version:'parser-authoring-progress-v1',sequence:6,phase:'checking',proposal_source:'model',attempt:2,
    group_id:'stress-00',group_index:1,group_total:20,checked:30,total:40,passed:22,failed:8,regrouped_group_count:3,remaining_call_budget:8,cases:rows}}}];
+ if(stressMode==='iterative'){
+  const job=wb.session.jobs[0];job.status='completed';job.summary.applied_revision=9;
+  job.summary.progress.phase='partial';job.summary.progress.global_progress={schema_version:'parser-iterative-progress-v1',scope:'authoring',total:40,
+   passed:22,failed:8,unchecked:10,remaining:18,round:2,max_rounds:2,call_count:6,call_limit:38,target_total:40,stop_reason:'no_improvement',cases:rows};
+  wb.session.iterative_authoring={schema_version:'parser-iterative-authoring-v1',job_id:job.id,round_count:2,lineage:[],stops:[{round:2,code:'no_improvement'}]};
+ }
 }
 export async function request(path,options={}){
  if(path.endsWith('/confirmation')){
@@ -108,6 +115,11 @@ const mime = { ".html": "text/html", ".js": "application/javascript", ".css": "t
 const viewports = [{ width: 1280, height: 720 }, { width: 1366, height: 768 }, { width: 1536, height: 864 },
   { width: 1024, height: 576, label: "1280-125pct-equivalent" }, { width: 853, height: 480, label: "1280-150pct-equivalent" }];
 const scenarios = process.argv.includes("--baseline") ? ["groups", "review"] : ["groups", "review", "selection", "progress", "header-edit", "technical", "model-setup"];
+if (process.argv.includes("--iterative-layout")) {
+  viewports.splice(0, viewports.length, { width: 1366, height: 768 }, { width: 1280, height: 720 },
+    { width: 853, height: 480, label: "1280-150pct-equivalent" });
+  scenarios.splice(0, scenarios.length, "iterative", "iterative-en");
+}
 if (process.argv.includes("--first")) { viewports.splice(1); scenarios.splice(1); }
 const onlyScenario = process.argv.find(value => value.startsWith("--only="))?.slice("--only=".length);
 if (onlyScenario) {
@@ -118,7 +130,7 @@ if (onlyScenario) {
 }
 try {
   for (const viewport of viewports) for (const scenario of [...scenarios,
-    ...(!onlyScenario && !process.argv.includes("--baseline") && viewport.width === 1536 ? ["technical-en", "model-setup-en", "failure-unbroken"] : [])]) {
+    ...(!onlyScenario && !process.argv.includes("--baseline") && !process.argv.includes("--iterative-layout") && viewport.width === 1536 ? ["technical-en", "model-setup-en", "failure-unbroken"] : [])]) {
     const currentScenario = scenario.replace(/-en$/, "");
     const bytes = viewport.width === 1280 ? 262144 : viewport.width === 1366 ? 65536 : 1024;
     const context = await browser.newContext({ viewport: { width: viewport.width, height: viewport.height }, reducedMotion: "reduce" });
@@ -174,14 +186,26 @@ try {
       const measurement = await page.evaluate(() => {
         const rect = node => { const r = node.getBoundingClientRect(); return { top: r.top, bottom: r.bottom, left: r.left, right: r.right, width: r.width, height: r.height }; };
         const visible = node => node.getClientRects().length && getComputedStyle(node).visibility !== "hidden";
+        const visibleHeight = node => {
+          const r = node.getBoundingClientRect(); let top = Math.max(0, r.top), bottom = Math.min(innerHeight, r.bottom);
+          for (let parent = node.parentElement; parent && parent !== document.body; parent = parent.parentElement) {
+            if (/(auto|scroll|hidden|clip)/.test(getComputedStyle(parent).overflowY)) {
+              const box = parent.getBoundingClientRect(); top = Math.max(top, box.top); bottom = Math.min(bottom, box.bottom);
+            }
+          }
+          return Math.max(0, bottom - top);
+        };
         const readers = [...document.querySelectorAll(".parser-log-groups .pw-source-viewer pre, .pw-simple-review .pw-source-viewer pre, .pw-selected-field .inspector-content")]
           .filter(visible).map(node => ({ label: node.getAttribute("aria-label"), ...rect(node), contentHeight: node.scrollHeight,
-            parentHeight: node.parentElement.clientHeight, overflow: getComputedStyle(node).overflowY }));
+            visibleHeight: visibleHeight(node), parentHeight: node.parentElement.clientHeight, overflow: getComputedStyle(node).overflowY }));
         const controls = [...document.querySelectorAll(".pw-task-next button, .pw-workspace-selectors select, .pw-field-expectation-editor button[type=submit]")]
           .filter(visible).map(node => ({ role: node.tagName, name: (node.getAttribute("aria-label") || node.textContent || "").slice(0, 90), ...rect(node) }));
         const edit = document.querySelector(".pw-field-expectation-editor"), pair = edit?.querySelector(".pw-pair-row"), submit = edit?.querySelector("button[type=submit]");
         return { width: innerWidth, height: innerHeight, scrollWidth: document.documentElement.scrollWidth, scrollHeight: document.documentElement.scrollHeight,
           dialogs: document.querySelectorAll("dialog[open]").length, readers, controls,
+          chrome: [".pw-page-heading", ".pw-task-phases", ".pw-task-summary", ".pw-authoring-status", ".pw-workspace-tools", ".pw-focus-compare"]
+            .map(selector => { const node = document.querySelector(selector); return node ? { selector, ...rect(node) } : { selector, missing: true }; }),
+          fieldRows: [...document.querySelectorAll(".pw-field-summary tbody tr")].filter(visible).map(node => ({ field: node.dataset.field, ...rect(node) })),
           groups: [".parser-log-groups-workspace", ".parser-log-group-board", ".parser-log-group-cards", ".parser-log-group-card", ".parser-log-group-card .parser-log-group-heading", ".parser-log-group-card .parser-log-group-vendor", ".parser-log-group-card .parser-group-build-status", ".parser-log-group-card .parser-log-group-rows", ".parser-log-group-card[data-group-id=stress-03] .parser-group-failure-reason", ".parser-group-announcement"].map(selector => {
             const node = document.querySelector(selector); if (!node) return { selector, missing: true };
             const style = getComputedStyle(node); return { selector, ...rect(node), clientHeight: node.clientHeight, scrollHeight: node.scrollHeight,
@@ -206,6 +230,11 @@ try {
       if (measurement.dialogs !== (currentScenario === "technical" ? 1 : 0)) issue("unexpected_modal_count");
       if (measurement.heldoutVisible || measurement.expectedCount) issue("human_or_holdout_boundary_changed");
       for (const reader of measurement.readers) if (reader.height < 100) issue("reader_height_below_100");
+      if (currentScenario === "iterative" && viewport.width >= 1280) {
+        const raw = measurement.readers.find(reader => ["선택한 payload 원문", "Selected raw payload"].includes(reader.label));
+        const minimum = viewport.width >= 1366 ? 190 : 180;
+        if (!raw || raw.height < minimum || raw.visibleHeight < minimum - 1) issue("iterative_source_reader_too_short");
+      }
       for (const part of measurement.failedPanel) if (part.ownerRight !== null && part.right > part.ownerRight + 2) issue("failure_detail_exits_pane");
       if (measurement.editor && measurement.editor.pairBottom > measurement.editor.submitTop + 2) issue("editor_row_overlaps_submit");
       const screenshot = join(output, `${name}.png`); await page.screenshot({ path: screenshot, fullPage: true, animations: "disabled" }); report.screenshots.push(screenshot);
@@ -214,7 +243,7 @@ try {
       // rectangle outside the viewport would hide inaccessible controls.
       const reachSelector = currentScenario === "technical"
         ? "dialog[open] .inspector-modes button, dialog[open] .inspector-tools input, dialog[open] .inspector-tools button"
-        : ".pw-task-next button, .pw-task-generation-detail button, .pw-model-setup select, .pw-model-setup input[type=checkbox], .pw-model-setup button.primary, .pw-workspace-selectors select, .pw-field-expectation-editor button[type=submit], .pw-pair-row:first-child input, .pw-pair-row:last-child input, .pw-source-search input, .parser-log-groups .pw-source-viewer pre, .pw-simple-review .pw-source-viewer pre, .pw-selected-field .inspector-content";
+        : ".pw-task-next button, .pw-task-generation-detail button, .pw-model-setup select, .pw-model-setup input[type=checkbox], .pw-model-setup button.primary, .pw-workspace-selectors select, .pw-field-summary button, .pw-simple-check button, .pw-field-expectation-editor button[type=submit], .pw-pair-row:first-child input, .pw-pair-row:last-child input, .pw-source-search input, .parser-log-groups .pw-source-viewer pre, .pw-simple-review .pw-source-viewer pre, .pw-selected-field .inspector-content";
       const candidates = page.locator(reachSelector), reachability = [];
       for (let index = 0; index < await candidates.count(); index++) {
         const target = candidates.nth(index); if (!await target.isVisible()) continue;
@@ -233,6 +262,8 @@ try {
             minimumHeight: node.tagName === "PRE" || node.classList.contains("inspector-content") ? 100 : node.type === "checkbox" ? 12 : 16,
             pageY: scrollY };
         });
+        if (currentScenario === "iterative" && viewport.width >= 1280
+          && ["선택한 payload 원문", "Selected raw payload"].includes(accessible.label)) accessible.minimumHeight = viewport.width >= 1366 ? 190 : 180;
         reachability.push(accessible);
         if (!accessible.reachable || accessible.visibleHeight + 1 < accessible.minimumHeight || accessible.visibleWidth < 12) issue("essential_control_inaccessible");
         if (accessible.pageY > 2) issue("reaching_control_scrolls_document");

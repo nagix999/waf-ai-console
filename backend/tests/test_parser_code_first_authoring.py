@@ -13,7 +13,7 @@ from app.services import parser_workbench_jobs_v2 as jobs
 from app.services.parser_versions import BASELINE_ID, ParserVersionError
 from test_parser_workbench import PREFIX, login, profile, run, sources
 
-pytestmark = pytest.mark.usefixtures("registered_vllm_target")
+pytestmark = pytest.mark.usefixtures("registered_vllm_target", "legacy_parser_code_first_contract")
 
 
 @pytest.fixture(autouse=True)

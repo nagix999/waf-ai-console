@@ -12,7 +12,7 @@ import "./parserLogGroups.css";
 
 const DRAG_TYPE = "application/x-waf-parser-group-log";
 
-export default function ParserLogGroups({ session, busy = false, profiles = [], onDirty, onModel, onConfirm, onBuildParser, onContinue, draftStore, onTask, onSources, progressDialogOpen, onProgressDialogOpenChange, inlineSetup }) {
+export default function ParserLogGroups({ session, busy = false, profiles = [], onDirty, onModel, onConfirm, onBuildParser, onContinue, draftStore, selectionStore, onTask, onSources, progressDialogOpen, onProgressDialogOpenChange, inlineSetup }) {
   const { locale } = useConsolePreferences(), w = (ko, en) => locale === "en" ? en : ko;
   const cases = useMemo(() => parserAuthoringCases(session), [session]);
   const incomingGroups = useMemo(() => parserLogGroupDraft(session), [session]);
@@ -23,12 +23,13 @@ export default function ParserLogGroups({ session, busy = false, profiles = [], 
     initial.current = { groups: restored || incomingGroups, dirty: Boolean(restored), stale: Boolean(restored && cached.snapshotKey !== snapshotKey), key: restored ? cached.snapshotKey : snapshotKey };
   }
   const [groups, setGroups] = useState(initial.current.groups), [dirty, setDirty] = useState(initial.current.dirty), [stale, setStale] = useState(initial.current.stale);
-  const [selected, setSelected] = useState(cases[0]?.case_id || ""), [saving, setSaving] = useState(false), [notice, setNotice] = useState("");
+  const [selected, setSelected] = useState(() => selectionStore?.get(session.id) || cases[0]?.case_id || ""), [saving, setSaving] = useState(false), [notice, setNotice] = useState("");
   const [announcement, setAnnouncement] = useState(""), [over, setOver] = useState(null);
   const accepted = useRef({ id: session.id, key: initial.current.key }), latest = useRef(null), pendingSave = useRef(false), drag = useRef(null);
   latest.current = { id: session.id, key: snapshotKey, groups: incomingGroups, cases };
   const locked = session.rules_locked === true, readOnly = busy || saving || stale || locked || dirty && accepted.current.key !== snapshotKey;
   const current = cases.find(item => item.case_id === selected) || cases[0];
+  useEffect(() => { if (current) selectionStore?.set(session.id, current.case_id); }, [session.id, current?.case_id, selectionStore]);
   const unclassified = parserLogGroupMembers(groups, cases, UNCLASSIFIED_PARSER_GROUP);
   const ready = parserLogGroupsReady(groups, cases), needsSave = dirty || session.groups_confirmed !== true;
   const preparedCount = groups.filter(group => group.rule && group.generation_status !== "failed").length;
@@ -144,7 +145,7 @@ export default function ParserLogGroups({ session, busy = false, profiles = [], 
         onChange={event => update(groups.map(row => row.group_id === id ? { ...row, name: event.target.value } : row))} /> : <h3>{w("미분류", "Unclassified")}</h3>}<span>{rows.length}{w("건", " logs")}</span>
         {group && !rows.length && <button type="button" className="text-button" disabled={readOnly} aria-label={w(`${name} 빈 그룹 삭제`, `Delete empty group ${name}`)} onClick={() => update(groups.filter(row => row.group_id !== id))}>{w("삭제", "Delete")}</button>}</div>
       <p className="parser-log-group-vendor" title={group?.waf_vendor || undefined}>{group ? group.waf_vendor || w("첫 로그의 벤더로 정해집니다.", "The first log sets the vendor.") : w("다른 그룹으로 옮기거나 미분류로 남길 수 있습니다.", "Move these logs into a group or leave them unclassified.")}</p>
-      {group && <div className="parser-group-build-status"><span>{group.generation_status === "failed" ? w("생성 실패", "Generation failed") : group.rule ? w("파서 생성 완료 / 검증 전", "Generated / not validated") : w("아직 파서 없음", "No parser yet")}</span>
+      {group && <div className="parser-group-build-status"><span>{group.generation_status === "failed" ? w("확인 필요", "Needs attention") : group.rule ? w("초안 생성됨 / 별도 검증 전", "Draft created / before separate validation") : w("아직 파서 없음", "No parser yet")}</span>
         {group.generation_status === "failed" && <button type="button" className="text-button" disabled={busy || dirty} onClick={() => onTask?.({ kind: "review_generation", group_id: id })}>{w("실패 원인 보기", "Review failure")}</button>}</div>}
       {group?.generation_status === "failed" && <p className="parser-group-failure-reason">{parserGenerationFailure(session, id, locale === "en").reason}</p>}
       <ul className="parser-log-group-rows">{rows.map(item => <li key={item.case_id} className={`parser-group-log${current?.case_id === item.case_id ? " is-selected" : ""}`} data-case-id={item.case_id} draggable={!readOnly}
@@ -156,7 +157,7 @@ export default function ParserLogGroups({ session, busy = false, profiles = [], 
     </section>;
   }
   return <section className="parser-log-groups" aria-label={w("로그 그룹 나누기", "Organize log groups")} aria-busy={saving || busy && !liveAuthoring}>
-    {inlineSetup || !progressDialogOpen && <ParserTaskSummary session={session} compact busy={busy || saving || stale} groupChangesPending={dirty} actionDisabled={dirty ? !ready : parserWorkflowSummary(session).next_action?.kind === "confirm_groups" && (!ready || !profiles.length && !prepared)} onViewIssues={onContinue} onAction={task => task.kind === "save_groups" ? save() : task.kind === "confirm_groups" ? build() : onTask?.(task)} />}
+    {inlineSetup || !liveAuthoring && <ParserTaskSummary session={session} compact busy={busy || saving || stale} groupChangesPending={dirty} actionDisabled={dirty ? !ready : parserWorkflowSummary(session).next_action?.kind === "confirm_groups" && (!ready || !profiles.length && !prepared)} onViewIssues={onContinue} onAction={task => task.kind === "save_groups" ? save() : task.kind === "confirm_groups" ? build() : onTask?.(task)} />}
     <ParserAuthoringProgress session={session} hidden={Boolean(inlineSetup)} open={progressDialogOpen} onOpenChange={onProgressDialogOpenChange} onSelectCase={caseId => { if (cases.some(item => item.case_id === caseId)) setSelected(caseId); }} />
     <header className="parser-log-groups-title"><div><h2>{liveAuthoring ? w("그룹별 생성 상태", "Generation by group") : w("비슷한 로그를 함께 묶어 주세요", "Group logs that look alike")}</h2>{!liveAuthoring && <p>{w("그룹마다 파서를 하나 만듭니다. 잘못 묶인 로그만 드래그하거나 옆의 그룹을 바꿔 주세요.", "Each group gets one parser. Drag a misplaced log or choose another group beside it.")}</p>}</div><div className="parser-actions">
       <details className="pw-inline-tools pw-work-menu" onClick={event => { if (event.target.closest("button")) { event.currentTarget.querySelector("summary")?.focus({ preventScroll: true }); event.currentTarget.open = false; } }}

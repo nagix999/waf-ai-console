@@ -14,7 +14,7 @@ from app.services.parser_authoring_repair import MATCH_REPAIR_INSTRUCTIONS, MATC
 from test_parser_code_first_authoring import create, detail, documents, enqueue
 from test_parser_workbench import run
 
-pytestmark = pytest.mark.usefixtures("registered_vllm_target")
+pytestmark = pytest.mark.usefixtures("registered_vllm_target", "legacy_parser_code_first_contract")
 
 
 def proposal(*, conflicting=False):

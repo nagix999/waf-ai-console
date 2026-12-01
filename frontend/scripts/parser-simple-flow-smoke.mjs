@@ -122,6 +122,11 @@ try {
     if (await selectionPanel().evaluate(node => node.open)) await selectionPanel().locator("summary").click();
   };
   const taskButton = () => review().locator(".pw-task-next > button");
+  const openField = async name => {
+    const all = review().getByRole("button", { name: "← 전체 필드", exact: true });
+    if (await all.isVisible()) await all.click();
+    await review().getByRole("button", { name, exact: true }).click();
+  };
   await review().locator(".pw-inline-tools summary").click();
   await review().locator(".pw-inline-tools").getByRole("button", { name: "선택한 로그 정보", exact: true }).click();
   await sources().waitFor(); await sources().getByRole("button", { name: "닫기", exact: true }).click(); await sources().waitFor({ state: "hidden" });
@@ -130,9 +135,9 @@ try {
   assert.doesNotMatch(await review().innerText(), /확인할 설정 선택|완료하지 못한 설정 다시 만들기|HELDOUT_SECRET/);
   assert.equal(await page.evaluate(() => fixture.workbench.session.rules_locked), false);
   assert.equal(await countWrites("/validate$|/save-candidate$"), 0);
-  assert.equal(await page.locator(".pw-task-phases li").count(), 4);
+  assert.equal(await page.locator(".pw-task-phases li").count(), 3);
   const groupRow = name => selectionPanel().locator(".pw-simple-group").filter({ hasText: name });
-  assert.match(await review().locator(".pw-task-current").innerText(), /일부 그룹.*실패/);
+  assert.match(await review().locator(".pw-task-current").innerText(), /생성된 파서와 확인할 로그/);
   await openSelection();
   assert.equal(await selectionPanel().locator('.pw-simple-group input[type="checkbox"]:checked').count(), 2, "The visible proposal includes prepared groups only");
   assert.equal(await selectionPanel().locator('.pw-simple-group input[type="checkbox"]:disabled').count(), 1, "A failed group is kept visible but cannot be selected");
@@ -166,7 +171,7 @@ try {
   assert.equal(await countWrites("/confirmation$"), 1);
   assert.equal(await countWrites("/groups$"), 1, "An inline answer does not rewrite all grouping metadata");
   assert.equal(await page.evaluate(() => fixture.workbench.session.expectations.length), 0, "Scope confirmation does not approve extracted values");
-  await review().getByRole("button", { name: "본문", exact: true }).click();
+  await openField("본문");
   assert.ok(await raw().locator("mark:not(.pw-excluded-source)").count() > 0, "Field selection highlights a verified original span");
   const bodyInspector = review().locator(".pw-selected-field .parser-json-inspector");
   if (await bodyInspector.count()) await bodyInspector.getByRole("button", { name: "원문", exact: true }).click();
@@ -189,7 +194,7 @@ try {
   assert.equal(authoringAnswer.fields.body.value, originalRaw);
   assert.equal(authoringAnswer.fields.method.state, "unknown", "The simple confirmation does not invent absence or non-collection");
   await review().getByRole("combobox", { name: "로그 그룹", exact: true }).selectOption("http");
-  await review().getByRole("button", { name: "헤더", exact: true }).click();
+  await openField("헤더");
   await review().locator(".pw-selected-field-heading").getByRole("button", { name: "올바른 추출값 지정", exact: true }).click();
   const fieldEditor = page.locator(".pw-field-expectation-editor"); await fieldEditor.waitFor();
   assert.equal(await review().locator(".pw-selected-field-heading h4").isVisible(), true,
@@ -291,7 +296,7 @@ try {
   await page.waitForFunction(() => fixture.workbench.session.groups.find(g => g.group_id === "body-tail").format_confirmation.framing === true);
   assert.equal(await declaration().locator('.pw-simple-check[data-confirmed="true"]').count(), 2);
   await page.waitForFunction(() => fixture.workbench.session.preview?.items.some(item => item.case_id === "00000653-1111-4111-8111-111111111111" && item.rule_diagnostics?.some(rule => rule.runtime_eligible)));
-  await review().getByRole("button", { name: "본문", exact: true }).click();
+  await openField("본문");
   assert.equal(await raw().locator("mark.pw-excluded-source").textContent(), "/@/");
   const tailRaw = await raw().textContent(); assert.ok(tailRaw.endsWith("/@/"), "Excluded notation remains in the frozen original");
   assert.equal(await review().locator('pre[aria-label="본문 추출값"]').textContent(), tailRaw.slice(0, -3));
@@ -341,12 +346,17 @@ try {
   assert.equal(await selectionPanel().locator('.pw-simple-group input[type="checkbox"]:enabled').count(), 0, "Validation source opens only after parser and selection lock");
   await closeSelection();
   assert.match(await raw().textContent(), /HELDOUT_SECRET/);
+  await review().getByRole("combobox", { name: "로그 구분", exact: true }).selectOption("authoring");
+  assert.match(await review().locator(".pw-v2-raw .pw-pane-heading").innerText(), /생성용 샘플/);
+  assert.doesNotMatch(await review().locator(".pw-v2-raw .pw-pane-heading").innerText(), /검증용/);
+  await review().getByRole("combobox", { name: "로그 구분", exact: true }).selectOption("holdout");
+  assert.match(await raw().textContent(), /HELDOUT_SECRET/);
   assert.equal(await review().getByRole("button", { name: "테스트용 파서 저장", exact: true }).count(), 0, "Unconfirmed held-out values cannot be saved as a qualified parser");
   await snap("simple-flow-holdout-review-Light-KR-1600");
   await review().getByRole("button", { name: "추출값이 맞음", exact: true }).click();
   await review().getByRole("combobox", { name: "로그 목록 페이지", exact: true }).selectOption("00000657-1111-4111-8111-111111111111");
   assert.match(await raw().textContent(), /GET \/holdout/);
-  await review().getByRole("button", { name: "요청 경로", exact: true }).click();
+  await openField("요청 경로");
   assert.match(await raw().locator("mark").allTextContents().then(values => values.join("")), /\/holdout/);
   await review().getByRole("button", { name: "추출값이 맞음", exact: true }).click();
   assert.equal(await taskButton().textContent(), "검증 결과 갱신");
@@ -358,7 +368,7 @@ try {
   assert.equal(await page.locator("dialog[open]").count(), 0, "Saving a Test candidate uses an inline name form");
   await save.getByRole("textbox", { name: "파서 이름", exact: true }).fill("합성 로그 읽기 확인");
   await save.getByRole("button", { name: "파서 저장", exact: true }).click(); await save.waitFor({ state: "hidden" });
-  await review().getByRole("button", { name: "공식 평가 설정", exact: true }).waitFor();
+  await review().getByRole("button", { name: "공식 테스트 시작", exact: true }).waitFor();
   assert.equal(await countWrites("/save-candidate$"), 1);
   assert.equal(await countWrites("/activate|/promote|/production"), 0);
   assert.deepEqual(errors, []); assert.deepEqual(network, []);

@@ -88,7 +88,7 @@ test("a passed row requires successful identification, extraction, recognition a
 });
 
 test("automatic regrouping limits are explicit and finite", () => {
-  assert.deepEqual(PARSER_AUTO_REGROUP_LIMITS, { rounds: 1, newGroups: 5, additionalCalls: 8 });
+  assert.deepEqual(PARSER_AUTO_REGROUP_LIMITS, { rounds: 2, newGroups: 5, additionalCalls: 16 });
   assert.equal(Object.isFrozen(PARSER_AUTO_REGROUP_LIMITS), true);
 });
 
@@ -116,8 +116,8 @@ function component() {
 
 test("inspection summary shows actual counters without source identifiers or arbitrary text", () => {
   const html = renderToStaticMarkup(createElement(component(), { session: session(), onSelectCase() {} }));
-  assert.match(html, /2\/3건 검사/); assert.match(html, /성공 1/); assert.match(html, /실패 1/);
-  assert.match(html, /문항별 진행 보기/); assert.match(html, /<progress/);
+  assert.match(html, /2\/3건 검사/); assert.match(html, /통과 1/); assert.match(html, /확인 필요 1/);
+  assert.match(html, /현재 검사와 작업 기록/); assert.match(html, /<progress/);
   assert.doesNotMatch(html, /job-a|case-a|case-b|group-a/);
 });
 
@@ -177,7 +177,7 @@ test("code drafts use no fake model attempt or response wait", () => {
   assert.equal(parserAuthoringAttemptLabel(safe), "코드 초안");
   assert.equal(parserAuthoringAttemptLabel(safe, true), "Code draft");
   const html = renderToStaticMarkup(createElement(component(), { session: session(progress) }));
-  assert.match(html, /코드로 만든 규칙 검사 중/); assert.match(html, /코드 초안/);
+  assert.match(html, /코드로 만든 파서 검사 중/); assert.match(html, /코드 초안/);
   assert.doesNotMatch(html, /모델 응답 대기|시도 0/);
   assert.equal(parserAuthoringAttemptLabel({ attempt: 2, proposal_source: "model" }), "모델 시도 2");
   assert.equal(parserAuthoringAttemptLabel({ attempt: 0 }), null);

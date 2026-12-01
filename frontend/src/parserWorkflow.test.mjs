@@ -27,7 +27,7 @@ test("saved candidate and Production state remain separate and can be unknown", 
   const saved = parserWorkflowSummary(session("saved", "create_official_test", { workflow_summary: { stage: "saved", production_applied: false } }));
   assert.equal(saved.can_save, false); assert.equal(saved.production_applied, false);
   assert.match(parserWorkflowText(saved).title, /테스트용 파서/);
-  assert.match(parserWorkflowText(saved).actionLabel, /공식 평가/);
+  assert.match(parserWorkflowText(saved).actionLabel, /공식 테스트/);
   assert.equal(parserWorkflowSummary({ status: "saved", candidate_version_id: "saved-id" }).production_applied, null);
 });
 test("grouping has a different running status from parser generation", () => {
@@ -89,12 +89,17 @@ test("contradictory starts take priority over generic matching and never invent 
   assert.match(result.next, /식별 조건을 수정/); assert.deepEqual(result.failedCaseIds, []);
   assert.match(parserGenerationFailure(value, "g", true).reason, /cannot all match the same log/);
 });
-test("four phases distinguish generated, validated, saveable and saved rather than all turning complete", () => {
+test("three task phases leave result review active until a test candidate is saved", () => {
   const value = session("validation_not_started", "start_validation", { groups_confirmed: true, groups: [{ group_id: "g", rule: {}, generation_status: "generated" }] });
-  assert.deepEqual(parserWorkflowPhases(value).map(row => row.state), [2, 2, 1, 0]);
+  assert.deepEqual(parserWorkflowPhases(value).map(row => row.state), [2, 2, 1]);
   const ready = session("ready_to_save", "save_candidate", { ...value, workflow_summary: { can_save: true, stage: "save" } });
-  assert.deepEqual(parserWorkflowPhases(ready).map(row => row.state), [2, 2, 2, 1]);
+  assert.deepEqual(parserWorkflowPhases(ready).map(row => row.state), [2, 2, 1]);
   const saved = session("saved", "create_official_test", { ...value, workflow_summary: { stage: "saved" } });
-  assert.deepEqual(parserWorkflowPhases(saved).map(row => row.state), [2, 2, 2, 2]);
-  assert.equal(parserWorkflowPhases({ ...value, selected_group_ids: [] })[1].state, 1);
+  assert.deepEqual(parserWorkflowPhases(saved).map(row => row.state), [2, 2, 2]);
+  assert.deepEqual(parserWorkflowPhases(null).map(row => row.state), [1, 0, 0]);
+  assert.deepEqual(parserWorkflowPhases(ready, true).map(row => row.label), ["Choose logs", "Generate parsers", "Review results"]);
+  const running = { ...value, workflow_summary: { version: "parser-workflow-v1", revision: value.revision,
+    state: "generation_running", stage: "generation", next_action: { kind: "wait" } } };
+  assert.deepEqual(parserWorkflowPhases(running).map(row => row.state), [2, 1, 0]);
+  assert.equal(parserWorkflowPhases(running).filter(row => row.current).length, 1);
 });

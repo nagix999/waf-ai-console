@@ -1,5 +1,10 @@
 # Payload parser rules
 
+New rule-generation jobs use the bounded, regex-first
+[iterative authoring contract](parser_iterative_authoring.md). The rule DSL and
+runtime selection below stay unchanged; historical jobs retain their own
+authoring contracts and call limits.
+
 This is an additive administrator workbench, not an automatic Production change.
 The input remains the normalized event's `payload`; extracting event metadata
 from device syslog is out of scope. The existing `generic-http-v3` and

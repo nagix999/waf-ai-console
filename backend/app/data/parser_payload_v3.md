@@ -235,8 +235,9 @@ from repeated unsuccessful correction attempts.
 ### Automatic regrouping and live authoring checks
 
 The optional `auto_regroup_failed` authoring request originally introduced
-contract 6. New generation uses contract 9 as described below, while existing
-queued contracts are not upgraded. The creation dialog explains the
+contract 6. The following single-round policy describes frozen contracts through
+9. New generation uses [contract 10](parser_iterative_authoring.md); existing
+queued contracts are not upgraded. The creation screen explains the
 additional work before the user confirms transmission to the approved internal
 model. Automatic work has one regrouping round, at most five new groups, and
 at most eight additional reserved model calls. Reservations are cumulative,
@@ -348,7 +349,7 @@ unchanged; this check does not introduce another model pass.
 
 ### Targeted correction and explicit partial HTTP in contract 9
 
-New generation freezes contract 9, the unchanged match-semantics policy, plus
+Contract 9 generation freezes the unchanged match-semantics policy, plus
 `match_repair_policy.version=parser-match-repair-v1` and
 `code_first_policy.version=parser-http-code-first-v2`. Jobs through contract 8
 retain their exact compiler and correction behavior. No runtime engine,
@@ -531,8 +532,9 @@ not real model generation success, vendor coverage, verdict quality or GPU
 performance. Actual operational-data and paid-model calls require separate
 authorization.
 
-The authoring UI keeps raw input beside a compact six-field overview and the
-selected value. Raw input and extracted values are displayed in full in
+The authoring UI follows log selection, parser generation and result review.
+Raw input stays beside a field/value/status table; large selected values have
+their own detail inside the same pane. Raw input and extracted values are displayed in full in
 independent scroll areas; expected values are edited in a scrollable text area.
 Literal search and server-verified source highlights use Unicode code-point
 positions. Field selection and search scroll only their source pane; unchanged

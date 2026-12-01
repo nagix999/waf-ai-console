@@ -5,6 +5,8 @@
 .pw-live-phase > span:not(.pw-live-dot) { color: var(--muted); font-size: 11px; }
 .pw-live-group { max-width: 220px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .pw-live-stats { margin-left: auto; }
+.pw-live-overall-note { display: flex; flex-wrap: wrap; justify-content: space-between; gap: 4px 14px; width: 100%; color: var(--muted); font-size: 10px; line-height: 1.5; }
+.pw-live-current-count { margin-left: 12px; color: var(--muted); }
 .pw-live-stats > button { padding: 2px 4px; min-height: 27px; font-size: 12px; }
 .pw-live-dot { width: 7px; height: 7px; background: var(--accent); border-radius: 50%; flex-shrink: 0; }
 .pw-live-dot.is-running { box-shadow: 0 0 0 4px color-mix(in srgb, var(--accent) 13%, transparent); }

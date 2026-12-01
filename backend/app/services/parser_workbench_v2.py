@@ -745,6 +745,7 @@ def session_detail(db, crypto, identifier, actor):
     from ..models import ParserConfiguration
     from .parser_workflow import build_workflow_summary, validation_is_current
     from .parser_workbench_progress import project_automatic_regrouping
+    from .parser_iterative_progress import project_history
 
     row = old.get_session(db, identifier)
     frozen, state = old.documents(row, crypto)
@@ -808,6 +809,7 @@ def session_detail(db, crypto, identifier, actor):
         "generation_summary": generation_summary(state),
         "automatic_regrouping": project_automatic_regrouping(state.get("automatic_regrouping"),
             membership_is_automatic=state.get("groups_confirmation_source") == "automatic_regroup"),
+        "iterative_authoring": project_history(state.get("iterative_authoring")),
         "workflow_summary": workflow,
         "improvement_context": ({key: value for key, value in frozen["improvement_context"].items()
                                  if key != "excluded_holdout_family_ids"}

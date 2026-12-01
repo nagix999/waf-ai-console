@@ -5,7 +5,7 @@ const STATES = {
   grouping_failed: ["로그 그룹을 분류하지 못했습니다", "Log grouping failed", "모델의 그룹 분류 결과를 확인하거나 직접 로그 그룹을 구성하세요.", "Review the grouping failure or organize the logs manually."],
   generation_pending: ["파서 생성이 필요합니다", "Generate the parsers", "아직 생성하지 않은 그룹이 있습니다. 이미 생성된 파서는 보존합니다.", "Some groups do not have a parser yet. Existing parsers are preserved."],
   generation_running: ["파서를 생성하고 있습니다", "Generating parsers", "규칙을 만들고 로그에 적용해 확인하고 있습니다. 완료하면 결과와 다음 작업을 표시합니다.", "Rules are being prepared and checked against the logs. Results and the next action will appear when the job finishes."],
-  generation_partial: ["일부 그룹의 파서 생성에 실패했습니다", "Some parsers could not be generated", "실패 원인을 확인하세요. 성공한 그룹은 보존되며 선택한 그룹부터 검증할 수 있습니다.", "Review the failed groups. Successful groups are preserved and can be validated separately."],
+  generation_partial: ["생성된 파서와 확인할 로그가 있습니다", "Some parsers are ready; some logs need attention", "준비된 파서는 보존했습니다. 확인이 필요한 로그를 살펴보거나 준비된 그룹부터 별도로 검증하세요.", "Prepared parsers are preserved. Review logs needing attention, or validate the prepared groups separately."],
   generation_failed: ["파서를 생성하지 못했습니다", "Parser generation failed", "규칙 적용 실패와 모델 실행 오류를 구분해 확인하세요. 원인 확인 없이 재생성하지 마세요.", "Check whether rules failed or the model request failed before generating again."],
   scope_confirmation_required: ["수집 범위를 확인하세요", "Confirm the collection scope", "본문만 수집한 로그인지 원문과 실제 수집 방식을 대조해야 합니다.", "Compare the source and collection process before confirming a body-only capture."],
   framing_confirmation_required: ["장비가 붙인 표시를 확인하세요", "Confirm device notation", "구분 표기와 끝 표시가 요청 내용이 아닌지 원문과 비교해야 합니다.", "Compare the source to confirm separator notation and end markers are device-added."],
@@ -28,12 +28,12 @@ const STATES = {
 
 const ACTIONS = {
   confirm_groups: ["그룹 확정 후 파서 생성", "Confirm groups and generate parsers"], group_logs: ["로그 그룹 분류", "Group logs"], generate_rules: ["파서 생성", "Generate parsers"], wait: ["작업 진행 중", "Job running"],
-  review_generation: ["생성 실패 원인 보기", "Review generation failures"], confirm_scope: ["수집 범위 확인", "Confirm collection scope"],
+  review_generation: ["확인 필요한 항목 보기", "Review items needing attention"], confirm_scope: ["수집 범위 확인", "Confirm collection scope"],
   confirm_framing: ["장비 표시 확인", "Confirm device notation"], start_validation: ["파싱 검증 시작", "Start parsing validation"],
   review_expected: ["미확인 추출값 보기", "Review unconfirmed values"], review_mismatch: ["불일치 결과 보기", "Review mismatches"],
   review_rule: ["문제 항목 보기", "Review the affected inputs"], create_improvement: ["새 초안으로 파서 수정", "Improve in a new draft"],
   refresh_validation: ["검증 결과 갱신", "Update validation"], save_candidate: ["테스트용 파서 저장", "Save test parser"],
-  create_official_test: ["공식 평가 설정", "Configure Official Test"], refresh: ["최신 상태 불러오기", "Load current state"],
+  create_official_test: ["공식 테스트 시작", "Start Official Test"], refresh: ["최신 상태 불러오기", "Load current state"],
 };
 
 const BLOCKERS = {
@@ -78,21 +78,25 @@ export function parserWorkflowText(summary, english = false) {
     ? english ? `Review ${summary.blockers_truncated ? "at least " : ""}${count} required extraction values` : `검증에 필요한 추출값 ${count}개${summary.blockers_truncated ? " 이상" : ""}를 확인하세요` : labels[english ? 1 : 0],
     reason: grouping ? english ? "Review and adjust the proposed groups when this model job finishes." : "모델 작업이 끝나면 제안된 그룹을 확인하고 조정할 수 있습니다." : labels[english ? 3 : 2], action: { ...action, kind }, actionLabel: grouping ? english ? "Grouping logs" : "로그 분류 중" : ACTIONS[kind][english ? 1 : 0],
     tone: ["saved", "ready_to_save"].includes(summary?.state) ? "success" : ["generation_running", "generation_pending", "validation_not_started"].includes(summary?.state) ? "info"
-      : ["expected_values_required", "scope_confirmation_required", "framing_confirmation_required", "groups_unconfirmed", "selection_invalid", "validation_stale"].includes(summary?.state) ? "review" : "error" };
+      : ["generation_partial", "expected_values_required", "scope_confirmation_required", "framing_confirmation_required", "groups_unconfirmed", "selection_invalid", "validation_stale"].includes(summary?.state) ? "review" : "error" };
 }
 
 export function parserWorkflowPhases(session, english = false) {
   const summary = parserWorkflowSummary(session);
-  const labels = english ? ["Choose logs", "Generate parsers", "Parsing validation", "Save"] : ["로그 선택", "파서 생성", "파싱 검증", "저장"];
+  const labels = english ? ["Choose logs", "Generate parsers", "Review results"] : ["로그 선택", "파서 생성", "결과 확인"];
   const statuses = english ? ["Not started", "In progress", "Complete"] : ["시작 전", "진행 중", "완료"];
   const stage = summary.stage;
   const selected = (session?.groups || []).filter(group => !session.selected_group_ids || session.selected_group_ids.includes(group.group_id));
   const generationDone = session?.groups_confirmed === true && selected.length > 0
     && selected.every(group => Boolean(group.rule) && group.generation_status !== "failed");
-  const validationDone = ["ready_to_save", "saved"].includes(summary.state);
   const saved = summary.state === "saved";
-  const states = !session ? [1, 0, 0, 0] : [2, generationDone ? 2 : 1, validationDone ? 2 : session.rules_locked || stage === "validation" ? 1 : 0, saved ? 2 : summary.can_save ? 1 : 0];
-  return labels.map((label, index) => ({ label, status: statuses[states[index]], state: states[index], current: states[index] === 1 }));
+  const hasResults = generationDone || (session?.groups || []).some(group => Boolean(group.rule))
+    || ["generation_partial", "generation_failed"].includes(summary.state);
+  const running = summary.state === "generation_running";
+  const states = !session ? [1, 0, 0] : running ? [2, 1, 0] : [2, hasResults ? 2 : 1,
+    saved ? 2 : hasResults || session.rules_locked || stage === "validation" ? 1 : 0];
+  return labels.map((label, index) => ({ label, status: index === 1 && ["generation_partial", "generation_failed"].includes(summary.state)
+    ? english ? "Finished; review needed" : "종료 / 확인 필요" : statuses[states[index]], state: states[index], current: states[index] === 1 }));
 }
 
 export function parserWorkflowBlocker(item, session, english = false) {
@@ -105,6 +109,8 @@ export function parserWorkflowBlocker(item, session, english = false) {
 }
 
 const FAILURES = {
+  parser_bundle_regression_failed: ["새 파서가 다른 로그의 추출 결과와 충돌해 이 초안을 채택하지 않았습니다.", "The new parser conflicted with extraction for other logs, so this draft was not accepted."],
+  parser_group_not_qualified: ["이 그룹의 자동 검사가 아직 완료되지 않았습니다.", "Automatic checks for this group are not complete."],
   parser_match_conditions_contradictory: ["한 로그에서 동시에 만족할 수 없는 시작 조건입니다.", "These starting conditions cannot all match the same log."],
   parser_prefix_mismatch: ["시작 문자열이 일부 로그와 일치하지 않습니다.", "The starting text does not match some logs."],
   parser_marker_missing: ["추출에 필요한 시작 또는 종료 표식이 없습니다.", "Required extraction markers were not found."],
@@ -119,6 +125,8 @@ export function parserGenerationFailure(session, groupId, english = false) {
     && attempt.stage === "input_budget" && attempt.operation === "model_input_budget";
   const conflictingMatch = attempt?.code === "parser_match_conditions_contradictory"
     || attempt?.issues?.some(row => row.type === "parser_match_conditions_contradictory");
+  const bundleConflict = attempt?.code === "parser_bundle_regression_failed"
+    || attempt?.issues?.some(row => row.type === "parser_bundle_regression_failed");
   const issue = attempt?.issues?.find(row => Object.hasOwn(FAILURES, row?.type));
   const blocker = session?.workflow_summary?.blockers?.find(row => row.code === "generation_failed" && (row.group_id === groupId || !row.group_id));
   const failureKinds = blocker?.failure_kinds || (blocker?.failure_kind ? [blocker.failure_kind] : []);
@@ -131,11 +139,14 @@ export function parserGenerationFailure(session, groupId, english = false) {
   const reason = inputLimit ? english ? "The inputs exceeded the model context limit. No model call was made."
     : "입력이 모델의 처리 한도를 초과했습니다. 모델 호출은 실행하지 않았습니다."
     : conflictingMatch ? FAILURES.parser_match_conditions_contradictory[english ? 1 : 0]
+    : bundleConflict ? FAILURES.parser_bundle_regression_failed[english ? 1 : 0]
     : classified.length ? classified.map(kind => kinds[kind][english ? 1 : 0]).join(" ") : issue ? FAILURES[issue.type][english ? 1 : 0]
     : english ? "The model request or rule validation did not complete. Inspect the recorded stage before trying again." : "모델 실행이나 규칙 검사를 완료하지 못했습니다. 기록된 실패 단계를 먼저 확인하세요.";
   return { reason, next: inputLimit
     ? english ? "Split the group into smaller groups or choose a model with a larger input limit. Successful groups are preserved."
       : "그룹을 더 작게 나누거나 입력 한도가 큰 모델을 선택하세요. 성공한 그룹은 보존됩니다."
+    : bundleConflict ? english ? "Review the affected logs and refine this group's matching or extraction before checking again."
+      : "영향받은 로그를 확인하고 이 그룹의 적용 조건이나 추출 구간을 수정한 뒤 다시 검사하세요."
     : conflictingMatch ? english ? "Correct the matching conditions so that they can select the logs in this group. Successful groups are preserved."
       : "이 그룹의 로그를 선택할 수 있도록 식별 조건을 수정하세요. 성공한 그룹은 보존됩니다."
     : stopped

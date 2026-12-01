@@ -124,13 +124,15 @@ test("review keeps group selection and collection confirmation inline with one f
 
 test("inline run settings retain explicit consent and the validated profile gate", () => {
   const Setup = load("./ParserModelSetup.jsx"), base = { kind: "generate", profiles: [{ id: "profile-a", name: "검증된 내부 모델" }],
-    profileId: "profile-a", consent: false, useCodeFirst: true, autoRegroup: true,
+    profileId: "profile-a", consent: false, useCodeFirst: true, autoRegroup: true, groupCount: 3,
     onProfileChange() {}, onConsentChange() {}, onAutoRegroupChange() {}, onSubmit() {}, onCancel() {} };
   const render = change => renderToStaticMarkup(createElement(Setup, { ...base, ...change }));
   const html = render({});
   assert.match(html, /pw-model-setup/); assert.match(html, /처리하지 못한 그룹의 생성용 원문과 Cookie 전체/);
   assert.match(html, /별도 검증용 로그와 참고 판정은 보내지 않습니다/); assert.doesNotMatch(html, /<dialog/);
-  assert.match(html, /자동 보완 켜짐 \/ 추가 호출 최대 8회/);
+  assert.match(html, /자동 보완 켜짐 \/ 추가 호출 최대 16회/);
+  assert.match(html, /3개 그룹 \/ 전체 모델 호출 최대 21회/);
+  assert.match(render({ autoRegroup: false }), /전체 모델 호출 최대 5회/);
   assert.match(render({ autoRegroup: false }), /자동 보완 꺼짐/);
   assert.match(render({ useCodeFirst: false }), /파서 초안을 만듭니다/);
   assert.match(html.match(/<button[^>]*class="primary"[^>]*>/)[0], /disabled/);
@@ -159,7 +161,7 @@ test("a saved candidate retains its next action while viewing an excluded failed
     case_name: "제외한 그룹의 기록", group_ids: ["failed"] };
   const html = renderToStaticMarkup(createElement(Page, { session: value, unified: true, onModel() {} }));
   assert.match(html, /pw-task-generation-detail/);
-  assert.match(html, /<button[^>]*class="primary"[^>]*>공식 평가/);
+  assert.match(html, /<button[^>]*class="primary"[^>]*>공식 테스트/);
   assert.doesNotMatch(html, /이 그룹만 다시 생성/);
 });
 
@@ -169,4 +171,30 @@ test("simple review offers per-log confirmation only for source-verified extract
   value.cases[0].candidate.raw_source_spans = { body: [[0, 9]] };
   const html = renderToStaticMarkup(createElement(Page, { session: value, unified: true, onSaveExpectation() {} }));
   assert.match(html, /추출값이 맞음/);
+});
+
+test("body-only preview distinguishes an unconfirmed collection scope from a failed HTTP field", () => {
+  const Page = load("./ParserWorkbenchV2Review.jsx"), value = reviewSession();
+  value.cases[0].proposed_rule_ids = ["ready"];
+  value.cases[0].rule_diagnostics = [{ rule_id: "ready", source: { valid: true }, parsed: { body: "body text",
+    normalization: { field_states: { method: "not_collected", body: "extracted" } } } }];
+  const render = () => renderToStaticMarkup(createElement(Page, { session: value, unified: true, onConfirmGroup() {} }));
+  assert.match(render(), /수집 범위 확인 전/); assert.doesNotMatch(render(), /수집 대상 아님 확인/);
+  value.groups[0].format_confirmation.scope = true;
+  assert.match(render(), /수집 대상 아님 확인/);
+});
+
+test("partial-result validation is offered only for a current server state and prepared confirmed groups", () => {
+  const Page = load("./ParserWorkbenchV2Review.jsx"), value = reviewSession();
+  value.groups[0].format_confirmation.scope = true;
+  value.workflow_summary = { version: "parser-workflow-v1", revision: value.revision, state: "generation_partial",
+    stage: "generation", next_action: { kind: "review_generation" }, can_save: false, blockers: [] };
+  const render = () => renderToStaticMarkup(createElement(Page, { session: value, unified: true }));
+  assert.match(render(), /<button[^>]*class="primary"[^>]*>준비된 그룹으로 별도 검증/);
+  value.groups[0].format_confirmation.scope = false;
+  assert.doesNotMatch(render(), /<button[^>]*class="primary"[^>]*>준비된 그룹으로 별도 검증/);
+  value.groups[0].format_confirmation.scope = true;
+  value.revision++;
+  assert.doesNotMatch(render(), /<button[^>]*class="primary"[^>]*>준비된 그룹으로 별도 검증/);
+  assert.doesNotMatch(render(), /<button[^>]*class="primary"[^>]*>테스트용 파서 저장/);
 });

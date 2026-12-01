@@ -4,6 +4,7 @@ import DataTable from "./DataTable.jsx";
 import Dialog from "./Dialog.jsx";
 import Pagination from "./Pagination.jsx";
 import ParserJsonInspector from "./ParserJsonInspector.jsx";
+import { parserJobGenerationRecords, parserGenerationRecordText } from "./parserGenerationRecords.js";
 import { parserJobDiagnostics, parserJobFailure, parserJobKindLabel, parserJobStatusLabel,
   parserJobTimeline, parserJobMatchSummary } from "./parserWorkbenchJobs.js";
 
@@ -11,6 +12,17 @@ const statusToken = value => ["pending", "running", "processing", "completed", "
 function partialGeneration(job) {
   const value = job?.summary?.generation_summary;
   return value?.outcome === "partial" && [value.prepared, value.failed, value.pending, value.total].every(count => Number.isSafeInteger(count) && count >= 0) && value.prepared > 0 && value.prepared < value.total ? value : null;
+}
+
+function JobGenerationRecords({ job, english }) {
+  const w = (ko, en) => english ? en : ko;
+  const diagnostics = parserJobDiagnostics(job), view = parserJobGenerationRecords(diagnostics);
+  const text = parserGenerationRecordText({ latest: view.latest_generation_attempt }, english);
+  const latestCode = view.latest_generation_attempt?.record.code || diagnostics.error_code;
+  return <><p className="pw-inline-note"><strong>{w("작업의 마지막 시도", "Latest job attempt")}</strong>: {text.latest}<br />
+    {latestCode && <><strong>{view.latest_generation_attempt ? w("마지막 시도 코드", "Latest attempt code") : w("작업 오류 코드", "Job error code")}</strong>: <code>{latestCode}</code><br /></>}
+    {w(`이전 시도 ${view.previous_generation_attempts.length}개는 이력입니다. last_error_code/error_stage는 마지막 실패 기록으로 최신 시도와 다를 수 있습니다.`, `${view.previous_generation_attempts.length} earlier attempts are history. last_error_code/error_stage describe the last failure and can differ from the latest attempt.`)}</p>
+    <ParserJsonInspector value={view} label={w("작업 기술 기록", "Job technical record")} /></>;
 }
 
 function MatchDiagnostics({ job, english }) {
@@ -53,7 +65,7 @@ export function ParserWorkbenchJobDetails({ job, english = false }) {
     {failure && <><p>{failure.message}</p><p>{failure.action}</p></>}
     <MatchDiagnostics job={job} english={english} />
     <p className="pw-inline-note">{w("오류 코드와 검사 기록만 표시합니다. 원문과 모델 응답 본문은 포함하지 않습니다. 호출 예약 수는 실제 전송 횟수와 다를 수 있습니다.", "Only error codes and validation records are shown, not raw inputs or model response text. Call reservations may differ from actual transmissions.")}</p>
-    <ParserJsonInspector value={parserJobDiagnostics(job)} label={w("기술 기록", "Technical record")} />
+    <JobGenerationRecords job={job} english={english} />
   </div>;
 }
 
@@ -73,7 +85,7 @@ export default function ParserWorkbenchJobs({ jobs = [], compact = false }) {
     const all = [...latest, ...history], page = Math.min(offset, Math.max(0, Math.ceil(all.length / 5) - 1) * 5);
     if (selectedJob) {
       const partial = partialGeneration(selectedJob), failure = !partial && selectedJob.status === "failed" ? parserJobFailure(selectedJob, english) : null;
-      return <section className="pw-compact-job-detail"><div className="pw-format-modal-heading"><button type="button" className="back" onClick={() => setSelected(null)}>← {w("작업 목록", "Job list")}</button><strong>{parserJobKindLabel(selectedJob.kind, english)}</strong><span className="parser-job-state" data-status={partial ? "partial" : statusToken(selectedJob.status)}>{partial ? w(`일부 완료 / 준비 ${partial.prepared}, 개선 ${partial.failed}`, `Partially complete / ${partial.prepared} ready, ${partial.failed} need improvement`) : parserJobStatusLabel(selectedJob.status, english)}</span></div>{partial && <p className="pw-warning">{w("성공한 초안은 보존했습니다. 검증할 규칙을 선택해 먼저 진행하거나 실패한 형식만 다시 요청하세요.", "Prepared drafts were preserved. Select them to validate first, or retry only failed formats.")}</p>}{failure && <p className="pw-warning">{failure.message} {failure.action}</p>}<ParserJsonInspector value={parserJobDiagnostics(selectedJob)} label={w("작업 기술 기록", "Job technical record")} /></section>;
+      return <section className="pw-compact-job-detail"><div className="pw-format-modal-heading"><button type="button" className="back" onClick={() => setSelected(null)}>← {w("작업 목록", "Job list")}</button><strong>{parserJobKindLabel(selectedJob.kind, english)}</strong><span className="parser-job-state" data-status={partial ? "partial" : statusToken(selectedJob.status)}>{partial ? w(`일부 완료 / 준비 ${partial.prepared}, 개선 ${partial.failed}`, `Partially complete / ${partial.prepared} ready, ${partial.failed} need improvement`) : parserJobStatusLabel(selectedJob.status, english)}</span></div>{partial && <p className="pw-warning">{w("성공한 초안은 보존했습니다. 검증할 규칙을 선택해 먼저 진행하거나 실패한 형식만 다시 요청하세요.", "Prepared drafts were preserved. Select them to validate first, or retry only failed formats.")}</p>}{failure && <p className="pw-warning">{failure.message} {failure.action}</p>}<JobGenerationRecords job={selectedJob} english={english} /></section>;
     }
     return <section className="pw-compact-job-list"><p className="pw-inline-note">{w("일부 형식의 실패는 준비된 다른 규칙의 검증을 막지 않습니다. 작업을 선택하면 실패 단계와 검사 기록을 확인할 수 있습니다.", "One format's failure does not block validation of prepared rules. Select a job to inspect failure stages and checks.")}</p><DataTable label={w("모델 작업 목록", "Model jobs")} data={all.slice(page, page + 5)} getRowId={(row, index) => row.id || `${row.kind}:${index}`} columns={[
       { id: "kind", header: w("작업", "Job"), render: row => <button type="button" className="text-button" onClick={() => setSelected(row)}>{parserJobKindLabel(row.kind, english)}</button> },

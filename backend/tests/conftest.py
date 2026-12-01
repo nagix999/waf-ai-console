@@ -269,13 +269,18 @@ def legacy_parser_authoring_contracts(monkeypatch):
     def historical(db, crypto, identifier, payload, actor, kind):
         row = enqueue(db, crypto, identifier, payload, actor, kind)
         document = common._decrypt(crypto, row.request_ciphertext)
-        if kind != "rule_generation" or document.get("rule_contract_version") not in (7, 8, 9):
+        if kind != "rule_generation" or document.get("rule_contract_version") not in (7, 8, 9, 10):
             return row
         automatic = document.get("auto_regroup_failed") is True
         document["rule_contract_version"] = 6 if automatic else 5
         document.pop("code_first_policy", None)
         document.pop("match_semantics_policy", None)
         document.pop("match_repair_policy", None)
+        for key in ("authoring_strategy_policy", "iterative_authoring_policy", "retained_groups", "validation_selected_group_ids"):
+            document.pop(key, None)
+        if automatic:
+            from app.services.parser_auto_authoring import POLICY
+            document["automatic_regroup_policy"] = dict(POLICY)
         document.pop("auto_regroup_failed", None)
         if not automatic:
             for key in ("automatic_regroup_policy", "workbench_id", "state_group_count"):
@@ -288,6 +293,27 @@ def legacy_parser_authoring_contracts(monkeypatch):
         row.metadata_json = metadata
         return row
 
+    monkeypatch.setattr(jobs, "enqueue_job", historical)
+
+
+@pytest.fixture
+def legacy_parser_code_first_contract(monkeypatch):
+    """Keep contract 7/8/9 regression modules explicit after admission moves on."""
+    from app.services import parser_workbench as common, parser_workbench_jobs_v2 as jobs
+    from app.services.parser_auto_authoring import POLICY
+    enqueue = jobs.enqueue_job
+    def historical(db, crypto, identifier, payload, actor, kind):
+        row = enqueue(db, crypto, identifier, payload, actor, kind)
+        document = common._decrypt(crypto, row.request_ciphertext)
+        if kind == "rule_generation" and document.get("rule_contract_version") == 10:
+            document["rule_contract_version"] = 9
+            for key in ("authoring_strategy_policy", "iterative_authoring_policy", "retained_groups", "validation_selected_group_ids"):
+                document.pop(key, None)
+            automatic = document["auto_regroup_failed"]
+            document["automatic_regroup_policy"] = dict(POLICY) if automatic else None
+            row.request_ciphertext = crypto.encrypt_text(common.canonical(document))
+            row.metadata_json = {**row.metadata_json, "call_limit": len(document["groups"]) + 2 + (8 if automatic else 0)}
+        return row
     monkeypatch.setattr(jobs, "enqueue_job", historical)
 
 

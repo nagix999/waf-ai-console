@@ -13,6 +13,25 @@ export function preparedReviewSelection(session) {
   };
 }
 
+// Only a server-projected, whole-work authoring result can classify a log in
+// the automatic-result filter. A missing row is not a parsing failure.
+export function parserAutomaticCaseResult(progress, caseId) {
+  return progress?.global_progress?.cases?.find(item => item.case_id === caseId) || null;
+}
+
+export function parserCaseMatchesResult(progress, caseId, filter) {
+  if (filter === "all") return true;
+  const row = parserAutomaticCaseResult(progress, caseId);
+  return filter === "unchecked" ? Boolean(row && ["pending", "checking"].includes(row.status))
+    : Boolean(row && row.status === filter);
+}
+
+export function parserGroupAfterRegroup(groups, selectedId, filter, previous) {
+  const next = groups.find(group => group.case_ids?.includes(selectedId))?.group_id;
+  if (filter && previous?.caseId === selectedId && previous.groupId === filter && next && next !== filter) return next;
+  return !filter || groups.some(group => group.group_id === filter) ? filter : next || "";
+}
+
 // Invoked only by the explicit per-log human confirmation action. Never turn
 // a missing value into absent/uncollected, or copy an unverified model value.
 export function reviewableExpectationFields({ values, states, spans, existing = {}, rawLength = 0 }) {

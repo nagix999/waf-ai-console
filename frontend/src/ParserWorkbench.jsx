@@ -80,7 +80,7 @@ export default function ParserWorkbench({ route: controlledRoute, onNavigate, on
   const [progressDialogOpen, setProgressDialogOpen] = useState(false);
   const [advancedGroupId, setAdvancedGroupId] = useState("");
   const [quickEdit, setQuickEdit] = useState(null);
-  const returnToExtraction = useRef(null), modelTarget = useRef(null), currentRoute = useRef(null), groupDrafts = useRef(new Map());
+  const returnToExtraction = useRef(null), modelTarget = useRef(null), currentRoute = useRef(null), groupDrafts = useRef(new Map()), sourceSelections = useRef(new Map());
   const [groupsDirty, setGroupsDirty] = useState(false), [discardRoute, setDiscardRoute] = useState(null);
   const [inlineEditing, setInlineEditing] = useState(false);
   useEffect(() => { onInlineEditingChange?.(inlineEditing); return () => onInlineEditingChange?.(false); }, [inlineEditing, onInlineEditingChange]);
@@ -168,7 +168,7 @@ export default function ParserWorkbench({ route: controlledRoute, onNavigate, on
   const sessionRoute = next => navigate({ view: "session", sessionId: session.id, step: next });
   useEffect(() => {
     const pending = returnToExtraction.current;
-    if (!session || !pending || busy || active || progressDialogOpen || session.id !== pending.sessionId || route.view !== "session" || route.sessionId !== session.id || step !== pending.resumeStep) return;
+    if (!session || !pending || busy || active || session.id !== pending.sessionId || route.view !== "session" || route.sessionId !== session.id || step !== pending.resumeStep) return;
     if (pending.jobId && !session.jobs?.some(job => job.id === pending.jobId && !["pending", "running", "processing"].includes(job.status))) return;
     returnToExtraction.current = null;
     if (parserGenerationFinished(session, pending)) {
@@ -191,7 +191,13 @@ export default function ParserWorkbench({ route: controlledRoute, onNavigate, on
         const groupIds = modelGroups?.length ? [...modelGroups] : (session.groups || []).filter(group => !group.rule || group.generation_status === "failed").map(group => group.group_id);
         const priorAttempts = Object.fromEntries((session.group_attempts || []).map(row => [row.group_id, row.attempts?.length || 0]));
         const job = await api.generate(session.id, payload);
-        if (session.workbench_version === 2 && currentRoute.current?.view === "session" && currentRoute.current.sessionId === session.id) returnToExtraction.current = { sessionId: session.id, jobId: job?.id || null, groupIds, priorAttempts, resumeStep: currentRoute.current.step };
+        if (session.workbench_version === 2 && currentRoute.current?.view === "session" && currentRoute.current.sessionId === session.id) {
+          returnToExtraction.current = { sessionId: session.id, jobId: job?.id || null, groupIds, priorAttempts, resumeStep: "formats" };
+          // Generation and later automatic repair share the result workspace.
+          // Group editing remains available, without putting round-by-round
+          // decisions in front of the user or hiding the selected raw input.
+          performNavigate({ view: "session", sessionId: session.id, step: "formats" });
+        }
       }
       setModelAction(null); setModelGroups(null); modelTarget.current = null; setConsent(false); await refresh();
     });
@@ -262,7 +268,7 @@ export default function ParserWorkbench({ route: controlledRoute, onNavigate, on
   const modelSetup = modelAction && <ParserModelSetup kind={modelAction} profiles={profiles} profileId={profileId}
     onProfileChange={value => { setProfileId(value); setConsent(false); }} consent={consent} onConsentChange={setConsent}
     autoRegroup={autoRegroup} onAutoRegroupChange={value => { setAutoRegroup(value); setConsent(false); }}
-    useCodeFirst={session?.workbench_version === 2} busy={busy} disabled={!session || sessionLoading || active || groupsDirty || session?.rules_locked}
+    useCodeFirst={session?.workbench_version === 2} groupCount={modelGroups?.length || (session?.groups || []).filter(row => !row.rule || row.generation_status === "failed").length} busy={busy} disabled={!session || sessionLoading || active || groupsDirty || session?.rules_locked}
     onSubmit={runModel} onCancel={() => { setModelAction(null); setModelGroups(null); modelTarget.current = null; setConsent(false); }} />;
   const quickEditPanel = quickEdit && <section className="pw-inline-editor" aria-label={quickEdit.kind === "scope" ? w("수집된 내용 수정", "Edit collected content") : w("장비 표시 수정", "Edit device notation")}>
     <ParserQuickReviewEdit key={`${quickEdit.groupId}:${quickEdit.kind}`} group={session?.groups?.find(row => row.group_id === quickEdit.groupId)} kind={quickEdit.kind}
@@ -285,10 +291,10 @@ export default function ParserWorkbench({ route: controlledRoute, onNavigate, on
       {catalogError && <p className="error" role="alert">{catalogError} <button type="button" className="text-button" onClick={() => reload(value => value + 1)}>{w("다시 조회", "Retry")}</button></p>}
       {route.view === "new" ? <ParserWorkbenchInput catalog={catalog} improvement={improvement} busy={busy || catalogLoading} onSubmit={payload => action(async () => { const origin = currentRoute.current; const value = await api.createSession(payload); if (mounted.current && currentRoute.current === origin) { setSession(value); setImprovement(null); navigate({ view: "session", sessionId: value.id, step: "groups" }); modelTarget.current = value.id; setModelAction("discover"); setModelGroups(null); setConsent(false); } })} /> : sessionLoading ? <p role="status">{w("열람 이력을 기록하고 입력을 불러오는 중…", "Recording access and loading inputs…")}</p> : currentV2 ? <>
         {pollStopped && <p className="notice" role="status">{w("진행 정보를 갱신하지 못했습니다. 자동으로 다시 연결합니다. 서버 작업은 계속 진행됩니다.", "Progress could not be updated. Reconnecting automatically; the server job continues.")}</p>}
-        {showLogGroups ? <ParserLogGroups key={session.id} session={session} busy={busy || active} profiles={profiles} inlineSetup={modelSetup} onDirty={setGroupsDirty} onModel={requestModel} onBuildParser={buildParser} draftStore={groupDrafts.current} onTask={handleGroupTask} onSources={() => setSamplesOpen(value => !value)} progressDialogOpen={progressDialogOpen} onProgressDialogOpenChange={setProgressDialogOpen}
+        {showLogGroups ? <ParserLogGroups key={session.id} session={session} busy={busy || active} profiles={profiles} inlineSetup={modelSetup} onDirty={setGroupsDirty} onModel={requestModel} onBuildParser={buildParser} draftStore={groupDrafts.current} selectionStore={sourceSelections.current} onTask={handleGroupTask} onSources={() => setSamplesOpen(value => !value)} progressDialogOpen={progressDialogOpen} onProgressDialogOpenChange={setProgressDialogOpen}
           onContinue={openExtraction}
           onConfirm={(groups, unclassified) => action(async () => { await api.groups(session.id, groups, session.revision, unclassified); await refresh(); })} /> : <ParserWorkbenchV2Review unified session={session} validation={step === "verify"} busy={busy || active || groupsDirty}
-          inlineSetup={modelSetup} quickEditPanel={quickEditPanel}
+          inlineSetup={modelSetup} quickEditPanel={quickEditPanel} selectionStore={sourceSelections.current}
           onEditingChange={setInlineEditing}
           onManageFormats={(groupId, kind) => { if (["scope", "framing"].includes(kind)) setQuickEdit({ groupId, kind, revision: session.revision }); else { setAdvancedGroupId(typeof groupId === "string" ? groupId : ""); setFormatsOpen(true); } }} onManageGroups={() => sessionRoute("groups")} onJobs={() => setJobsOpen(true)} onModel={profiles.length ? requestModel : undefined} onImprove={improve} onContinue={() => sessionRoute("verify")} onBack={() => sessionRoute("groups")}
           onConfirmGroup={(groupId, flags) => action(async () => { const value = await api.groupConfirmation(session.id, groupId, { ...flags, expected_revision: session.revision }); if (mounted.current && currentRoute.current?.sessionId === session.id) setSession(value); const inspected = await api.preview(session.id, value.revision); if (mounted.current && currentRoute.current?.sessionId === session.id) setSession(inspected); })}

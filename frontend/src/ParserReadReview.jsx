@@ -3,6 +3,7 @@ import { useConsolePreferences } from "./consolePreferences.jsx";
 import Dialog from "./Dialog.jsx";
 import ParserSourceViewer from "./ParserSourceViewer.jsx";
 import ParserJsonInspector from "./ParserJsonInspector.jsx";
+import ParserGenerationRecords from "./ParserGenerationRecords.jsx";
 import { ParserFramingSummary } from "./ParserRuleEditor.jsx";
 import { WORKBENCH_FIELDS, parserFieldValue, parserValueText } from "./parserWorkbench.js";
 import {
@@ -10,9 +11,11 @@ import {
   groupForCase, ruleName, caseSelection, normalizationState, proposedFieldSpans,
   actualFieldSpans, confirmedExcludedSpans, latestGroupProposal,
 } from "./parserWorkbenchV2.js";
-import { preparedReviewSelection, reviewableExpectationFields } from "./ParserReadReviewState.js";
+import { preparedReviewSelection, reviewableExpectationFields, parserAutomaticCaseResult, parserCaseMatchesResult,
+  parserGroupAfterRegroup } from "./ParserReadReviewState.js";
 import ParserTaskSummary from "./ParserTaskSummary.jsx";
 import ParserAuthoringProgress from "./ParserAuthoringProgress.jsx";
+import { currentParserAuthoringProgress, parserAuthoringCaseReasons } from "./parserAuthoringProgress.js";
 import { parserWorkflowSummary, parserWorkflowBlocker, parserGenerationFailure } from "./parserWorkflow.js";
 
 function needsScope(group) {
@@ -27,21 +30,24 @@ export default function ParserReadReview({
   session, busy, onPreview, onSaveExpectation, onValidate, onSaveCandidate,
   onConfirmGroup, onModel, onImprove, onManageFormats, onManageGroups, onJobs,
   FieldExpectation, RuleStageChecks, onRefresh, onSources, progressDialogOpen, onProgressDialogOpenChange,
-  inlineSetup, quickEditPanel, onEditingChange,
+  inlineSetup, quickEditPanel, onEditingChange, selectionStore,
 }) {
   const { locale } = useConsolePreferences(), w = (ko, en) => locale === "en" ? en : ko;
   const locked = session.rules_locked === true, groups = session.groups || [];
+  const progress = currentParserAuthoringProgress(session);
   const prepared = groups.filter(group => group.rule && group.generation_status !== "failed");
   const selectionKey = JSON.stringify([session.id, session.selected_group_ids,
     groups.map(group => [group.group_id, Boolean(group.rule), group.generation_status]), locked]);
   const [selectedIds, setSelectedIds] = useState(() => preparedReviewSelection(session).ids);
-  const [selected, setSelected] = useState(""), [field, setField] = useState("body");
+  const [selected, setSelected] = useState(() => selectionStore?.get(session.id) || ""), [field, setField] = useState("body");
   const [groupFilter, setGroupFilter] = useState(""), [subset, setSubset] = useState(locked ? "holdout" : "all");
+  const [resultFilter, setResultFilter] = useState("all");
   const [displayMode, setDisplayMode] = useState(locked ? "actual" : "proposed");
   const [technical, setTechnical] = useState(false), [expanded, setExpanded] = useState(false);
   const [lockOpen, setLockOpen] = useState(false), [saveOpen, setSaveOpen] = useState(false);
   const [candidateName, setCandidateName] = useState(""), [split, setSplit] = useState(50);
   const [editField, setEditField] = useState(false), [sourceJump, setSourceJump] = useState(0);
+  const [fieldDetailOpen, setFieldDetailOpen] = useState(false);
   const [confirmationNotice, setConfirmationNotice] = useState("");
   const [issuesOpen, setIssuesOpen] = useState(false), [generationGroup, setGenerationGroup] = useState(null);
   const [contextPanel, setContextPanel] = useState(null);
@@ -50,24 +56,44 @@ export default function ParserReadReview({
   const selectionOpen = contextPanel === "selection", menuOpen = contextPanel === "tools";
   const setSelectionOpen = value => setContextPanel(previous => value ? "selection" : previous === "selection" ? null : previous);
   const setMenuOpen = value => setContextPanel(previous => value ? "tools" : previous === "tools" ? null : previous);
-  const reviewTarget = useRef(""), mounted = useRef(true);
+  const reviewTarget = useRef(""), mounted = useRef(true), selectedMembership = useRef(null);
+  const fieldTable = useRef(null), fieldTitle = useRef(null), resultPaneElement = useRef(null), previousDetail = useRef(false), previousEditing = useRef(false);
+  useEffect(() => {
+    if (fieldDetailOpen) fieldTitle.current?.focus({ preventScroll: true });
+    else if (previousDetail.current) fieldTable.current?.querySelector(`[data-field="${field}"] button`)?.focus({ preventScroll: true });
+    if (fieldDetailOpen || previousDetail.current) resultPaneElement.current?.scrollTo({ top: 0 });
+    previousDetail.current = fieldDetailOpen;
+  }, [fieldDetailOpen, field]);
+  useEffect(() => {
+    if (previousEditing.current && !editingContext) {
+      const target = fieldDetailOpen ? fieldTitle.current : resultPaneElement.current?.querySelector(".pw-pane-heading h3");
+      target?.focus({ preventScroll: true });
+    }
+    previousEditing.current = editingContext;
+  }, [editingContext, fieldDetailOpen]);
+  const effectiveGroupFilter = parserGroupAfterRegroup(groups, selected, groupFilter, selectedMembership.current);
   useEffect(() => { mounted.current = true; return () => { mounted.current = false; }; }, []);
   useEffect(() => { setSelectedIds(preparedReviewSelection(session).ids); }, [selectionKey]);
   useEffect(() => {
     setSubset(locked ? "holdout" : "all"); setDisplayMode(locked ? "actual" : "proposed");
-    setSelected(""); setGroupFilter("");
+    setSelected(locked ? "" : selectionStore?.get(session.id) || ""); setGroupFilter(""); setResultFilter("all"); setGenerationGroup(null);
   }, [session.id, locked]);
   useEffect(() => {
     // A completed automatic split may replace the filtered parent group.
     // Preserve the selected source case whenever it still exists.
-    if (groupFilter && !groups.some(item => item.group_id === groupFilter)) setGroupFilter("");
+    if (effectiveGroupFilter !== groupFilter) setGroupFilter(effectiveGroupFilter);
     if (selected && !(session.cases || []).some(item => item.case_id === selected)) setSelected("");
-  }, [session.groups, session.cases, groupFilter, selected]);
-  const cases = useMemo(() => workbenchV2Cases(session, locked).filter(item => {
+    selectedMembership.current = { caseId: selected, groupId: groups.find(item => item.case_ids?.includes(selected))?.group_id };
+  }, [session.groups, session.cases, groupFilter, effectiveGroupFilter, selected]);
+  const sourceCases = useMemo(() => workbenchV2Cases(session, locked).filter(item => {
     const group = groupForCase(session, item);
-    return (!groupFilter || group?.group_id === groupFilter) && (subset === "all" || item.role === subset);
-  }), [session, locked, groupFilter, subset]);
+    return (!effectiveGroupFilter || group?.group_id === effectiveGroupFilter) && (subset === "all" || item.role === subset);
+  }), [session, locked, effectiveGroupFilter, subset]);
+  const filteredCases = sourceCases.filter(item => parserCaseMatchesResult(progress, item.case_id, resultFilter));
+  const pinned = sourceCases.find(item => item.case_id === selected && !filteredCases.some(row => row.case_id === selected));
+  const cases = pinned ? [pinned, ...filteredCases] : filteredCases;
   const current = cases.find(item => item.case_id === selected) || cases[0];
+  useEffect(() => { if (current?.role === "authoring") selectionStore?.set(session.id, current.case_id); }, [session.id, current?.case_id, selectionStore]);
   reviewTarget.current = `${session.id}:${current?.case_id}:${displayMode}`;
   const currentIndex = cases.findIndex(item => item.case_id === current?.case_id);
   const group = groupForCase(session, current), proposal = group?.rule || latestGroupProposal(session, group?.group_id);
@@ -115,18 +141,23 @@ export default function ParserReadReview({
   const canLock = selectedReady && !unresolved;
   const summary = session.validation_summary;
   const workflow = parserWorkflowSummary(session);
+  const automaticResult = parserAutomaticCaseResult(progress, current?.case_id);
   const failedGroup = groups.find(row => row.group_id === generationGroup && row.generation_status === "failed") || (group?.generation_status === "failed" ? group : null);
   const generationIssue = failedGroup ? parserGenerationFailure(session, failedGroup.group_id, locale === "en") : null;
-  const jumpKey = `${current?.case_id}:${field}:${showingProposal}:${spans.map(row => `${row.start}-${row.end}`).join(",")}:${sourceJump}`;
+  // New preview spans update highlights without moving a log being read.
+  // Only explicit case/field/view navigation requests a source jump.
+  const jumpKey = `${current?.case_id}:${field}:${displayMode}:${sourceJump}`;
   useEffect(() => { setEditField(false); setConfirmationNotice(""); }, [current?.case_id, displayMode]);
 
   function pickGroup(id) {
     if (editingContext) return;
-    setGroupFilter(id); setSelected("");
+    const first = workbenchV2Cases(session, locked).find(item => (!id || groupForCase(session, item)?.group_id === id)
+      && (subset === "all" || item.role === subset) && parserCaseMatchesResult(progress, item.case_id, resultFilter));
+    setGenerationGroup(null); setGroupFilter(id); setSelected(first?.case_id || "");
   }
   function pickField(key) {
     if (editingContext) return;
-    setField(key); setEditField(false); setSourceJump(value => value + 1);
+    setField(key); setFieldDetailOpen(true); setEditField(false); setSourceJump(value => value + 1);
   }
   function openTool(event, callback) {
     event.currentTarget.closest("details")?.querySelector("summary")?.focus({ preventScroll: true });
@@ -135,13 +166,14 @@ export default function ParserReadReview({
   function navigateLog(direction) {
     if (editingContext) return;
     const index = currentIndex + direction;
-    if (index >= 0 && index < cases.length) setSelected(cases[index].case_id);
+    if (index >= 0 && index < cases.length) { setGenerationGroup(null); setSelected(cases[index].case_id); }
   }
   function focusTask(action) {
+    setResultFilter("all");
     const targetGroup = groups.find(item => item.group_id === action?.group_id);
     const targetCase = session.cases?.find(item => item.case_id === action?.case_id && item.heldout_hidden !== true && (item.role !== "holdout" || locked));
     if (targetCase) { setGroupFilter(""); setSubset(targetCase.role === "holdout" ? "holdout" : "all"); setSelected(targetCase.case_id); }
-    else if (targetGroup) { setGroupFilter(targetGroup.group_id); setSubset("all"); setSelected(""); }
+    else if (targetGroup) { setGroupFilter(targetGroup.group_id); setSubset("all"); setSelected(targetGroup.case_ids?.[0] || ""); }
     if (WORKBENCH_FIELDS.includes(action?.field)) setField(action.field);
     setSourceJump(value => value + 1);
   }
@@ -152,7 +184,16 @@ export default function ParserReadReview({
       case "confirm_groups": return onManageGroups?.();
       case "group_logs": return onModel?.("discover");
       case "generate_rules": return onModel?.("generate", action.group_id ? [action.group_id] : undefined);
-      case "review_generation": return setGenerationGroup(action.group_id || groups.find(item => item.generation_status === "failed")?.group_id || groups[0]?.group_id || null);
+      case "review_generation": {
+        const target = groups.find(item => item.group_id === action.group_id)
+          || groups.find(item => item.generation_status === "failed") || groups[0];
+        setGenerationGroup(target?.group_id || null);
+        const rows = progress?.global_progress?.cases || [];
+        const failed = rows.find(row => row.status === "failed" && target?.case_ids?.includes(row.case_id));
+        const unchecked = rows.find(row => ["pending", "checking"].includes(row.status) && target?.case_ids?.includes(row.case_id));
+        if (failed || unchecked) { setSelected((failed || unchecked).case_id); setResultFilter(failed ? "failed" : "unchecked"); }
+        return;
+      }
       case "confirm_scope": case "confirm_framing": {
         const target = targetGroupForAction(action);
         if (target) { pickGroup(target.group_id); setContextPanel(null); }
@@ -160,6 +201,7 @@ export default function ParserReadReview({
       }
       case "start_validation": if (canLock && !locked) { setSelectionOpen(false); setLockOpen(true); } return;
       case "review_expected": {
+        if (WORKBENCH_FIELDS.includes(action.field)) setFieldDetailOpen(true);
         setConfirmationNotice(w("선택한 추출값을 원문과 대조해 확인하거나 올바른 값을 지정하세요. 파서 자체를 수정하는 작업은 아닙니다.", "Confirm the selected value against the source or set its correct value. This does not edit the parser itself."));
         return;
       }
@@ -221,35 +263,49 @@ export default function ParserReadReview({
     </section>;
 
   const rawPane = <section className="pw-compare-pane pw-v2-raw">
-    <div className="pw-pane-heading"><h3>{w("payload 원문", "Raw payload")}</h3><span>{locked ? w("검증용 / 생성에 사용하지 않은 로그", "Validation / not used for authoring") : w("생성용 샘플", "Authoring sample")}</span></div>
+    <div className="pw-pane-heading"><h3>{w("payload 원문", "Raw payload")}</h3><span>{current?.role === "holdout" ? w("검증용 / 생성에 사용하지 않은 로그", "Validation / not used for authoring") : w("생성용 샘플", "Authoring sample")}</span></div>
     <ParserSourceViewer value={current?.raw_payload} label={w("선택한 payload 원문", "Selected raw payload")}
       highlighted={spans} excluded={exclusions} jumpKey={jumpKey} resetKey={current?.case_id} searchable onExpand={() => setExpanded(true)} />
     <div className="pw-source-status"><span className="pw-source-key" aria-hidden="true" />{spans.length
       ? w("서버에서 확인한 원문 위치", "Server-verified source position") : w("이 값의 원문 위치를 확인하지 못했습니다.", "No verified source position for this value.")}</div>
   </section>;
-  const resultPane = <section className="pw-compare-pane pw-v2-fields">
-    <div className="pw-pane-heading"><h3>{w("추출된 필드", "Extracted fields")}</h3><span>{showingProposal
-      ? w("생성한 파서 결과", "Generated parser output") : w("실제 적용 결과", "Applied parser output")}</span></div>
+  const resultPane = <section ref={resultPaneElement} className="pw-compare-pane pw-v2-fields">
+    <div className="pw-pane-heading"><h3 tabIndex={-1}>{w("추출된 필드", "Extracted fields")}</h3><span>{showingProposal
+      ? w("생성한 파서 결과", "Generated parser output") : w("선택된 파서 결과", "Selected parser output")}</span></div>
+    {automaticResult && <div className="pw-log-automatic-result" data-result={automaticResult.status}>
+      <strong>{automaticResult.status === "passed" ? w("자동 검사 통과", "Automatic check passed")
+        : automaticResult.status === "failed" ? w("확인 필요", "Needs attention") : automaticResult.code === "parser_group_not_qualified"
+          ? w("그룹 검사 완료 전", "Group checks not complete") : w("아직 자동 검사를 마치지 않았습니다.", "Automatic checks are not complete.")}</strong>
+      {automaticResult.status === "failed" && !generationIssue && <span>{parserAuthoringCaseReasons(automaticResult, locale === "en").join(" ")}</span>}
+    </div>}
     {quickEditPanel || confirmationChecks}
     {issuesPanel}
     {generationIssue && !inlineSetup && <section className="pw-task-generation-detail" aria-label={w("파서 생성 실패 원인", "Parser generation failure")}>
-      <strong title={failedGroup.name}>{failedGroup.name}</strong><p title={generationIssue.reason}>{generationIssue.reason}</p><small>{generationIssue.next}</small>
-      {!locked && onModel && <button type="button" className="primary" disabled={busy || editingContext} onClick={() => onModel("generate", [failedGroup.group_id])}>{w("이 그룹만 다시 생성", "Regenerate this group")}</button>}
+      <strong title={failedGroup.name}>{failedGroup.name}</strong><p title={generationIssue.reason}>{automaticResult?.status === "failed"
+        ? parserAuthoringCaseReasons(automaticResult, locale === "en").join(" ") : generationIssue.reason}</p><small>{generationIssue.next}</small>
+      {!locked && onModel && <button type="button" className="secondary" disabled={busy || editingContext} onClick={() => onModel("generate", [failedGroup.group_id])}>{w("이 그룹만 다시 생성", "Regenerate this group")}</button>}
     </section>}
-    <table className="pw-normalized-fields pw-field-summary"><thead><tr>
+    <table ref={fieldTable} hidden={fieldDetailOpen || editingContext} className="pw-normalized-fields pw-field-summary"><thead><tr>
       <th scope="col">{w("항목", "Field")}</th><th scope="col">{w("추출값", "Extracted value")}</th><th scope="col">{w("상태", "State")}</th>
     </tr></thead><tbody>{WORKBENCH_FIELDS.map(key => {
       const actual = value(key), fieldStatus = state(key);
+      const bodyOnlyField = key !== "body" && displayedRule?.content_scope === "body_only";
+      const stateTitle = bodyOnlyField ? group?.format_confirmation?.scope === true
+        ? w("수집 대상 아님 확인", "Confirmed outside collection scope") : w("수집 범위 확인 전", "Collection scope not confirmed") : undefined;
+      const stateText = bodyOnlyField ? group?.format_confirmation?.scope === true
+        ? w("미수집", "Uncollected") : w("범위 확인 전", "Scope pending")
+        : FIELD_STATE_WORDS[fieldStatus] ? w(...FIELD_STATE_WORDS[fieldStatus]) : w("확인 필요", "Needs review");
       const text = key === "body" && fieldStatus === "absent" && (actual == null || actual === "")
         ? w("수집된 본문 내용 없음", "No body content in this capture") : actual == null ? "—" : parserValueText(actual, key);
-      return <tr key={key} className={field === key ? "pw-field-selected" : ""}>
-        <th scope="row"><button type="button" className="text-button" disabled={editingContext} title={`${w(...NORMALIZATION_FIELDS[key])}: ${FIELD_STATE_WORDS[fieldStatus] ? w(...FIELD_STATE_WORDS[fieldStatus]) : w("확인 필요", "Needs review")}`} aria-pressed={field === key} onClick={() => pickField(key)}>{w(...NORMALIZATION_FIELDS[key])}</button></th>
+      return <tr key={key} data-field={key} className={field === key ? "pw-field-selected" : ""}>
+        <th scope="row"><button type="button" className="text-button" disabled={editingContext} title={`${w(...NORMALIZATION_FIELDS[key])}: ${stateText}`} aria-pressed={field === key} onClick={() => pickField(key)}>{w(...NORMALIZATION_FIELDS[key])}</button></th>
         <td title={text.length > 70 ? text : undefined}><span className="pw-field-value-preview">{text}</span></td>
-        <td>{FIELD_STATE_WORDS[fieldStatus] ? w(...FIELD_STATE_WORDS[fieldStatus]) : w("확인 필요", "Needs review")}</td>
+        <td title={stateTitle}>{stateText}</td>
       </tr>;
     })}</tbody></table>
-    <div className="pw-selected-field">
-      <div className="pw-selected-field-heading"><h4>{w(...NORMALIZATION_FIELDS[field])}</h4>
+    <div hidden={!fieldDetailOpen && !editingContext} className="pw-selected-field">
+      <button type="button" className="text-button pw-all-fields" disabled={editingContext} onClick={() => setFieldDetailOpen(false)}>← {w("전체 필드", "All fields")}</button>
+      <div className="pw-selected-field-heading"><h4 ref={fieldTitle} tabIndex={-1}>{w(...NORMALIZATION_FIELDS[field])}</h4>
         <div className="pw-simple-field-actions"><span>{editField ? w("편집 중", "Editing") : confirmedFields[field]?.state && confirmedFields[field].state !== "unknown"
           ? w("확인한 값 있음", "Reviewed value saved") : w("확인 전", "Not reviewed")}</span>
           {!editField && <button type="button" className="text-button" disabled={busy} onClick={() => setEditField(true)}>{w("올바른 추출값 지정", "Set correct extraction value")}</button>}</div>
@@ -268,7 +324,8 @@ export default function ParserReadReview({
       <div className="parser-actions"><button type="button" className="text-button" disabled={busy} onClick={() => setSaveOpen(false)}>{w("취소", "Cancel")}</button><button type="submit" className="primary" disabled={busy || !candidateName.trim() || !workflow.can_save || summary?.ready !== true}>{w("파서 저장", "Save parser")}</button></div>
     </form>}
     <div className="pw-simple-log-confirm">
-      <span role={confirmationNotice ? "status" : undefined}>{confirmationNotice || (reviewable.accepted.length
+      <span role={confirmationNotice ? "status" : undefined}>{progress?.running
+        ? w("검사가 끝나면 추출값을 확인할 수 있습니다.", "Extracted values will be available after inspection.") : confirmationNotice || (reviewable.accepted.length
         ? w(`원문 위치가 확인된 ${reviewable.accepted.length}개 값`, `${reviewable.accepted.length} source-linked values`)
         : hasReviewedValues ? w("확인한 값이 저장되어 있습니다.", "Reviewed values are saved.")
           : w("수정 버튼으로 원문에서 확인한 값을 입력하세요.", "Use Edit to record the correct source values."))}</span>
@@ -279,18 +336,25 @@ export default function ParserReadReview({
   </section>;
 
   return <div className="pw-focus-review pw-v2-review pw-simple-review" style={{ "--pw-source-ratio": `${split}%` }}>
-    {inlineSetup || !progressDialogOpen && !editingContext && <ParserTaskSummary session={session} compact busy={busy} hideAction={saveOpen || Boolean(generationIssue) && !locked && Boolean(onModel)} onAction={runTask} onViewIssues={() => { setIssuesOpen(value => !value); setContextPanel(null); onProgressDialogOpenChange?.(false); }} />}
+    {inlineSetup || !progress?.running && !editingContext && <ParserTaskSummary session={session} compact busy={busy} hideAction={saveOpen}
+      nextAction={!locked && workflow.version === "parser-workflow-v1" && workflow.state === "generation_partial" && canLock
+        ? { kind: "start_validation", label: w("준비된 그룹으로 별도 검증", "Validate the prepared groups") } : undefined}
+      onAction={runTask} onViewIssues={() => { setIssuesOpen(value => !value); setContextPanel(null); onProgressDialogOpenChange?.(false); }} />}
     <ParserAuthoringProgress session={session} hidden={Boolean(inlineSetup)} open={progressDialogOpen} onOpenChange={value => { if (value) { setContextPanel(null); setIssuesOpen(false); } onProgressDialogOpenChange?.(value); }} onSelectCase={editingContext ? undefined : caseId => {
       if (!editingContext && (session.cases || []).some(item => item.case_id === caseId && item.role === "authoring")) {
-        setGroupFilter(""); setSubset("authoring"); setSelected(caseId); setSourceJump(value => value + 1);
+        setGenerationGroup(null); setGroupFilter(""); setSubset("authoring"); setSelected(caseId); setSourceJump(value => value + 1);
       }
     }} />
     <div className="pw-workspace-tools pw-simple-log-tools"><div className="pw-workspace-selectors">
-      <label>{w("로그 그룹", "Log group")}<select value={groupFilter} disabled={editingContext} onChange={event => pickGroup(event.target.value)}>
+      <label>{w("로그 그룹", "Log group")}<select value={effectiveGroupFilter} disabled={editingContext} onChange={event => pickGroup(event.target.value)}>
         <option value="">{w("모든 그룹", "All groups")}</option>{groups.map(item => <option key={item.group_id} value={item.group_id}>{item.name}</option>)}</select></label>
+      {!locked && (progress?.global_progress?.cases || resultFilter !== "all") && <label>{w("자동 검사", "Automatic checks")}<select value={resultFilter} disabled={editingContext} onChange={event => { setGenerationGroup(null); setResultFilter(event.target.value); setSelected(sourceCases.find(item => parserCaseMatchesResult(progress, item.case_id, event.target.value))?.case_id || ""); }}>
+        <option value="all">{w("전체", "All")}</option><option value="failed">{w("확인 필요", "Needs attention")}</option>
+        <option value="passed">{w("통과", "Passed")}</option><option value="unchecked">{w("검사 미완료", "Checks incomplete")}</option>
+      </select></label>}
       <label className="pw-log-select-label">{w("로그", "Log")}<select aria-label={w("로그 목록 페이지", "Log list pages")} value={current?.case_id || ""} disabled={editingContext}
-        onChange={event => setSelected(event.target.value)}>{!cases.length && <option value="">{w("표시할 로그 없음", "No logs to show")}</option>}
-        {cases.map((item, index) => <option key={item.case_id} value={item.case_id}>{index + 1}. {item.case_name || w("이름 없는 로그", "Unnamed log")}</option>)}</select></label>
+        onChange={event => { setGenerationGroup(null); setSelected(event.target.value); }}>{!cases.length && <option value="">{w("표시할 로그 없음", "No logs to show")}</option>}
+        {cases.map((item, index) => <option key={item.case_id} value={item.case_id}>{index + 1}. {item.case_name || w("이름 없는 로그", "Unnamed log")}{pinned?.case_id === item.case_id ? w(" (선택 유지)", " (selection retained)") : ""}</option>)}</select></label>
       <div className="pw-log-navigation" role="group" aria-label={w("선택한 로그 이동", "Selected log navigation")}>
         <button type="button" className="secondary" disabled={editingContext || currentIndex <= 0} onClick={() => navigateLog(-1)} aria-label={w("이전 로그", "Previous log")}>←</button>
         <span>{currentIndex < 0 ? 0 : currentIndex + 1} / {cases.length}</span>
@@ -299,7 +363,7 @@ export default function ParserReadReview({
       {locked && <label>{w("로그 구분", "Log subset")}<select value={subset} disabled={editingContext} onChange={event => { setSubset(event.target.value); setSelected(""); }}>
         <option value="holdout">{w("검증용 로그", "Validation logs")}</option><option value="authoring">{w("생성용 로그", "Authoring logs")}</option><option value="all">{w("전체", "All")}</option>
       </select></label>}
-    </div><details hidden={editingContext} className="pw-inline-details pw-selection-details" open={selectionOpen} onToggle={event => { if (event.currentTarget.open !== selectionOpen) { setSelectionOpen(event.currentTarget.open); if (event.currentTarget.open) { setIssuesOpen(false); onProgressDialogOpenChange?.(false); } } }}>
+    </div><details hidden={editingContext || progress?.running} className="pw-inline-details pw-selection-details" open={selectionOpen} onToggle={event => { if (event.currentTarget.open !== selectionOpen) { setSelectionOpen(event.currentTarget.open); if (event.currentTarget.open) { setIssuesOpen(false); onProgressDialogOpenChange?.(false); } } }}>
       <summary>{w(`검증 대상 ${chosen.length}개 그룹`, `${chosen.length} validation groups`)}</summary>
       <section className="pw-simple-groups" aria-label={w("검증 대상 그룹", "Validation groups")}>
         <div className="pw-simple-group-list">{groups.map(item => {
@@ -331,11 +395,14 @@ export default function ParserReadReview({
           : w("파서가 생성된 그룹을 선택해 추출 결과를 확인하세요.", "Select a generated group to inspect its extraction.")}</p></section>}
     <footer hidden={editingContext} className="pw-workspace-footer">
       <div className="pw-footer-guidance">{locked && summary ? <>
-        <span>{w("사람이 확인한 값 기준", "Human-reviewed values only")}: {w("일치", "Matching")} {summary.selected_field_matches ?? summary.field_matches ?? 0}/{summary.selected_field_total ?? summary.field_total ?? 0}
+        <span>{Number.isSafeInteger(summary.selected_holdout?.field_matches) && Number.isSafeInteger(summary.selected_holdout?.field_total) ? w(`별도 검증: ${summary.selected_holdout.field_matches}/${summary.selected_holdout.field_total}개 값 일치`, `Held-out validation: ${summary.selected_holdout.field_matches}/${summary.selected_holdout.field_total} values match`)
+          : `${w("사람이 확인한 값 기준", "Human-reviewed values only")}: ${w("일치", "Matching")} ${summary.selected_field_matches ?? summary.field_matches ?? 0}/${summary.selected_field_total ?? summary.field_total ?? 0}`}
+          {Number.isSafeInteger(summary.selected_authoring?.field_matches) && Number.isSafeInteger(summary.selected_authoring?.field_total) && ` / ${w("생성용", "Authoring")} ${summary.selected_authoring.field_matches}/${summary.selected_authoring.field_total}`}
           {` / ${w("불일치", "Mismatches")} ${summary.selected_field_mismatches ?? summary.field_mismatches ?? 0}`}
           {` / ${w("기존 처리 오류", "Regressions")} ${summary.regression_count ?? 0}`}
           {` / ${w("원문 위치 오류", "Source errors")} ${summary.source_error_count ?? 0}`}</span>
-      </> : <span>{!chosen.length ? w("저장할 그룹을 하나 이상 선택하세요.", "Select at least one group to save.")
+      </> : <span>{progress?.running ? w("파서 생성과 자동 검사를 진행하고 있습니다. 원문은 계속 확인할 수 있습니다.", "Generation and automatic checks are running. You can keep reading the source.")
+        : !chosen.length ? w("저장할 그룹을 하나 이상 선택하세요.", "Select at least one group to save.")
         : unresolved ? w(`${unresolved.name}: ${needsScope(unresolved) ? "본문만 수집했는지" : "장비가 붙인 표시인지"} 확인하세요.`,
           `${unresolved.name}: confirm ${needsScope(unresolved) ? "the body-only collection scope" : "device-added notation"}.`)
           : w(`선택한 ${chosen.length}개 그룹을 검증합니다. 나머지 그룹과 이전 기록은 보존합니다.`,
@@ -366,9 +433,9 @@ export default function ParserReadReview({
         <span>{w("수집 범위", "Collection scope")}: {SCOPE_WORDS[proposal?.content_scope] ? w(...SCOPE_WORDS[proposal.content_scope]) : w("확인 전", "Not confirmed")}</span>
         <span>{w("선택된 파서", "Selected parser")}: {ruleName(session, selectedRuleId) || w("선택 없음", "None")}</span>
       </div><RuleStageChecks diagnostic={diagnostic} />
-        <ParserJsonInspector value={{ proposed_rule: proposal, selected_rule_id: selectedRuleId || null, selection, diagnostics,
-          failed_proposals: session.group_attempts?.filter(row => row.group_id === group?.group_id), validation_summary: summary }}
-          label={w("규칙 기술 기록", "Rule technical record")} searchable />
+        <ParserGenerationRecords session={session} groupId={group?.group_id} proposal={proposal}
+          details={{ selected_rule_id: selectedRuleId || null, selection, diagnostics, validation_summary: summary }}
+          label={w("규칙 기술 기록", "Rule technical record")} />
       </>}
     </Dialog>
     <Dialog open={expanded} title={w("원문과 추출값 확대", "Expanded source and extraction")} onClose={() => setExpanded(false)} className="parser-dialog pw-expanded-dialog">
