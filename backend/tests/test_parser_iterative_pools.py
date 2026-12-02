@@ -14,7 +14,7 @@ from test_parser_auto_authoring import rule
 from test_parser_code_first_authoring import create, documents, enqueue
 from test_parser_workbench import PREFIX, login, sources, run
 
-pytestmark = pytest.mark.usefixtures("registered_vllm_target")
+pytestmark = pytest.mark.usefixtures("registered_vllm_target", "legacy_parser_iterative_contract")
 
 
 @pytest.fixture(autouse=True)

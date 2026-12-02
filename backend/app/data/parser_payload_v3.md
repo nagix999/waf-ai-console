@@ -236,7 +236,8 @@ from repeated unsuccessful correction attempts.
 
 The optional `auto_regroup_failed` authoring request originally introduced
 contract 6. The following single-round policy describes frozen contracts through
-9. New generation uses [contract 10](parser_iterative_authoring.md); existing
+9. New generation uses [contract 11](parser_generation_schema.md), retaining
+the [contract 10 iteration policy](parser_iterative_authoring.md); existing
 queued contracts are not upgraded. The creation screen explains the
 additional work before the user confirms transmission to the approved internal
 model. Automatic work has one regrouping round, at most five new groups, and

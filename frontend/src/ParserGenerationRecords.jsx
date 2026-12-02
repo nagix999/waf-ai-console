@@ -12,7 +12,7 @@ export default function ParserGenerationRecords({ session, groupId, proposal, de
       {text.notInspected && <><br />{text.notInspected}</>}
     </p>
     <p className="pw-inline-note">{w(`이전 시도 ${view.previousCount}개와 교정/복구 계획은 별도 이력입니다. 이전 오류가 남아 있어도 현재 실패를 뜻하지 않습니다.`, `${view.previousCount} earlier attempts and repair/recovery plans are historical records. Retained earlier errors do not describe the current failure.`)}
-      {view.hasModelOriginal && <><br />{w("model_proposal은 모델이 반환한 규칙, proposal은 서버가 검사 대상으로 삼은 규칙입니다. 서버가 보존한 필드는 server_preserved_fields에 남습니다.", "model_proposal is the rule returned by the model; proposal is the rule submitted to server checks. server_preserved_fields identifies fields retained by the server.")}</>}
+      {text.modelSource && <><br />{text.modelSource}</>}
     </p>
     <ParserJsonInspector value={{ ...view.technical, ...details }} label={label} />
   </>;

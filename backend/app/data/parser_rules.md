@@ -4,6 +4,9 @@ New rule-generation jobs use the bounded, regex-first
 [iterative authoring contract](parser_iterative_authoring.md). The rule DSL and
 runtime selection below stay unchanged; historical jobs retain their own
 authoring contracts and call limits.
+The [generation-only schema](parser_generation_schema.md) excludes literal
+HTTP-prefix predicates from new model responses while keeping this runtime DSL
+and manual editing unchanged.
 
 This is an additive administrator workbench, not an automatic Production change.
 The input remains the normalized event's `payload`; extracting event metadata

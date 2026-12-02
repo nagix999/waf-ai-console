@@ -11,6 +11,12 @@ function sameRule(left, right) {
   catch { return false; }
 }
 const row = (record, index) => ({ record_index: index + 1, record });
+const GENERATION_PROFILES = new Set(["regex", "json_or_raw"]);
+const generatedModelOriginal = attempt => object(attempt?.model_proposal)
+  && attempt.model_proposal.schema_version === "parser-rule-generation-v1"
+  && object(attempt.generation_schema)
+  && attempt.generation_schema?.version === "parser-regex-generation-v1"
+  && GENERATION_PROFILES.has(attempt.generation_schema.profile);
 
 export function parserGenerationRecords(session, groupId, displayedRule) {
   const group = session?.groups?.find(item => item.group_id === groupId);
@@ -27,13 +33,20 @@ export function parserGenerationRecords(session, groupId, displayedRule) {
     if (key === "attempts") continue;
     (key.startsWith("_") || key.endsWith("_pending") ? plans : state)[key] = value;
   }
+  const modelOriginals = attempts.filter(item => object(item?.model_proposal));
+  const generatedOriginals = modelOriginals.filter(generatedModelOriginal);
+  const legacyOriginals = modelOriginals.filter(item => item.generation_schema == null
+    && item.model_proposal.schema_version !== "parser-rule-generation-v1");
   return {
     latest, inspected, proposal, source,
     proposalRecordIndex: source === "generation_record" ? lastProposal.record_index : null,
     displayedMatchesInspection: !!inspected && sameRule(proposal, inspected.record.proposal),
     latestWasInspected: !!latest && latest.record_index === inspected?.record_index,
     previousCount: Math.max(0, attempts.length - 1),
-    hasModelOriginal: attempts.some(item => object(item?.model_proposal)),
+    hasModelOriginal: modelOriginals.length > 0,
+    hasGeneratedModelOriginal: generatedOriginals.length > 0,
+    hasLegacyModelOriginal: legacyOriginals.length > 0,
+    hasUnknownModelOriginal: modelOriginals.length > generatedOriginals.length + legacyOriginals.length,
     technical: {
       proposed_rule: proposal,
       last_log_inspection: inspected ? { record_index: inspected.record_index,
@@ -60,7 +73,19 @@ export function parserGenerationRecordText(view, english = false) {
         : stage === "input_budget" ? w("모델 호출 전 입력 검사 실패", "Input checks failed before a model call")
           : ["response", "json", "schema"].includes(stage) ? w("모델 응답 처리 실패", "Model response processing failed")
             : w("기록에서 단계 확인 필요", "Inspect the recorded stage");
+  const modelSources = [];
+  if (view.hasGeneratedModelOriginal) modelSources.push(w(
+    "generation_schema가 확인된 기록에서 model_proposal은 생성용 모델 출력, assembled_proposal은 서버의 V3 변환본, proposal은 최종 검사 후보입니다. 보존 항목은 server_preserved_fields에 남습니다.",
+    "For records with the recognized generation_schema, model_proposal is the model's generation output; assembled_proposal is the server's V3 conversion; proposal is the final check candidate. server_preserved_fields lists retained fields."));
+  if (view.hasLegacyModelOriginal) modelSources.push(`${view.hasGeneratedModelOriginal || view.hasUnknownModelOriginal
+    ? w("generation_schema가 없는 이전 기록에서는 ", "In earlier records without generation_schema, ") : ""}${w(
+    "model_proposal은 모델이 반환한 규칙, proposal은 서버가 검사 대상으로 삼은 규칙입니다. 서버가 보존한 필드는 server_preserved_fields에 남습니다.",
+    "model_proposal is the rule returned by the model; proposal is the rule submitted to server checks. server_preserved_fields identifies fields retained by the server.")}`);
+  if (view.hasUnknownModelOriginal) modelSources.push(w(
+    "생성 형식을 확인할 수 없는 기록의 model_proposal은 모델 원본으로만 표시합니다. V3 변환 여부는 단정하지 않습니다.",
+    "For records with an unrecognized generation format, model_proposal is shown only as the model original. A V3 conversion is not assumed."));
   return {
+    modelSource: modelSources.length ? modelSources.join(" ") : null,
     draft: view.source === "group_draft" ? w("그룹에 저장된 현재 초안", "Current draft saved with the group")
       : view.source === "generation_record" ? w(`${numbered(view.proposalRecordIndex)}의 초안`, `Draft from ${numbered(view.proposalRecordIndex)}`)
         : view.source === "displayed_draft" ? w("화면에 표시된 초안 / 생성 기록과의 연결 미확인", "Displayed draft / generation-record linkage not confirmed")
