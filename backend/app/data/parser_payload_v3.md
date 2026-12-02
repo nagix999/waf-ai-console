@@ -12,6 +12,29 @@ Existing vendor-http-v2, vendor-payload-v3, capture engines, approved Production
 execution snapshots remain unchanged. New bundles retain old v1 HTTP rule
 definitions without rewriting them. Changed rules require explicit revisions.
 
+## HTTP version recovery in the common parser
+
+`generic-http-v4` is a selectable parser candidate. It reads the HTTP version
+at the end of an already recognized request line when the log represents that
+boundary as literal `\r\n`, `\n`, or `#015#012`. It also accepts `/@/` there when
+followed by a header name and colon or the end of the input. Spaces and tabs may
+surround `/@/`.
+
+The version and request line point to exact ranges in the original payload.
+Only the missing protocol warning is removed. The result remains `partial`
+and retains the existing header and body values. Stored separators are left
+in the original payload. Parsing those separators as header and body framing
+requires a confirmed capture format.
+
+Save the candidate under **Parser Management → Legacy parsers / comparisons →
+Create version → HTTP version recovery**. Use it in a parser comparison or
+select it in a test configuration. Applying a tested version to Production
+uses the existing review flow. This engine is a standalone candidate. Use it
+for comparisons and tests when evaluating deployments that currently use
+vendor rules. Combining it with a vendor bundle requires a compatible bundle
+engine and a separate review. Existing vendor bundles use their recorded
+fallback engines, and the rule workbench accepts compatible baseline versions.
+
 ## Framing is explicit
 
 The literal /@/ has no special meaning by default, regardless of position,
@@ -533,7 +556,8 @@ not real model generation success, vendor coverage, verdict quality or GPU
 performance. Actual operational-data and paid-model calls require separate
 authorization.
 
-The authoring UI follows log selection, parser generation and result review.
+The authoring screen follows log selection, group review, extraction review,
+then validation and saving.
 Raw input stays beside a field/value/status table; large selected values have
 their own detail inside the same pane. Raw input and extracted values are displayed in full in
 independent scroll areas; expected values are edited in a scrollable text area.
@@ -543,14 +567,11 @@ refreshes preserve reading positions. Display never changes the frozen payload
 or source positions. Technical job/rule records use the same typed
 Tree / JSON / Raw inspector as execution results. Stored JSON strings retain
 their exact text; decoded API objects are identified as a JSON rendering.
-The source chooser is a short wizard. Group editing has its own URL so browser
-navigation can return to it. Model selection and explicit transfer consent,
-group selection, scope/device-notation review, expected-value edits, failure
-reasons and candidate naming now stay inline. Ordinary actions do not open
-dialogs; source expansion, technical details, the heldout-lock warning and
-unsaved-edit protection retain focused dialogs. Editing locks the local log
-and field context until saved or canceled. JSON and regex editing remains
-optional in Advanced edit.
+Choose the source and logs together. Group review has its own URL. Model
+selection and transfer consent, validation group selection, source review,
+expected-value edits and candidate naming are inline. The work tools open
+technical records and rule editing. Editing keeps the current log and field
+selected until saved or canceled.
 Changing a declaration invalidates its human approval and the check. Unchanged
 groups retain their generation metadata, including rejected proposals that
 remain failed, not eligible rules. Refreshes retain the selected case and field;

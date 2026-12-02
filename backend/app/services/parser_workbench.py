@@ -18,12 +18,12 @@ from ..models import (AgentRun, AgentStep, Analysis, ParserVersion, ParserWorkbe
                       TestRun, TestRunItem, ValidationDataset, ValidationDatasetItem,
                       ValidationDatasetVersion, VLLMProfile, utcnow)
 from ..parser_rule_schemas import RuleProposalV1
-from .parser_engine import valid_source_spans
+from .parser_engine import PROTOCOL_ENGINE, valid_source_spans
 from .parser_management import MAX_SOURCE_BYTES, MAX_TOTAL_BYTES, audit, parse_version_payload, selected_sources
 from .parser_rule_engine import ParserRuleError, parse_rule_bundle, validate_bundle
 from .parser_rule_versions import (DOCUMENT_VERSION, RuntimeRuleSnapshot, apply_rule_snapshot,
     create_rule_bundle_version, decrypt_rule_document, read_rule_bundle_definition)
-from .parser_versions import ParserVersionError, ensure_parser_state, get_version, version_summary
+from .parser_versions import BASELINE_ID, ParserVersionError, ensure_parser_state, get_version, version_summary
 from .test_runs import write_lock
 
 FIELDS = ("method", "uri", "protocol", "body", "headers", "query")
@@ -339,10 +339,19 @@ def _source_cases(db, crypto, source, maximum, actor):
     return kind, cases, summary
 
 
+def resolve_workbench_baseline(db, identifier):
+    baseline = get_version(db, identifier)
+    if baseline.engine_version == PROTOCOL_ENGINE:
+        # This independent engine is outside the fallback contract of the
+        # existing vendor rule bundle engines.
+        raise ParserVersionError("parser_workbench_baseline_engine_unsupported", 422)
+    return baseline
+
+
 def create_session(db, crypto, payload, actor):
     write_lock(db)
     state = ensure_parser_state(db)
-    baseline = get_version(db, payload.baseline_version_id or state.active_version_id)
+    baseline = resolve_workbench_baseline(db, payload.baseline_version_id or state.active_version_id)
     source = payload.source.model_dump(exclude_none=True)
     kind, cases, summary = _source_cases(db, crypto, source, payload.max_cases, actor)
     split = split_cases(cases)
@@ -683,7 +692,12 @@ def workbench_parser_review_ready(db, candidate_id, baseline_id):
 
 def catalog(db, crypto, actor):
     configuration = ensure_parser_state(db)
-    versions = list(db.scalars(select(ParserVersion).order_by(ParserVersion.created_at.desc(), ParserVersion.id).limit(200)))
+    active = get_version(db, configuration.active_version_id)
+    versions = list(db.scalars(select(ParserVersion).where(ParserVersion.engine_version != PROTOCOL_ENGINE)
+        .order_by(ParserVersion.created_at.desc(), ParserVersion.id).limit(200)))
+    default_baseline = get_version(db, BASELINE_ID) if active.engine_version == PROTOCOL_ENGINE else active
+    if all(version.id != default_baseline.id for version in versions):
+        versions.append(default_baseline)
     datasets = list(db.scalars(select(ValidationDatasetVersion).join(ValidationDataset,
         ValidationDataset.id == ValidationDatasetVersion.dataset_id).where(ValidationDataset.deleted_at.is_(None))
         .order_by(ValidationDatasetVersion.created_at.desc()).limit(200)))
@@ -701,7 +715,7 @@ def catalog(db, crypto, actor):
             pass
     latest_rule_version = db.scalar(select(ParserVersion).where(ParserVersion.engine_version == "vendor-http-v2")
         .order_by(ParserVersion.created_at.desc(), ParserVersion.id).limit(1))
-    rule_versions = {configuration.active_version_id: get_version(db, configuration.active_version_id)}
+    rule_versions = {active.id: active}
     if latest_rule_version is not None:
         rule_versions[latest_rule_version.id] = latest_rule_version
     rules = []

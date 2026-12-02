@@ -25,7 +25,7 @@ export function parserAdvancedGroupsPayload(session, groupId, rule, target) {
 
 // Optional technical editing only. Scope/framing approval lives beside the
 // source in the normal review flow, never in this editor.
-export default function ParserAdvancedEdit({ session, busy, onSave, onClose, onDirty, onImprove, onModel, initialGroupId = "" }) {
+export default function ParserAdvancedEdit({ session, busy, onSave, onClose, onCancel = onClose, onDirty, onImprove, onModel, initialGroupId = "" }) {
   const { locale } = useConsolePreferences(), w = (ko, en) => locale === "en" ? en : ko;
   const [id, setId] = useState(initialGroupId), [target, setTarget] = useState(null), [dirty, setDirty] = useState(false);
   const editingRevision = useRef(session.revision), stale = editingRevision.current !== session.revision;
@@ -52,7 +52,7 @@ export default function ParserAdvancedEdit({ session, busy, onSave, onClose, onD
         <label>{w("저장 방법", "Save as")}<select value={target ?? current.target_rule_id ?? ""} disabled={busy} onChange={event => setTarget(event.target.value)}>
           <option value="">{w("새 파서로 추가", "Add a new parser")}</option>{(session.baseline_rules || []).filter(row => row.waf_vendor?.trim().toLocaleLowerCase() === current.waf_vendor?.trim().toLocaleLowerCase()).map(row => <option key={row.rule_id} value={row.rule_id}>{row.name}</option>)}
         </select></label>
-        <ParserRuleEditor key={current.group_id} rule={proposal} busy={busy || stale} onCancel={onClose} onApply={save} />
+        <ParserRuleEditor key={current.group_id} rule={proposal} busy={busy || stale} onCancel={onCancel} onApply={save} />
       </div> : <p>{w("이 그룹은 아직 파서가 없습니다. 원래 화면에서 ‘다시 시도’를 눌러 주세요.", "This group has no parser yet. Use Retry on the review screen.")}</p>}
   </section>;
 }

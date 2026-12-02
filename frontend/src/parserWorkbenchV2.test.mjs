@@ -126,19 +126,26 @@ test("v2 review shows proposed versus selected rules without exposing hidden val
   assert.match(html, /\/@\/ literal/); assert.doesNotMatch(html, /HELDOUT_PRIVATE|비공개 검증용|수집 대상 아님 확인/);
   assert.doesNotMatch(html, /<mark[^>]*class="pw-excluded-source"/);
 });
-test("unified review checks other logs from the same workspace instead of a duplicate validation page", () => {
+test("result and validation stages share source comparison and enforce the same holdout gate", () => {
   const Page = load("./ParserWorkbenchV2Review.jsx"), value = session();
   let html = renderToStaticMarkup(createElement(Page, { session: value, unified: true, onContinue() {}, onManageGroups() {} }));
   assert.match(html, /현재 상태와 다음 작업/);
-  assert.match(html, /로그 그룹/);
+  assert.match(html, /data-stage="result"/);
+  assert.match(html, /로그 원문/);
   assert.doesNotMatch(html, /선택한 규칙 검증|HELDOUT_PRIVATE/);
   // A historical verify URL must not expose validation inputs before locking.
   html = renderToStaticMarkup(createElement(Page, { session: value, unified: true, validation: true }));
   assert.match(html, /현재 상태와 다음 작업/);
+  assert.match(html, /data-stage="validation"/);
   assert.doesNotMatch(html, /HELDOUT_PRIVATE|비공개 검증용/);
   value.rules_locked = true;
   html = renderToStaticMarkup(createElement(Page, { session: value, unified: true, onBack() {} }));
-  assert.match(html, /검증용 로그/);
+  assert.match(html, /data-stage="validation"/);
+  assert.doesNotMatch(html, /HELDOUT_PRIVATE/);
+  value.cases[1].heldout_hidden = false;
+  html = renderToStaticMarkup(createElement(Page, { session: value, unified: true }));
+  assert.match(html, /별도 검증용/);
+  assert.match(html, /HELDOUT_PRIVATE/);
   assert.doesNotMatch(html, />추출 확인<|선택한 규칙 검증/);
 });
 

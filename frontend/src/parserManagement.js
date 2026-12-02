@@ -1,12 +1,14 @@
 export const BASELINE_PARSER_ID = "generic-http-v3";
-export const PARSER_ENGINES = ["generic-http-v3", "http-capture-v1", "http-capture-v2"];
+export const PROTOCOL_PARSER_ENGINE = "generic-http-v4";
+export const PARSER_ENGINES = [BASELINE_PARSER_ID, PROTOCOL_PARSER_ENGINE, "http-capture-v1", "http-capture-v2"];
 export const defaultParserOptions = () => ({ line_endings: "actual", request_line_whitespace: "strict", skip_leading_blank_lines: false });
 
 export function parserDraft(version) {
   if (["vendor-http-v2", "vendor-payload-v3", "vendor-payload-v4"].includes(version?.engine_version)) throw new Error("parser_new_workbench_required");
   const options = { ...defaultParserOptions(), ...(version?.options || {}) };
   if (options.profiles) options.profiles = options.profiles.map(profile => ({ ...profile }));
-  return { name: "", description: "", engine_version: version?.engine_version === "http-capture-v2" ? "http-capture-v2" : "http-capture-v1", options, parent_id: version?.id || BASELINE_PARSER_ID };
+  const engine = version?.engine_version;
+  return { name: "", description: "", engine_version: ["http-capture-v2", PROTOCOL_PARSER_ENGINE].includes(engine) ? engine : "http-capture-v1", options, parent_id: version?.id || BASELINE_PARSER_ID };
 }
 const formatOptionsValid = options => options != null && typeof options === "object" && !Array.isArray(options)
     && ["actual", "escaped_crlf", "escaped_lf"].includes(options.line_endings)
@@ -27,13 +29,26 @@ export function safeParserOptions(options) {
 }
 export function parserDraftPayload(draft) {
   if (!draft?.name?.trim() || draft.name.length > 120 || draft.description?.length > 2000 || !PARSER_ENGINES.includes(draft.engine_version) || !safeParserOptions(draft.options)) throw new Error("invalid_parser_version");
+  const metadata = { name: draft.name.trim(), description: draft.description?.trim() || "", parent_id: draft.parent_id || BASELINE_PARSER_ID };
+  if (draft.engine_version === PROTOCOL_PARSER_ENGINE) {
+    return { ...metadata, engine_version: PROTOCOL_PARSER_ENGINE, options: defaultParserOptions() };
+  }
   const options = { ...draft.options };
   if (options.profiles?.length) options.profiles = options.profiles.map(profile => ({ ...profile, name: profile.name.trim(), waf_vendor: profile.waf_vendor.trim() }));
   else delete options.profiles;
   const usesSeparator = options.profiles?.some(profile => profile.field_separator === "slash_at_slash");
   if (usesSeparator && draft.engine_version === BASELINE_PARSER_ID) throw new Error("invalid_parser_version");
-  return { name: draft.name.trim(), description: draft.description?.trim() || "", engine_version: usesSeparator ? "http-capture-v2" : draft.engine_version,
-    options: draft.engine_version === BASELINE_PARSER_ID ? defaultParserOptions() : options, parent_id: draft.parent_id || BASELINE_PARSER_ID };
+  return { ...metadata, engine_version: usesSeparator ? "http-capture-v2" : draft.engine_version,
+    options: draft.engine_version === BASELINE_PARSER_ID ? defaultParserOptions() : options };
+}
+
+export function parserWorkbenchBaseline(catalog, preferredId) {
+  const versions = (catalog?.parser_versions || []).filter(version => version.engine_version !== PROTOCOL_PARSER_ENGINE);
+  const isAvailable = id => id === BASELINE_PARSER_ID || versions.some(version => version.id === id);
+  const activeId = catalog?.active_version_id;
+  const activeUnavailable = Boolean(activeId && !isAvailable(activeId));
+  const selectedId = isAvailable(preferredId) ? preferredId : activeId && !activeUnavailable ? activeId : BASELINE_PARSER_ID;
+  return { versions, selectedId, activeUnavailable };
 }
 export function parserSourcePayload({ source, testRunId, analysisIds, maxCases }, kind = "comparison") {
   const ceiling = kind === "suggestion" ? 20 : 100;

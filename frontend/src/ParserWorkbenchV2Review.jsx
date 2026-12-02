@@ -1,4 +1,4 @@
-import { useEffect, useMemo, useState } from "react";
+import { useEffect, useMemo, useRef, useState } from "react";
 import { useConsolePreferences } from "./consolePreferences.jsx";
 import Dialog from "./Dialog.jsx";
 import ParserJsonInspector from "./ParserJsonInspector.jsx";
@@ -22,6 +22,7 @@ export function RuleStageChecks({ diagnostic }) {
 function FieldExpectation({ item, field, group, expectation, value, busy, onSave, open = false, onClose }) {
   const { locale } = useConsolePreferences(), w = (ko, en) => locale === "en" ? en : ko;
   const [editing, setEditing] = useState(false), [draft, setDraft] = useState({ state: "unknown", text: "" }), [error, setError] = useState("");
+  const sourceState = useRef(null);
   const expectationKey = JSON.stringify(expectation?.fields || {});
   useEffect(() => { setEditing(false); setError(""); setDraft(expectationDraft(expectation?.fields, { allowUncollected: true })[field]); }, [item.case_id, field, expectationKey]);
   useEffect(() => {
@@ -33,6 +34,7 @@ function FieldExpectation({ item, field, group, expectation, value, busy, onSave
       setDraft({ state: "unknown", text: typeof value === "string" ? value : JSON.stringify(value, null, 2), copied: true });
     }
   }, [open, item.case_id, field]);
+  useEffect(() => { if (open && editing) sourceState.current?.focus(); }, [open, editing]);
   const canUncollected = explicitUncollected(group, field) || field !== "body" && item.role === "holdout" && item.field_states?.[field] === "uncollected";
   async function save(event) {
     event.preventDefault(); setError("");
@@ -47,7 +49,7 @@ function FieldExpectation({ item, field, group, expectation, value, busy, onSave
   if (!editing) return <div className="pw-field-expectation-summary"><span>{confirmed && confirmed.state !== "unknown" ? w("확인한 값 있음", "Reviewed value saved") : w("아직 확인하지 않은 값", "Not reviewed yet")}</span><button type="button" className="text-button" disabled={busy} onClick={() => setEditing(true)}>{w("수정", "Edit")}</button></div>;
   return <form className="pw-field-expectation-editor" onSubmit={save}>
     <div className="pw-field-expectation-heading">
-      <label>{w("원문에서 확인한 내용", "What the source shows")}<select value={draft.state} disabled={busy} onChange={event => setDraft(current => ({ ...current, state: event.target.value }))}>
+      <label>{w("원문에서 확인한 내용", "What the source shows")}<select ref={sourceState} value={draft.state} disabled={busy} onChange={event => setDraft(current => ({ ...current, state: event.target.value }))}>
         <option value="unknown">{w("미확인", "Not confirmed")}</option>
         <option value="present">{w("값을 확인함", "Value confirmed")}</option>
         <option value="absent">{w("수집된 구간에 없음 확인", "Confirmed absent in collected content")}</option>

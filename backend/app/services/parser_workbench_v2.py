@@ -102,7 +102,7 @@ def create_session(db, crypto, payload, actor):
         if payload.baseline_version_id is not None and payload.baseline_version_id != parent_baseline:
             raise ParserVersionError("parser_improvement_baseline_mismatch")
         baseline_id = parent_baseline
-    baseline = get_version(db, baseline_id)
+    baseline = old.resolve_workbench_baseline(db, baseline_id)
     source = payload.source.model_dump(exclude_none=True)
     kind, cases, summary = old._source_cases(db, crypto, source, payload.max_cases, actor)
     split = split_cases(cases, excluded_holdout_family_ids=(

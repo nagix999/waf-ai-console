@@ -62,7 +62,7 @@ class ParserVersionCreate(BaseModel):
     model_config = ConfigDict(extra="forbid", str_strip_whitespace=True)
     name: str = Field(min_length=1, max_length=120)
     description: str = Field(default="", max_length=2000)
-    engine_version: Literal["generic-http-v3", "http-capture-v1", "http-capture-v2"] = "http-capture-v1"
+    engine_version: Literal["generic-http-v3", "generic-http-v4", "http-capture-v1", "http-capture-v2"] = "http-capture-v1"
     options: ParserOptions = Field(default_factory=ParserOptions)
     parent_id: str | None = Field(default=None, min_length=1, max_length=36)
 

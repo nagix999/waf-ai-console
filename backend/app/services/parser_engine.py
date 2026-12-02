@@ -9,15 +9,22 @@ from .parser_engine_v1 import (
 )
 from . import parser_engine_v1 as legacy
 from . import parser_engine_v2 as current
+from . import http_parser_v4 as protocol_reader
 
 CAPTURE_ENGINE_V2 = current.CAPTURE_ENGINE_V2
+PROTOCOL_ENGINE = protocol_reader.HTTP_PARSER_VERSION
 
 
 def validate_options(engine, options):
+    if engine == PROTOCOL_ENGINE:
+        return legacy.validate_options(LEGACY_ENGINE, options)
     return current.validate_options(options) if engine == CAPTURE_ENGINE_V2 else legacy.validate_options(engine, options)
 
 
 def parse_capture_payload(raw, engine, options, *, waf_vendor=None):
+    if engine == PROTOCOL_ENGINE:
+        validate_options(engine, options)
+        return protocol_reader.parse_http_payload(raw)
     if engine == CAPTURE_ENGINE_V2:
         return current.parse_capture_payload(raw, options, waf_vendor=waf_vendor)
     return legacy.parse_capture_payload(raw, engine, options, waf_vendor=waf_vendor)

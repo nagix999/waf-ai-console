@@ -15,7 +15,8 @@ const parserVersions=[{id:'generic-http-v3',name:'기존 기본 파서',descript
 const parserResult={summary:{sample_count:3,source_total:3,selection_limited:false,total:3,changed_cases:2,status_counts:{baseline:{success:1,partial:2,failed:0},candidate:{success:1,partial:2,failed:0}},valid_source_spans:3,all_valid_source_spans:true,structure_reviewed:false},items:[1,2,3].map(n=>({analysis_id:id(240+n),waf_vendor:n<3?'Vendor A':'Unknown vendor',raw_payload:'GET /example?case='+n+' HTTP/1.1\\\\r\\\\nHost: example.test\\\\r\\\\n\\\\r\\\\n<script>not executed</script>',baseline:{parse_status:n===1?'success':'partial',method:'GET',body:null,warnings:n===1?[]:['headers_terminator_missing']},candidate:{parse_status:n===1?'success':'partial',method:'GET',headers:{Host:'example.test'},body:'<script>not executed</script>',warnings:n===2?['capture_serialization_unverified']:n===3?['headers_terminator_missing']:[],capture_selection:n===3?{status:'generic_fallback',reason_code:'capture_profile_unmatched',line_endings:'escaped_crlf'}:{status:'matched',profile_index:n-1,profile_name:n===1?'Vendor A 일반 형식':'Vendor A 문자 줄바꿈',line_endings:n===1?'actual':'escaped_crlf'},raw_source_spans:{body:[{start:50,end:79}]}},changed_fields:['headers','body','raw_source_spans'],valid_source_spans:true})),result_truncated:false};
 const parserJobs=Array.from({length:7},(_,n)=>({id:id(220+n),kind:'comparison',status:'completed',baseline_version_id:'generic-http-v3',candidate_version_id:id(201),created_at:date,completed_at:date,summary:parserResult.summary,result:parserResult}));
 Object.assign(methods,{
- parsers:async()=>({items:parserVersions,active_version_id:'generic-http-v3',revision:1}),
+ parsers:async()=>({items:parserVersions,active_version_id:'generic-http-v3',revision:1,engines:['generic-http-v3','http-capture-v1','http-capture-v2','generic-http-v4']}),
+ signatureExplanations:async()=>({items:[]}),
  parserJobs:async(query={})=>({items:parserJobs.slice(Number(query.offset||0),Number(query.offset||0)+Number(query.limit||5)).map(({result,...job})=>job),total:parserJobs.length,limit:Number(query.limit||5),offset:Number(query.offset||0)}),
  parserJob:async which=>{state.parserRawReads=(state.parserRawReads||0)+1;return parserJobs.find(job=>job.id===which)},
  createParser:async payload=>{state.writes.push({name:'createParser',payload});const version={...payload,id:id(210+parserVersions.length),created_at:date,content_hash:hash};parserVersions.unshift(version);return version},
@@ -69,6 +70,12 @@ try {
   assert.equal(await draft.getByRole("textbox", { name: "버전 이름", exact: true }).evaluate(node => node === document.activeElement), true);
   await draft.getByRole("textbox", { name: "버전 이름", exact: true }).fill("회귀 비교용 형식");
   await draft.getByRole("combobox", { name: "줄바꿈 형식", exact: true }).selectOption("escaped_crlf");
+  const parserType = draft.getByRole("combobox", { name: "파서 방식", exact: true });
+  await parserType.selectOption("generic-http-v4");
+  assert.equal(await draft.getByRole("combobox", { name: "줄바꿈 형식", exact: true }).count(), 0);
+  assert.equal(await draft.getByRole("button", { name: "프로필 추가", exact: true }).count(), 0);
+  await parserType.selectOption("capture");
+  assert.equal(await draft.getByRole("combobox", { name: "줄바꿈 형식", exact: true }).inputValue(), "escaped_crlf");
   await snap("create-version");
   await draft.getByRole("button", { name: "프로필 추가", exact: true }).click();
   let profile = draft.locator(".parser-format-profile").nth(0);
@@ -115,15 +122,35 @@ try {
   await suggestion.getByRole("button", { name: "검토 후 새 버전 작성", exact: true }).click(); await draft.waitFor();
   assert.equal(await draft.getByRole("textbox", { name: "버전 이름", exact: true }).inputValue(), "");
   await page.keyboard.press("Escape"); await draft.waitFor({ state: "hidden" });
-  await go("#evaluate/tests/new"); const parser = page.getByRole("combobox", { name: "파서 버전", exact: true }); await parser.waitFor();
+  await create.click(); await draft.waitFor();
+  await draft.getByRole("textbox", { name: "버전 이름", exact: true }).fill("HTTP 버전 확인 후보");
+  await parserType.selectOption("generic-http-v4");
+  await snap("protocol-candidate-draft");
+  await draft.getByRole("button", { name: "새 버전 저장", exact: true }).click();
+  await draft.waitFor({ state: "hidden" });
+  const recovery = await page.evaluate(() => fixture.writes.filter(call => call.name === "createParser").at(-1)?.payload);
+  assert.equal(recovery.engine_version, "generic-http-v4");
+  assert.deepEqual(recovery.options, { line_endings: "actual", request_line_whitespace: "strict", skip_leading_blank_lines: false });
+  assert.equal(await page.locator(".parser-current strong").innerText(), "기존 기본 파서");
+  await go("#evaluate/tests/new");
+  const processing = page.locator(".candidate-processing-settings");
+  const parser = page.getByRole("combobox", { name: "파서 버전", exact: true });
+  const openProcessing = async () => {
+    await processing.waitFor();
+    if (await processing.getAttribute("open") === null) await processing.locator("summary").click();
+    await parser.waitFor();
+  };
+  await openProcessing();
   assert.equal(await parser.inputValue(), "generic-http-v3");
+  await parser.selectOption({ label: "HTTP 버전 확인 후보" });
+  await snap("protocol-candidate-test-selection");
   await parser.selectOption("00000201-1111-4111-8111-111111111111"); await snap("candidate-parser");
-  await page.goBack(); await page.locator(".parser-management").waitFor(); await page.goForward(); await parser.waitFor();
+  await page.goBack(); await page.locator(".parser-management").waitFor(); await page.goForward(); await openProcessing();
   await go("#configure/parsers/legacy"); await page.locator(".parser-management").waitFor();
   await page.setViewportSize({ width: 390, height: 844 });
   await snap("management-mobile-KR");
   await page.getByRole("button", { name: "EN", exact: true }).click(); await snap("management-mobile-EN");
   assert.deepEqual(errors, []); assert.deepEqual(network, []); assert.deepEqual(await page.evaluate(() => fixture.unknown), []);
   assert.equal(await page.evaluate(() => fixture.writes.some(call => /promote|activate/i.test(call.name))), false);
-  console.log(JSON.stringify({ screenshots, checks: "KR/EN, SK/Light/Dark, desktop/mobile, keyboard focus and Escape, safe immutable creation, audited raw comparison, case pagination, manual review, explicit internal suggestion confirmation, proposal not auto-saved, candidate parser and Back/Forward", externalTraffic: network.length }));
+  console.log(JSON.stringify({ screenshots, checks: "KR/EN, SK/Light/Dark, desktop/mobile, keyboard focus and Escape, immutable creation, audited raw comparison, pagination, manual review, explicit internal suggestion confirmation, opt-in HTTP version candidate save and selection, Back/Forward", externalTraffic: network.length }));
 } finally { await browser.close(); }

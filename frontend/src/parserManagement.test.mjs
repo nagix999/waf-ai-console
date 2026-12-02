@@ -6,7 +6,7 @@ import { runInNewContext } from "node:vm";
 import { buildSync } from "esbuild";
 import { createElement } from "react";
 import { renderToStaticMarkup } from "react-dom/server";
-import { BASELINE_PARSER_ID, defaultParserOptions, parserCatalogVersions, parserDraft, parserDraftPayload, parserSourcePayload, parserSuggestionDraft, safeParserOptions, parserJobFinished } from "./parserManagement.js";
+import { BASELINE_PARSER_ID, PROTOCOL_PARSER_ENGINE, defaultParserOptions, parserCatalogVersions, parserDraft, parserDraftPayload, parserSourcePayload, parserSuggestionDraft, safeParserOptions, parserJobFinished, parserWorkbenchBaseline } from "./parserManagement.js";
 import { candidateIssue, defaultCandidate } from "./candidateConfiguration.js";
 import { api } from "./api.js";
 import { readAppHash, writeAppHash } from "./appRoutes.js";
@@ -46,6 +46,29 @@ test("parser input selection deduplicates IDs and sends raw-sensitive selection 
   assert.throws(() => parserSourcePayload({ source: "test", testRunId: id, maxCases: 21 }, "suggestion"));
   assert.throws(() => parserSourcePayload({ source: "test", testRunId: "", maxCases: 1 }));
   assert.throws(() => parserSourcePayload({ source: "analyses", analysisIds: `${id},22222222-2222-4222-8222-222222222222`, maxCases: 1 }));
+});
+test("protocol recovery can be saved and selected for tests without carrying vendor options", () => {
+  const source = { id, engine_version: "http-capture-v2", options: { ...defaultParserOptions(), profiles: [{
+    ...defaultParserOptions(), name: "Synthetic capture", waf_vendor: "Synthetic vendor", field_separator: "slash_at_slash",
+  }] } };
+  const draft = parserDraft(source);
+  const payload = parserDraftPayload({ ...draft, name: "Protocol recovery", engine_version: PROTOCOL_PARSER_ENGINE });
+  assert.equal(payload.engine_version, PROTOCOL_PARSER_ENGINE);
+  assert.equal(payload.parent_id, id);
+  assert.deepEqual(payload.options, defaultParserOptions());
+  assert.equal(draft.options.profiles[0].field_separator, "slash_at_slash");
+  assert.equal(parserDraft({ ...payload, id }).engine_version, PROTOCOL_PARSER_ENGINE);
+  assert.equal(parserCatalogVersions({ items: [{ ...payload, id }] })[0].id, id);
+});
+test("vendor rule work defaults to the active compatible baseline and excludes protocol recovery", () => {
+  const baseline = { id: BASELINE_PARSER_ID, engine_version: BASELINE_PARSER_ID };
+  const standalone = { id, engine_version: PROTOCOL_PARSER_ENGINE };
+  const vendor = { id: "saved-bundle", engine_version: "vendor-payload-v4" };
+  const catalog = { active_version_id: id, parser_versions: [baseline, vendor] };
+  assert.deepEqual(parserWorkbenchBaseline(catalog, id), { activeUnavailable: true, selectedId: BASELINE_PARSER_ID, versions: [baseline, vendor] });
+  assert.equal(parserWorkbenchBaseline(catalog, vendor.id).selectedId, vendor.id);
+  assert.equal(parserWorkbenchBaseline({ ...catalog, active_version_id: vendor.id }).selectedId, vendor.id);
+  assert.deepEqual(parserWorkbenchBaseline({ ...catalog, parser_versions: [baseline, standalone, vendor] }).versions, [baseline, vendor]);
 });
 test("LLM proposals can only prefill supported options and require a new explicit name", () => {
   const result = { suggestion: { engine_version: "http-capture-v1", options: defaultParserOptions(), reason_ko: "Review format" } };

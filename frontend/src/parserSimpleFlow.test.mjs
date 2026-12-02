@@ -111,14 +111,14 @@ function reviewSession() {
       { case_id: "heldout", case_name: "HIDDEN_CASE_NAME", role: "holdout", heldout_hidden: true, raw_payload: "HIDDEN_RAW_PAYLOAD" }], expectations: [] };
 }
 
-test("review keeps group selection and collection confirmation inline with one field selection entry", () => {
+test("review shows one comparison workspace and keeps hidden holdouts out of the render", () => {
   const Page = load("./ParserWorkbenchV2Review.jsx"), value = reviewSession();
   const html = renderToStaticMarkup(createElement(Page, { session: value, unified: true, onConfirmGroup() {}, onSelectGroups() {}, onModel() {}, onManageFormats() {} }));
-  assert.match(html, /현재 상태와 다음 작업/); assert.match(html, /<summary>검증 대상 1개 그룹<\/summary>/); assert.match(html, /<summary>도구<\/summary>/);
-  assert.match(html, /pw-simple-checks/); assert.match(html, /본문 수집 확인/);
-  assert.doesNotMatch(html, /pw-field-value-button|작업 메뉴|선택 완료|<dialog[^>]*open/);
-  assert.doesNotMatch(html, /추출값이 맞음/, "An unverified model value must not offer one-click confirmation");
-  assert.match(html, /추출된 필드/); assert.match(html, /올바른 추출값 지정/);
+  assert.match(html, /현재 상태와 다음 작업/); assert.match(html, /<summary>작업 도구<\/summary>/);
+  assert.match(html, /pws-review-collection/); assert.match(html, /본문만 수집됨 확인/);
+  assert.doesNotMatch(html, /<dialog/);
+  assert.doesNotMatch(html, /추출값 \d+개 확인/, "An unverified model value must not offer one-click confirmation");
+  assert.match(html, /로그 원문/); assert.match(html, /추출 결과/); assert.match(html, /<table class="pws-review-field-table"/);
   assert.doesNotMatch(html, /확인할 설정 선택|완료하지 못한 설정 다시 만들기|>파싱 설정<|HIDDEN_CASE_NAME|HIDDEN_RAW_PAYLOAD/);
 });
 
@@ -128,12 +128,12 @@ test("inline run settings retain explicit consent and the validated profile gate
     onProfileChange() {}, onConsentChange() {}, onAutoRegroupChange() {}, onSubmit() {}, onCancel() {} };
   const render = change => renderToStaticMarkup(createElement(Setup, { ...base, ...change }));
   const html = render({});
-  assert.match(html, /pw-model-setup/); assert.match(html, /처리하지 못한 그룹의 생성용 원문과 Cookie 전체/);
-  assert.match(html, /별도 검증용 로그와 참고 판정은 보내지 않습니다/); assert.doesNotMatch(html, /<dialog/);
-  assert.match(html, /자동 보완 켜짐 \/ 추가 호출 최대 16회/);
-  assert.match(html, /3개 그룹 \/ 전체 모델 호출 최대 21회/);
-  assert.match(render({ autoRegroup: false }), /전체 모델 호출 최대 5회/);
-  assert.match(render({ autoRegroup: false }), /자동 보완 꺼짐/);
+  assert.match(html, /코드로 먼저 로그를 처리합니다/); assert.match(html, /원문과 Cookie는 선택한 내부 모델에 전송합니다/);
+  assert.match(html, /검증용 로그와 참고 판정은 모델에 보내지 않습니다/); assert.doesNotMatch(html, /<dialog/);
+  assert.match(html, /실패 로그 자동 보완 <span>켜짐/);
+  assert.match(html, /모델 호출은 최대 21회/);
+  assert.match(render({ autoRegroup: false }), /모델 호출은 최대 5회/);
+  assert.match(render({ autoRegroup: false }), /실패 로그 자동 보완 <span>꺼짐/);
   assert.match(render({ useCodeFirst: false }), /파서 초안을 만듭니다/);
   assert.match(html.match(/<button[^>]*class="primary"[^>]*>/)[0], /disabled/);
   assert.doesNotMatch(render({ consent: true }).match(/<button[^>]*class="primary"[^>]*>/)[0], /disabled/);
@@ -144,12 +144,11 @@ test("inline parser editing pins the selected source while leaving its form read
   const Page = load("./ParserWorkbenchV2Review.jsx"), value = reviewSession();
   const html = renderToStaticMarkup(createElement(Page, { session: value, unified: true,
     quickEditPanel: createElement("form", { "aria-label": "장비 표시 수정" }, createElement("input", { defaultValue: "#015#012" })) }));
-  assert.match(html, /저장하거나 취소하면 다른 로그로 이동할 수 있습니다/);
-  assert.match(html, /<select[^>]*aria-label="로그 목록 페이지"[^>]*disabled/);
-  assert.match(html, /<button[^>]*disabled[^>]*aria-label="다음 로그"/);
-  assert.match(html, /<button[^>]*disabled[^>]*title="본문:/);
+  assert.match(html, /저장하거나 취소한 뒤 로그를 바꿀 수 있습니다/);
+  assert.match(html, /로그<select[^>]*disabled/);
+  assert.match(html, /<button[^>]*aria-pressed="false"[^>]*disabled[^>]*>본문/);
   assert.match(html, /<form aria-label="장비 표시 수정"><input value="#015#012"\/><\/form>/);
-  assert.match(html, /선택한 payload 원문/);
+  assert.match(html, /선택한 로그 원문/);
 });
 
 test("a saved candidate retains its next action while viewing an excluded failed group", () => {
@@ -160,8 +159,8 @@ test("a saved candidate retains its next action while viewing an excluded failed
   value.cases[2] = { case_id: "heldout", role: "holdout", heldout_hidden: false, raw_payload: "synthetic capture",
     case_name: "제외한 그룹의 기록", group_ids: ["failed"] };
   const html = renderToStaticMarkup(createElement(Page, { session: value, unified: true, onModel() {} }));
-  assert.match(html, /pw-task-generation-detail/);
-  assert.match(html, /<button[^>]*class="primary"[^>]*>공식 테스트/);
+  assert.match(html, /pws-review-log-alert/);
+  assert.match(html, /<a href="#evaluate\/tests\/new"[^>]*>공식 테스트/);
   assert.doesNotMatch(html, /이 그룹만 다시 생성/);
 });
 
@@ -170,7 +169,7 @@ test("simple review offers per-log confirmation only for source-verified extract
   value.cases[0].valid_source_spans = true;
   value.cases[0].candidate.raw_source_spans = { body: [[0, 9]] };
   const html = renderToStaticMarkup(createElement(Page, { session: value, unified: true, onSaveExpectation() {} }));
-  assert.match(html, /추출값이 맞음/);
+  assert.match(html, /추출값 1개 확인/);
 });
 
 test("body-only preview distinguishes an unconfirmed collection scope from a failed HTTP field", () => {
@@ -190,11 +189,12 @@ test("partial-result validation is offered only for a current server state and p
   value.workflow_summary = { version: "parser-workflow-v1", revision: value.revision, state: "generation_partial",
     stage: "generation", next_action: { kind: "review_generation" }, can_save: false, blockers: [] };
   const render = () => renderToStaticMarkup(createElement(Page, { session: value, unified: true }));
-  assert.match(render(), /<button[^>]*class="primary"[^>]*>준비된 그룹으로 별도 검증/);
+  assert.match(render(), /<button[^>]*class="primary"[^>]*>별도 로그로 검증/);
   value.groups[0].format_confirmation.scope = false;
-  assert.doesNotMatch(render(), /<button[^>]*class="primary"[^>]*>준비된 그룹으로 별도 검증/);
+  assert.doesNotMatch(render(), /<button[^>]*class="primary"[^>]*>별도 로그로 검증/);
+  assert.match(render(), /<button[^>]*class="primary"[^>]*>검증할 그룹 선택/);
   value.groups[0].format_confirmation.scope = true;
   value.revision++;
-  assert.doesNotMatch(render(), /<button[^>]*class="primary"[^>]*>준비된 그룹으로 별도 검증/);
+  assert.doesNotMatch(render(), /<button[^>]*class="primary"[^>]*>별도 로그로 검증/);
   assert.doesNotMatch(render(), /<button[^>]*class="primary"[^>]*>테스트용 파서 저장/);
 });
