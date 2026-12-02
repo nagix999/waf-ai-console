@@ -1,20 +1,27 @@
 """Opt-in protocol reading through parser management and candidate evaluation."""
 
+import json
+
 import pytest
 
 from app.models import Analysis
 from app.result_contracts import validate_new_result
 from app.services.parser_engine import PROTOCOL_ENGINE
+from app.services.parser_management import parse_version_payload
+from app.services.parser_rule_versions_v5 import RULE_ENGINE_VERSION
 from app.services.parser_versions import (
     BASELINE_ID,
     activate_parser_version,
     apply_parser_snapshot,
+    get_version,
     parser_metadata,
     read_parser_snapshot,
 )
+from app.services.parser_workbench import workbench_parser_review_ready
 from test_candidate_configurations import candidate
 from test_parser_management import PREFIX, login
 from test_parser_workbench import PREFIX as WORKBENCH_PREFIX, sources
+from test_parser_workbench_v2 import groups, preview, v2_rule
 from test_production_promotion import BASE, qualified
 from test_result_contract_v3 import result_fixture
 
@@ -75,11 +82,10 @@ def test_protocol_candidate_runs_pinned_and_requires_both_reviews(client, event_
     assert client.get(PREFIX).json()["active_version_id"] == BASELINE_ID
 
 
-@pytest.mark.parametrize("version", [1, 2])
-def test_protocol_candidate_cannot_be_used_as_frozen_vendor_fallback(client, version):
+def test_legacy_workbench_cannot_use_new_fallback(client):
     login(client)
     created = save_protocol_candidate(client)
-    selection = {"source": {"analysis_ids": sources(client)}, "workbench_version": version}
+    selection = {"source": {"analysis_ids": sources(client)}, "workbench_version": 1}
     response = client.post(f"{WORKBENCH_PREFIX}/sessions", json={**selection, "baseline_version_id": created["id"]})
     assert response.status_code == 422
     assert response.json()["detail"] == "parser_workbench_baseline_engine_unsupported"
@@ -91,11 +97,78 @@ def test_protocol_candidate_cannot_be_used_as_frozen_vendor_fallback(client, ver
     catalog = client.get(f"{WORKBENCH_PREFIX}/catalog").json()
     assert catalog["active_version_id"] == created["id"]
     baselines = {entry["id"] for entry in catalog["parser_versions"]}
-    assert created["id"] not in baselines
+    assert created["id"] in baselines
     assert BASELINE_ID in baselines
     assert client.post(f"{WORKBENCH_PREFIX}/sessions", json=selection).json()["detail"] == "parser_workbench_baseline_engine_unsupported"
     response = client.post(f"{WORKBENCH_PREFIX}/sessions", json={**selection, "baseline_version_id": BASELINE_ID})
     assert response.status_code == 201, response.text
+
+
+def test_new_workbench_saves_the_same_protocol_fallback_it_validated(client):
+    login(client)
+    created = save_protocol_candidate(client)
+    version_id = created["id"]
+    catalog = client.get(f"{WORKBENCH_PREFIX}/catalog").json()
+    assert catalog["active_version_id"] == BASELINE_ID
+    assert any(item["id"] == version_id for item in catalog["parser_versions"])
+    ids = sources(client, paths=("/alpha", "/beta", "/gamma", "/delta", "/epsilon"))
+    with client.app.state.session_factory() as db:
+        db.get(Analysis, ids[-1]).payload_ciphertext = client.app.state.crypto.encrypt_text(RAW)
+        db.commit()
+    response = client.post(f"{WORKBENCH_PREFIX}/sessions", json={"source": {"analysis_ids": ids},
+        "workbench_version": 2, "baseline_version_id": version_id})
+    assert response.status_code == 201, response.text
+    session = response.json()
+    assert session["baseline_version_id"] == version_id
+    authoring = [item for item in session["cases"] if item["role"] == "authoring"]
+    assert all("raw_payload" not in item for item in session["cases"] if item["role"] == "holdout")
+    session = groups(client, session, rule=v2_rule(), unclassified=[item["case_id"] for item in authoring if item["raw_payload"] == RAW])
+    path = f"{WORKBENCH_PREFIX}/sessions/{session['id']}"
+    session = preview(client, session)
+    assert session["preview"]["authoring_only"] is True
+
+    response = client.post(path + "/selection", json={"expected_revision": session["revision"], "selected_group_ids": ["format1"]})
+    assert response.status_code == 200, response.text
+    session = response.json()
+    response = client.post(path + "/validate", json={"expected_revision": session["revision"]})
+    assert response.status_code == 200, response.text
+    session = response.json()
+    assert session["rules_locked"] and not session["validation_summary"]["ready"]
+    serialized = next(item for item in session["cases"] if item["raw_payload"] == RAW)
+    assert serialized["baseline"]["protocol"] == serialized["candidate"]["protocol"] == "HTTP/1.1"
+    assert serialized["candidate"]["capture_selection"]["fallback_engine"] == PROTOCOL_ENGINE
+    assert serialized["candidate"]["raw_source_spans"] == serialized["baseline"]["raw_source_spans"]
+    expected = []
+    for case in session["cases"]:
+        if case["raw_payload"] == RAW:
+            continue
+        uri = json.loads(case["raw_payload"])["request"].split(" ")[1].split("?")[0]
+        expected.append({"case_id": case["case_id"], "fields": {"method": {"state": "present", "value": "GET"},
+            "uri": {"state": "present", "value": uri}}})
+    response = client.put(path + "/expectations", json={"expected_revision": session["revision"], "items": expected})
+    assert response.status_code == 200, response.text
+    response = client.post(path + "/validate", json={"expected_revision": response.json()["revision"]})
+    assert response.status_code == 200, response.text
+    session = response.json()
+    assert session["validation_summary"]["ready"], session["validation_summary"]
+    response = client.post(path + "/save-candidate", json={"expected_revision": session["revision"], "name": "Vendor with HTTP v4 fallback"})
+    assert response.status_code == 201, response.text
+    candidate_id = response.json()["candidate_version_id"]
+    with client.app.state.session_factory() as db:
+        version = get_version(db, candidate_id)
+        assert version.engine_version == RULE_ENGINE_VERSION
+        assert version.parent_id == version_id
+        actual = parse_version_payload(RAW, version, client.app.state.crypto, waf_vendor="SyntheticVendor")
+        assert json.loads(json.dumps(actual)) == serialized["candidate"]
+        assert workbench_parser_review_ready(db, candidate_id, version_id)
+        assert not workbench_parser_review_ready(db, candidate_id, BASELINE_ID)
+    assert any(rule["version_id"] == candidate_id for rule in client.get(f"{WORKBENCH_PREFIX}/catalog").json()["rules"])
+    assert client.get(PREFIX).json()["active_version_id"] == BASELINE_ID
+
+    response = client.post(f"{WORKBENCH_PREFIX}/sessions", json={"source": {"analysis_ids": ids},
+        "workbench_version": 2, "baseline_version_id": candidate_id})
+    assert response.status_code == 201, response.text
+    assert response.json()["baseline_rules"][0]["rule_id"] == session["groups"][0]["rule_id"]
 
 
 def test_protocol_candidate_uses_only_fixed_options(client):

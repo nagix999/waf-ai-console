@@ -185,7 +185,7 @@ class ParserMetadata(StrictContract):
     version_id: str = Field(min_length=1, max_length=36)
     engine_version: Literal[
         "generic-http-v3", "generic-http-v4", "http-capture-v1", "http-capture-v2",
-        "vendor-http-v2", "vendor-payload-v3", "vendor-payload-v4",
+        "vendor-http-v2", "vendor-payload-v3", "vendor-payload-v4", "vendor-payload-v5",
     ]
     content_hash: str = Field(pattern=r"^[0-9a-f]{64}$")
     options: ParserOptions | RuleSnapshotOptions | None = None
@@ -194,7 +194,10 @@ class ParserMetadata(StrictContract):
     def bundled_options_only(self):
         from .services.parser_engine import validate_options
         if self.options is not None:
-            if self.engine_version == "vendor-payload-v4":
+            if self.engine_version == "vendor-payload-v5":
+                from .services.parser_rule_versions_v5 import validate_rule_options
+                validate_rule_options(self.options.model_dump())
+            elif self.engine_version == "vendor-payload-v4":
                 from .services.parser_rule_versions_v4 import validate_rule_options
                 validate_rule_options(self.options.model_dump())
             elif self.engine_version == "vendor-payload-v3":

@@ -85,6 +85,7 @@ export function parserWorkbenchError(error, english = false) {
     invalid_parser_pair_list: ["헤더와 쿼리는 name/value 배열로 입력하세요.", "Enter headers and query as arrays of name/value pairs."],
     parser_workbench_groups_unconfirmed: ["로그 형식을 확인한 뒤 규칙을 생성하세요.", "Confirm the format groups before generating rules."],
     parser_workbench_baseline_engine_unsupported: ["이 파서는 벤더 규칙의 비교 기준으로 사용할 수 없습니다. 작업 설정에서 다른 기준 파서를 선택하세요.", "This parser cannot serve as the baseline for vendor rule work. Choose another baseline under Work settings."],
+    parser_protocol_baseline_save_failed: ["공통 파서 v4를 등록하지 못했습니다. 다시 시도하세요.", "Could not register common parser v4. Try again."],
     parser_workbench_validation_required: ["현재 규칙으로 파싱 검증을 실행하세요.", "Validate the current rules first."],
     parser_split_requires_distinct_families: ["제안용과 검증용으로 나눌 서로 다른 요청 사례가 부족합니다. 중복되지 않는 문항을 추가하세요.", "Not enough distinct request families for authoring and validation. Add cases that are not duplicates."],
     parser_source_membership_changed: ["선택한 테스트 문항이 변경되었습니다. 표본 목록을 다시 불러오세요.", "Selected test cases have changed. Reload the case list."],

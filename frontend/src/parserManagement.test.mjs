@@ -33,7 +33,7 @@ test("immutable parser drafts copy options but not names, hashes or source logs"
   assert.throws(() => parserDraftPayload({ ...draft, name: " " }));
   assert.throws(() => parserDraftPayload({ ...draft, engine_version: "python" }));
   assert.equal(parserDraftPayload({ ...draft, engine_version: BASELINE_PARSER_ID }).options.line_endings, "actual");
-  for (const engine_version of ["vendor-http-v2", "vendor-payload-v3", "vendor-payload-v4"]) {
+  for (const engine_version of ["vendor-http-v2", "vendor-payload-v3", "vendor-payload-v4", "vendor-payload-v5"]) {
     assert.throws(() => parserDraft({ engine_version, options: { rule_count: 3 } }), /parser_new_workbench_required/);
     assert.equal(parserSuggestionDraft({}, { engine_version }), null);
   }
@@ -60,15 +60,17 @@ test("protocol recovery can be saved and selected for tests without carrying ven
   assert.equal(parserDraft({ ...payload, id }).engine_version, PROTOCOL_PARSER_ENGINE);
   assert.equal(parserCatalogVersions({ items: [{ ...payload, id }] })[0].id, id);
 });
-test("vendor rule work defaults to the active compatible baseline and excludes protocol recovery", () => {
+test("vendor rule work defaults to the active baseline and allows explicit protocol recovery", () => {
   const baseline = { id: BASELINE_PARSER_ID, engine_version: BASELINE_PARSER_ID };
   const standalone = { id, engine_version: PROTOCOL_PARSER_ENGINE };
-  const vendor = { id: "saved-bundle", engine_version: "vendor-payload-v4" };
-  const catalog = { active_version_id: id, parser_versions: [baseline, vendor] };
-  assert.deepEqual(parserWorkbenchBaseline(catalog, id), { activeUnavailable: true, selectedId: BASELINE_PARSER_ID, versions: [baseline, vendor] });
+  const vendor = { id: "saved-bundle", engine_version: "vendor-payload-v5" };
+  const catalog = { active_version_id: BASELINE_PARSER_ID, parser_versions: [baseline, standalone, vendor] };
+  assert.deepEqual(parserWorkbenchBaseline(catalog), { activeUnavailable: false, selectedId: BASELINE_PARSER_ID, versions: [baseline, standalone, vendor] });
+  assert.equal(parserWorkbenchBaseline(catalog, id).selectedId, id);
   assert.equal(parserWorkbenchBaseline(catalog, vendor.id).selectedId, vendor.id);
+  assert.equal(parserWorkbenchBaseline({ ...catalog, active_version_id: id }).selectedId, id);
   assert.equal(parserWorkbenchBaseline({ ...catalog, active_version_id: vendor.id }).selectedId, vendor.id);
-  assert.deepEqual(parserWorkbenchBaseline({ ...catalog, parser_versions: [baseline, standalone, vendor] }).versions, [baseline, vendor]);
+  assert.deepEqual(parserWorkbenchBaseline({ active_version_id: id, parser_versions: [baseline, vendor] }, id), { activeUnavailable: true, selectedId: BASELINE_PARSER_ID, versions: [baseline, vendor] });
 });
 test("LLM proposals can only prefill supported options and require a new explicit name", () => {
   const result = { suggestion: { engine_version: "http-capture-v1", options: defaultParserOptions(), reason_ko: "Review format" } };
@@ -167,7 +169,7 @@ test("manual parsing review reads mutable audit metadata, not the original encry
 });
 test("new vendor-rule bundles show real rule counts, never guessed legacy capture options", () => {
   const Facts = load("./ParserManagement.jsx", "ParserVersionFacts");
-  for (const engine_version of ["vendor-http-v2", "vendor-payload-v3", "vendor-payload-v4"]) {
+  for (const engine_version of ["vendor-http-v2", "vendor-payload-v3", "vendor-payload-v4", "vendor-payload-v5"]) {
     const html = renderToStaticMarkup(createElement(Facts, { version: { engine_version, options: { rule_count: 3 } } }));
     assert.match(html, /벤더별 규칙 묶음/); assert.match(html, />3</);
     assert.doesNotMatch(html, /기존 형식|보존<|줄바꿈 형식/);

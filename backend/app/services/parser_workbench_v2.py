@@ -15,6 +15,7 @@ from ..models import ParserVersion, ParserWorkbenchJob, utcnow
 from ..parser_rule_schemas_v2 import RuleProposalV2
 from ..parser_rule_schemas_v3 import FramingV3, RuleProposalV3
 from . import parser_workbench as old
+from . import parser_rule_versions_v4, parser_rule_versions_v5
 from .parser_engine import valid_source_spans
 from .parser_management import audit, parse_version_payload
 from .parser_rule_engine_v4 import inspect_rule, parse_rule_bundle, validate_bundle
@@ -85,8 +86,13 @@ for _scope in NORMALIZATION_CONTRACT["scopes"]:
 
 
 def _reader():
-    from .parser_rule_versions_v4 import read_any_rule_bundle
-    return read_any_rule_bundle
+    return parser_rule_versions_v5.read_any_rule_bundle
+
+
+def _bundle_runtime(baseline):
+    if baseline.engine_version in parser_rule_versions_v5.SUPPORTED_BASELINES:
+        return parser_rule_versions_v5
+    return parser_rule_versions_v4
 
 
 def create_session(db, crypto, payload, actor):
@@ -102,7 +108,7 @@ def create_session(db, crypto, payload, actor):
         if payload.baseline_version_id is not None and payload.baseline_version_id != parent_baseline:
             raise ParserVersionError("parser_improvement_baseline_mismatch")
         baseline_id = parent_baseline
-    baseline = old.resolve_workbench_baseline(db, baseline_id)
+    baseline = get_version(db, baseline_id)
     source = payload.source.model_dump(exclude_none=True)
     kind, cases, summary = old._source_cases(db, crypto, source, payload.max_cases, actor)
     split = split_cases(cases, excluded_holdout_family_ids=(
@@ -450,12 +456,13 @@ def candidate_bundle(state, baseline, crypto):
 
 
 def _parse_candidate(raw, bundle, baseline, crypto, vendor):
-    from .parser_rule_versions_v4 import (
-        DOCUMENT_VERSION, RuntimeRuleSnapshot, apply_rule_snapshot, baseline_document,
-    )
-    fallback = baseline_document(baseline, crypto)["fallback"]
-    document = {"schema_version": DOCUMENT_VERSION, "bundle": bundle, "fallback": fallback}
-    return apply_rule_snapshot(raw, RuntimeRuleSnapshot({"options": {"definition_hash": digest(document)}}, document), waf_vendor=vendor)
+    runtime = _bundle_runtime(baseline)
+    if runtime is parser_rule_versions_v5:
+        return runtime.parse_candidate(raw, bundle, baseline, crypto, waf_vendor=vendor)
+    fallback = runtime.baseline_document(baseline, crypto)["fallback"]
+    document = {"schema_version": runtime.DOCUMENT_VERSION, "bundle": bundle, "fallback": fallback}
+    snapshot = runtime.RuntimeRuleSnapshot({"options": {"definition_hash": digest(document)}}, document)
+    return runtime.apply_rule_snapshot(raw, snapshot, waf_vendor=vendor)
 
 
 def _fields(parsed):
@@ -713,7 +720,6 @@ def validate_session(db, crypto, identifier, payload, actor):
 
 
 def save_candidate(db, crypto, identifier, payload, actor):
-    from .parser_rule_versions_v4 import create_rule_bundle_version
     row = old.edit_session(db, identifier, payload.expected_revision)
     frozen, state = old.documents(row, crypto)
     validation = state.get("validation") or {}
@@ -731,7 +737,8 @@ def save_candidate(db, crypto, identifier, payload, actor):
         raise ParserVersionError("parser_workbench_validation_required")
     if payload.parent_id and payload.parent_id != baseline.id:
         raise ParserVersionError("parser_workbench_parent_mismatch")
-    version = create_rule_bundle_version(db, crypto, validation["bundle"], name=payload.name, parent_id=baseline.id, actor=actor)
+    version = _bundle_runtime(baseline).create_rule_bundle_version(
+        db, crypto, validation["bundle"], name=payload.name, parent_id=baseline.id, actor=actor)
     row.candidate_version_id = version.id
     state["validation"]["summary"]["candidate_content_hash"] = version.content_hash
     old.store_state(row, crypto, state, status="saved")
@@ -836,14 +843,14 @@ def rule_detail(db, crypto, version_id, rule_id, actor):
 
 
 def catalog(db, crypto, actor):
-    result = old.catalog(db, crypto, actor)
-    # The old catalog intentionally remains unchanged for historical callers.
+    result = old.catalog(db, crypto, actor, include_protocol_baseline=True)
+    payload_engines = ("vendor-payload-v3", "vendor-payload-v4", parser_rule_versions_v5.RULE_ENGINE_VERSION)
     versions = list(db.scalars(select(ParserVersion).where(ParserVersion.engine_version.in_(
-        ("vendor-payload-v3", "vendor-payload-v4")))
+        payload_engines))
         .order_by(ParserVersion.created_at.desc(), ParserVersion.id).limit(1)))
     if result["active_version_id"] not in {v.id for v in versions}:
         active = get_version(db, result["active_version_id"])
-        if active.engine_version in {"vendor-payload-v3", "vendor-payload-v4"}:
+        if active.engine_version in payload_engines:
             versions.append(active)
     for version in versions:
         for rule in (_reader()(version, crypto) or {}).get("rules", []):

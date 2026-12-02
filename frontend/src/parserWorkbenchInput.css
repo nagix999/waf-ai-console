@@ -66,6 +66,7 @@
   width: fit-content;
 }
 .pws-intake-options[open] > label { margin-top: 10px; }
+.pws-intake-options[open] > :is(.pws-intake-hint, .text-button) { margin-top: 8px; }
 .pws-intake-retention[open] p { margin-top: 6px; }
 .pws-intake-empty {
   display: grid;

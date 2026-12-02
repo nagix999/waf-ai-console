@@ -15,7 +15,7 @@ from ..parser_schemas import ParserSuggestionOutput
 from .concurrency import call_slot
 from .internal_egress import InternalEgressError, allowed_targets_from_db
 from .parser_management import audit, new_job, selected_sources
-from .parser_versions import ParserVersionError, get_version
+from .parser_versions import VENDOR_RULE_ENGINES, ParserVersionError, get_version
 from .provider_options import CompletionRejected, completion_content, generation_options, strict_json_schema
 from .vllm_profiles import (TargetNotAllowedError, assignment_block_reason,
                             normalize_and_validate_profile_url, profile_fingerprint)
@@ -66,7 +66,7 @@ def check_budget(profile, text):
 
 def enqueue_suggestion(db, crypto, payload, actor):
     baseline = get_version(db, payload.baseline_version_id)
-    if baseline.engine_version in {"vendor-http-v2", "vendor-payload-v3", "vendor-payload-v4"}:
+    if baseline.engine_version in VENDOR_RULE_ENGINES:
         raise ParserVersionError("parser_rule_workbench_required", 409)
     profile = approved_profile(db, payload.profile_id)
     sources, selection = selected_sources(db, crypto, payload, actor)

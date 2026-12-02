@@ -2,11 +2,11 @@
 
 ## Versioned scope
 
-New rule work uses vendor-payload-v4. The input remains the normalized event's
-payload, not device syslog or event-level IP/action mapping. The normalization
-contract is read-only and separate from API input-schema admission. Each vendor
-format maps observed data to the common fields. No ordinary analysis gains a
-rule-generation model call.
+Rule work uses `vendor-payload-v4` for earlier baselines and `vendor-payload-v5`
+for baselines that use the common HTTP v4 parser. The input remains the
+normalized event's payload. The normalization contract is read-only and
+separate from API input-schema admission. Each vendor format maps observed data
+to the common fields. Rule generation runs in a separate administrator job.
 
 Existing vendor-http-v2, vendor-payload-v3, capture engines, approved Production and historical
 execution snapshots remain unchanged. New bundles retain old v1 HTTP rule
@@ -26,14 +26,20 @@ and retains the existing header and body values. Stored separators are left
 in the original payload. Parsing those separators as header and body framing
 requires a confirmed capture format.
 
-Save the candidate under **Parser Management → Legacy parsers / comparisons →
-Create version → HTTP version recovery**. Use it in a parser comparison or
-select it in a test configuration. Applying a tested version to Production
-uses the existing review flow. This engine is a standalone candidate. Use it
-for comparisons and tests when evaluating deployments that currently use
-vendor rules. Combining it with a vendor bundle requires a compatible bundle
-engine and a separate review. Existing vendor bundles use their recorded
-fallback engines, and the rule workbench accepts compatible baseline versions.
+Select **Generic HTTP v4** under **Create parser → Work settings → Baseline
+parser**. If it has not been saved yet, **Add HTTP version recovery** registers
+and selects it. This starts from the common parser. To carry forward existing
+vendor rules, select their saved bundle as the baseline.
+
+With a `generic-http-v4` baseline, preview, validation and the saved test
+candidate use the same common parser when no vendor rule qualifies or the
+results conflict. The saved candidate uses `vendor-payload-v5`. Its encrypted
+definition binds the fallback parser and its content hash. Work derived from a
+v5 bundle carries forward its vendor rules and the same fallback.
+
+Existing vendor bundles keep their pinned fallback. The Production review
+checks that the reviewed baseline matches the current Production parser and
+requires a passing Official Test before a candidate can be applied.
 
 ## Framing is explicit
 

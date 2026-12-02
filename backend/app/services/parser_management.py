@@ -6,7 +6,7 @@ from sqlalchemy import func, select
 
 from ..models import AccessAudit, Analysis, ParserJob, TestRun, TestRunItem, utcnow
 from .parser_engine import parse_capture_payload, valid_source_spans
-from .parser_versions import ParserVersionError, apply_parser_snapshot, get_version, read_parser_snapshot
+from .parser_versions import VENDOR_RULE_ENGINES, ParserVersionError, apply_parser_snapshot, get_version, read_parser_snapshot
 
 MAX_SOURCE_BYTES = 64 * 1024
 MAX_TOTAL_BYTES = 512 * 1024
@@ -109,7 +109,7 @@ def compare(db, crypto, payload, actor):
 
 def parse_version_payload(raw, version, crypto, *, waf_vendor=None):
     """Resolve encrypted rule snapshots without changing old comparison paths."""
-    if version.engine_version not in {"vendor-http-v2", "vendor-payload-v3", "vendor-payload-v4"}:
+    if version.engine_version not in VENDOR_RULE_ENGINES:
         return parse_capture_payload(raw, version.engine_version, version.options_json, waf_vendor=waf_vendor)
     from types import SimpleNamespace
     target = SimpleNamespace(parser_version_id=version.id, parser_snapshot_json={

@@ -52,6 +52,13 @@
 .pws-review-toolbar label { max-width: min(220px, 26%); }
 .pws-review-toolbar .pws-review-log-select { flex: 1 1 210px; max-width: unset; }
 .pws-review-toolbar select { text-overflow: ellipsis; }
+.pws-review-log-nav { display: flex; flex: 0 0 auto; gap: 6px; }
+.pws-review-log-nav button.secondary {
+  min-height: 36px;
+  padding: 0 10px;
+  font-size: 12px;
+  white-space: nowrap;
+}
 .pws-review-editing-note { color: var(--muted); align-self: center; }
 .pws-review-tools { position: relative; flex: 0 0 auto; }
 .pws-review-tools summary {
@@ -239,12 +246,12 @@
 .pws-review-issues span { display: block; color: var(--muted); }
 .pws-review-tech-facts :is(.parser-json-inspector, .text-inspector) { min-width: 0; }
 @media (max-width: 900px) {
+  .pws-review-toolbar { flex-wrap: wrap; }
   .pws-review-compare { grid-template-columns: minmax(0, 1fr); }
   .pws-review-source { height: clamp(230px, 38vh, 350px); }
   .pws-review .pws-review-results { min-height: 260px; max-height: 69vh; }
 }
 @media (max-width: 620px) {
-  .pws-review-toolbar { flex-wrap: wrap; }
   .pws-review-toolbar label { flex: 1 1 40%; max-width: none; }
   .pws-review-toolbar .pws-review-log-select { flex: 1 1 55%; }
   .pws-review-next, .pws-review-action-head, .pws-review-save { flex-wrap: wrap; align-items: flex-start; }

@@ -10,7 +10,21 @@ import { parserWorkbenchV2Fixture } from "./parser-workbench-v2-fixture.mjs";
 const root = fileURLToPath(new URL("..", import.meta.url));
 const output = mkdtempSync(join(tmpdir(), "waf-parser-workspace-"));
 const assets = join(output, "dist");
-const source = parserWorkbenchV2Fixture({ partial: true, progress: true, codeFirst: true, iterative: true });
+const protocolVersionId = "00000664-1111-4111-8111-111111111111";
+const source = parserWorkbenchV2Fixture({ partial: true, progress: true, codeFirst: true, iterative: true })
+  .replace("export async function request(path,options={})", "async function fixtureWorkbenchRequest(path,options={})") + `
+let savedProtocolVersion = null;
+api.createParser = async payload => {
+  wb.writes.push({ path: "/api/v1/admin/parsers", payload });
+  savedProtocolVersion = { id: ${JSON.stringify(protocolVersionId)}, ...payload };
+  throw new Error("synthetic connection loss after saving");
+};
+export async function request(path, options = {}) {
+  const result = await fixtureWorkbenchRequest(path, options);
+  if (path.endsWith("/catalog") && savedProtocolVersion) result.parser_versions.push(savedProtocolVersion);
+  return result;
+}
+`;
 await build({ root, configFile: join(root, "vite.config.js"), logLevel: "error",
   plugins: [{ name: "workspace-fixture", enforce: "pre", load: id => id === join(root, "src/api.js") ? source : null }],
   build: { outDir: assets, reportCompressedSize: false } });
@@ -67,9 +81,31 @@ try {
   await page.getByRole("combobox", { name: "데이터셋 버전", exact: true }).selectOption("00000621-1111-4111-8111-111111111111");
   await page.locator(".pws-intake-cases tbody tr").first().waitFor();
   await snap("02-choose-logs");
+  await page.locator(".pws-intake-options summary").click();
+  const baseline = page.getByRole("combobox", { name: "비교할 기존 파서", exact: true });
+  const addProtocol = button("HTTP 버전 보완 추가");
+  const excludedCase = page.getByRole("checkbox", { name: "아직 분류하지 않은 입력", exact: true });
+  await excludedCase.uncheck();
+  assert.equal(await baseline.inputValue(), "generic-http-v3");
+  assert.equal((await fixtureWrites("/admin/parsers$")).length, 0);
+  await addProtocol.click();
+  await page.getByText("공통 파서 v4를 등록하지 못했습니다. 다시 시도하세요.").waitFor();
+  assert.equal(await baseline.inputValue(), "generic-http-v3");
+  await addProtocol.click();
+  await addProtocol.waitFor({ state: "hidden" });
+  assert.equal(await baseline.inputValue(), protocolVersionId);
+  assert.equal(await excludedCase.isChecked(), false);
+  assert.ok(await baseline.evaluate(node => node === document.activeElement));
+  const [saveProtocol] = await fixtureWrites("/admin/parsers$");
+  assert.equal((await fixtureWrites("/admin/parsers$")).length, 1);
+  assert.equal(saveProtocol.payload.engine_version, "generic-http-v4");
+  assert.equal(saveProtocol.payload.parent_id, "generic-http-v3");
+  await snap("02a-protocol-baseline");
   await button("선택한 로그로 시작").click();
   assert.equal((await fixtureWrites("/discover$|/generate$")).length, 0);
   await approve("분류 시작");
+  const [createSession] = await fixtureWrites("/sessions$");
+  assert.equal(createSession.payload.baseline_version_id, protocolVersionId);
   await button("파서 만들기", page.locator(".pws-group")).waitFor();
   assert.ok(!(await page.locator(".pws-group").innerText()).includes("별도 HTTP 검증"));
   await snap("03-review-groups");
@@ -86,6 +122,23 @@ try {
   await page.evaluate(() => { while (fixture.workbench.pendingParserProgress) fixture.workbench.advanceParserProgress(); });
   await page.waitForFunction(() => fixture.workbench.writes.some(item => item.path.endsWith("/preview")));
   const log = review.getByRole("combobox", { name: "로그", exact: true });
+  const previousLog = button("이전 로그", review);
+  const nextLog = button("다음 로그", review);
+  const logIds = await log.locator("option").evaluateAll(options => options.map(option => option.value));
+  assert.ok(logIds.length > 2);
+  await log.selectOption(logIds[0]);
+  assert.ok(await previousLog.isDisabled());
+  await nextLog.click();
+  assert.equal(await log.inputValue(), logIds[1]);
+  await previousLog.click();
+  assert.equal(await log.inputValue(), logIds[0]);
+  await log.selectOption(logIds.at(-1));
+  assert.ok(await nextLog.isDisabled());
+  const groups = review.getByRole("combobox", { name: "그룹", exact: true });
+  await groups.selectOption("http");
+  assert.equal(await log.inputValue(), "00000654-1111-4111-8111-111111111111");
+  assert.ok(await previousLog.isDisabled() && await nextLog.isDisabled());
+  await groups.selectOption("");
   await log.selectOption("00000654-1111-4111-8111-111111111111");
   await button("메서드", review).click();
   assert.equal(await review.locator(".pw-raw-source mark").first().innerText(), "GET");

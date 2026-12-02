@@ -16,7 +16,7 @@ from .prompt_policies import get_active_policy, get_policy_version, read_policy_
 from .prompt_snapshots import pin_analysis_prompt
 from .test_runs import describe_run, write_lock
 from .vllm_profiles import profile_fingerprint
-from .parser_versions import (BASELINE_ID, activate_parser_version, ensure_parser_state,
+from .parser_versions import (BASELINE_ID, VENDOR_RULE_ENGINES, activate_parser_version, ensure_parser_state,
                               legacy_parser_snapshot, parser_metadata, pin_parser)
 from .signature_explanations import (ensure_state as explanation_state, pin_snapshot as pin_explanations,
                                      activate_version as activate_explanations)
@@ -220,7 +220,7 @@ def preflight(db, crypto, settings, identifier):
                     and type(count) is int and count > 0):
                 parser_reviewed = True
                 break
-        if candidate_parser.get("engine_version") in {"vendor-http-v2", "vendor-payload-v3", "vendor-payload-v4"}:
+        if candidate_parser.get("engine_version") in VENDOR_RULE_ENGINES:
             # A legacy global confirmation cannot qualify generated rules.
             from .parser_workbench import workbench_parser_review_ready
             parser_reviewed = workbench_parser_review_ready(

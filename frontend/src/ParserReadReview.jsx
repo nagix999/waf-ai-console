@@ -118,6 +118,9 @@ export default function ParserReadReview({
   const cases = retained ? [retained, ...filtered] : filtered;
   const firstValidationLog = locked && subset === "holdout" ? cases.find(item => item.validation_scope === "selected") : null;
   const current = cases.find(item => item.case_id === selected) || firstValidationLog || cases[0], caseId = current?.case_id;
+  const currentIndex = cases.findIndex(item => item.case_id === caseId);
+  const previousLog = currentIndex > 0 ? cases[currentIndex - 1] : null;
+  const nextLog = currentIndex >= 0 ? cases[currentIndex + 1] : null;
   const group = groupForCase(session, current), raw = typeof current?.raw_payload === "string" ? current.raw_payload : null;
   const view = requestedView || (locked ? "actual" : "proposed");
   const currentTarget = [session.id, caseId, view].join(":");
@@ -309,6 +312,14 @@ export default function ParserReadReview({
         {!cases.length && <option value="">{w("표시할 로그 없음", "No matching logs")}</option>}
         {cases.map((item, index) => <option key={item.case_id} value={item.case_id}>{index + 1}. {item.case_name || w("이름 없는 로그", "Unnamed log")}{item.validation_scope === "baseline_preserved" ? w(" (기존 파서)", " (baseline parser)") : retained === item ? w(" (선택 유지)", " (selection retained)") : ""}</option>)}
       </select></label>
+      <div className="pws-review-log-nav" role="group" aria-label={w("로그 이동", "Browse logs")}>
+        <button type="button" className="secondary" disabled={editing || !previousLog} onClick={() => chooseLog(previousLog.case_id)}>
+          <span aria-hidden="true">←</span> {w("이전 로그", "Previous log")}
+        </button>
+        <button type="button" className="secondary" disabled={editing || !nextLog} onClick={() => chooseLog(nextLog.case_id)}>
+          {w("다음 로그", "Next log")} <span aria-hidden="true">→</span>
+        </button>
+      </div>
       {editing && <small className="pws-review-editing-note" role="status">{w("저장하거나 취소한 뒤 로그를 바꿀 수 있습니다.", "Save or cancel before changing logs.")}</small>}
       <details ref={tools} className="pws-review-tools" onBlur={event => {
         if (event.relatedTarget && !event.currentTarget.contains(event.relatedTarget)) event.currentTarget.open = false;

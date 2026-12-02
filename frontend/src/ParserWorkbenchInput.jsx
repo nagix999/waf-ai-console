@@ -1,11 +1,11 @@
 import { useEffect, useMemo, useRef, useState } from "react";
 import { useConsolePreferences } from "./consolePreferences.jsx";
-import { BASELINE_PARSER_ID, parserWorkbenchBaseline } from "./parserManagement.js";
+import { BASELINE_PARSER_ID, PROTOCOL_PARSER_ENGINE, parserVersionLabel, parserWorkbenchBaseline } from "./parserManagement.js";
 import { ParserRetentionNotice } from "./LegacyParserManagement.jsx";
 import ParserSourcePreview from "./ParserSourcePreview.jsx";
 import "./parserWorkbenchInput.css";
 
-export default function ParserWorkbenchInput({ catalog, busy, onSubmit, improvement }) {
+export default function ParserWorkbenchInput({ catalog, busy, onSubmit, improvement, onRegisterProtocolBaseline }) {
   const { locale } = useConsolePreferences();
   const w = (ko, en) => locale === "en" ? en : ko;
   const [sourceType, setSourceType] = useState("dataset");
@@ -17,6 +17,8 @@ export default function ParserWorkbenchInput({ catalog, busy, onSubmit, improvem
   const [selection, setSelection] = useState([]);
   const [previewReady, setPreviewReady] = useState(false);
   const initialized = useRef(false);
+  const baselineControl = useRef(null);
+  const focusBaselineAfterSave = useRef(false);
   useEffect(() => {
     if (catalog && !initialized.current) {
       initialized.current = true;
@@ -56,6 +58,13 @@ export default function ParserWorkbenchInput({ catalog, busy, onSubmit, improvem
   })).filter(dataset => dataset.versions.length);
   const shownTests = tests.filter(test => test.id === sourceId || matches(test.name));
   const { versions: baselineVersions, selectedId: baseline, activeUnavailable } = parserWorkbenchBaseline(catalog, preferredBaseline);
+  const hasProtocolBaseline = baselineVersions.some(row => row.engine_version === PROTOCOL_PARSER_ENGINE);
+  const usesProtocolBaseline = baselineVersions.some(row => row.id === baseline && row.engine_version === PROTOCOL_PARSER_ENGINE);
+  useEffect(() => {
+    if (busy || !focusBaselineAfterSave.current) return;
+    focusBaselineAfterSave.current = false;
+    baselineControl.current?.focus({ preventScroll: true });
+  }, [baseline, busy]);
 
   function resetSelection() {
     setSelection([]);
@@ -74,6 +83,15 @@ export default function ParserWorkbenchInput({ catalog, busy, onSubmit, improvem
         ? { improvement_from_session_id: improvement.id, improvement_parent_revision: improvement.revision }
         : { baseline_version_id: baseline }),
     });
+  }
+
+  async function registerProtocolBaseline() {
+    if (busy || !catalog || hasProtocolBaseline) return;
+    const id = await onRegisterProtocolBaseline();
+    if (id) {
+      focusBaselineAfterSave.current = true;
+      setPreferredBaseline(id);
+    }
   }
 
   return <form className="pws-intake pws-panel" aria-label={w("파서 생성 로그 선택", "Choose logs for the parser")}
@@ -119,13 +137,23 @@ export default function ParserWorkbenchInput({ catalog, busy, onSubmit, improvem
               placeholder={w("비워두면 자동으로 지정", "Automatically named if left blank")} />
           </label>
           {!improvement && <label>{w("비교할 기존 파서", "Baseline parser")}
-            <select value={baseline} onChange={event => setPreferredBaseline(event.target.value)}>
+            <select ref={baselineControl} value={baseline} onChange={event => setPreferredBaseline(event.target.value)}>
               {!baselineVersions.some(row => row.id === BASELINE_PARSER_ID) && <option value={BASELINE_PARSER_ID}>
                 {w("기본 HTTP 파서", "Default HTTP parser")}
               </option>}
-              {baselineVersions.map(row => <option key={row.id} value={row.id}>{row.name}</option>)}
+              {baselineVersions.map(row => <option key={row.id} value={row.id}>
+                {parserVersionLabel(row)}{row.engine_version === PROTOCOL_PARSER_ENGINE && row.name && ![PROTOCOL_PARSER_ENGINE, "Generic HTTP v4"].includes(row.name)
+                  ? ` (${PROTOCOL_PARSER_ENGINE})` : ""}
+              </option>)}
             </select>
           </label>}
+          {!improvement && catalog && !hasProtocolBaseline && onRegisterProtocolBaseline && <button type="button" className="text-button" onClick={registerProtocolBaseline}>
+            {w("HTTP 버전 보완 추가", "Add HTTP version recovery")}
+          </button>}
+          {!improvement && usesProtocolBaseline && <p className="pws-intake-hint">{w(
+            "새 벤더 규칙에 공통 파서 v4가 적용됩니다. 기존 규칙을 유지하려면 저장된 벤더 파서를 선택하세요.",
+            "New vendor rules will use common parser v4. Choose a saved vendor parser to carry its rules forward."
+          )}</p>}
           <label>{w("최대 선택 수", "Selection limit")}
             <input type="number" min={2} max={maximum} step={1} value={limit} onChange={event => {
               setLimit(event.target.value);

@@ -80,7 +80,13 @@ export default function ParserLogGroups({ session, busy = false, profiles = [], 
         : w("이 로그를 옮길 수 없습니다. 저장된 그룹 상태를 다시 확인하세요.", "This log cannot be moved. Review the saved grouping state."));
       return false;
     }
-    update(result.groups); setSelected(caseId); setEmptyGroupId(null);
+    update(result.groups);
+    if (current?.case_id === caseId) {
+      const index = visibleLogs.findIndex(item => item.case_id === caseId);
+      const next = visibleLogs[index + 1] ?? visibleLogs[index - 1];
+      setSelected(next?.case_id || "");
+      setEmptyGroupId(next ? null : currentGroupId);
+    }
     const name = cases.find(item => item.case_id === caseId)?.case_name || w("선택한 로그", "Selected log");
     setAnnouncement(w(`${name}을 ${groupName(targetGroupId)} 그룹으로 옮겼습니다.`, `Moved ${name} to ${groupName(targetGroupId)}.`));
     return true;
@@ -97,7 +103,7 @@ export default function ParserLogGroups({ session, busy = false, profiles = [], 
     if (readOnly || item.role !== "authoring") { event.preventDefault(); return; }
     const token = parserLogGroupId();
     if (!token) { event.preventDefault(); return; }
-    drag.current = { token, caseId: item.case_id, snapshotKey }; chooseLog(item.case_id);
+    drag.current = { token, caseId: item.case_id, snapshotKey };
     event.dataTransfer.effectAllowed = "move";
     // Opaque, local drag token only. No source text, event data or external ID.
     event.dataTransfer.setData(DRAG_TYPE, token);

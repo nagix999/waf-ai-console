@@ -2,9 +2,11 @@ export const BASELINE_PARSER_ID = "generic-http-v3";
 export const PROTOCOL_PARSER_ENGINE = "generic-http-v4";
 export const PARSER_ENGINES = [BASELINE_PARSER_ID, PROTOCOL_PARSER_ENGINE, "http-capture-v1", "http-capture-v2"];
 export const defaultParserOptions = () => ({ line_endings: "actual", request_line_whitespace: "strict", skip_leading_blank_lines: false });
+const VENDOR_RULE_ENGINES = new Set(["vendor-http-v2", "vendor-payload-v3", "vendor-payload-v4", "vendor-payload-v5"]);
+export const isVendorRuleBundle = version => VENDOR_RULE_ENGINES.has(version?.engine_version);
 
 export function parserDraft(version) {
-  if (["vendor-http-v2", "vendor-payload-v3", "vendor-payload-v4"].includes(version?.engine_version)) throw new Error("parser_new_workbench_required");
+  if (isVendorRuleBundle(version)) throw new Error("parser_new_workbench_required");
   const options = { ...defaultParserOptions(), ...(version?.options || {}) };
   if (options.profiles) options.profiles = options.profiles.map(profile => ({ ...profile }));
   const engine = version?.engine_version;
@@ -43,7 +45,7 @@ export function parserDraftPayload(draft) {
 }
 
 export function parserWorkbenchBaseline(catalog, preferredId) {
-  const versions = (catalog?.parser_versions || []).filter(version => version.engine_version !== PROTOCOL_PARSER_ENGINE);
+  const versions = catalog?.parser_versions || [];
   const isAvailable = id => id === BASELINE_PARSER_ID || versions.some(version => version.id === id);
   const activeId = catalog?.active_version_id;
   const activeUnavailable = Boolean(activeId && !isAvailable(activeId));
@@ -63,7 +65,7 @@ export function parserSourcePayload({ source, testRunId, analysisIds, maxCases }
   return { analysis_ids, max_cases };
 }
 export function parserSuggestionDraft(result, baseline) {
-  if (["vendor-http-v2", "vendor-payload-v3", "vendor-payload-v4"].includes(baseline?.engine_version)) return null;
+  if (isVendorRuleBundle(baseline)) return null;
   const suggestion = result?.suggestion;
   if (suggestion?.engine_version !== "http-capture-v1" || !safeParserOptions(suggestion.options) || suggestion.options.profiles?.length) return null;
   const draft = parserDraft(baseline);

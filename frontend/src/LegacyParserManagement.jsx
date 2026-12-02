@@ -6,14 +6,13 @@ import Pagination from "./Pagination.jsx";
 import Dialog from "./Dialog.jsx";
 import TextInspector from "./TextInspector.jsx";
 import NavigationAction from "./NavigationAction.jsx";
-import { BASELINE_PARSER_ID, PROTOCOL_PARSER_ENGINE, defaultParserOptions, parserCatalogVersions, parserDraft, parserDraftPayload, parserJobFinished, parserSourcePayload, parserSuggestionDraft, parserVersionLabel } from "./parserManagement.js";
+import { BASELINE_PARSER_ID, PROTOCOL_PARSER_ENGINE, defaultParserOptions, isVendorRuleBundle, parserCatalogVersions, parserDraft, parserDraftPayload, parserJobFinished, parserSourcePayload, parserSuggestionDraft, parserVersionLabel } from "./parserManagement.js";
 import { startVisiblePolling } from "./visiblePolling.js";
 import "./parserManagement.css";
 
 const useWords = () => { const { locale } = useConsolePreferences(); return (ko, en) => locale === "en" ? en : ko; };
 const stateNames = { pending: ["대기", "Pending"], running: ["실행 중", "Running"], processing: ["실행 중", "Processing"], completed: ["완료", "Completed"], failed: ["실패", "Failed"], canceled: ["중지", "Canceled"] };
 const date = value => value ? new Date(value).toLocaleString() : "—";
-const isRuleBundle = version => ["vendor-http-v2", "vendor-payload-v3", "vendor-payload-v4"].includes(version?.engine_version);
 export function ParserRetentionNotice() {
   const w = useWords();
   return <p className="ux-muted parser-retention">{w("비교·개선 이력에는 원문 사본이 암호화되어 남으며, 원본 분석을 삭제해도 별도로 보존됩니다.", "Comparison and improvement history retains encrypted source copies independently of deleting the original analysis.")}</p>;
@@ -28,7 +27,7 @@ export function ParserVersionFacts({ version }) {
   const w = useWords();
   const endings = { actual: w("실제 줄바꿈", "Actual line breaks"), escaped_crlf: w("문자 \\r\\n", "Literal \\r\\n"), escaped_lf: w("문자 \\n", "Literal \\n") };
   if (version?.engine_version === PROTOCOL_PARSER_ENGINE) return <dl className="parser-facts"><div><dt>{w("파서 방식", "Parser type")}</dt><dd>{w("HTTP 버전 인식 보완", "HTTP version recovery")}</dd></div></dl>;
-  if (isRuleBundle(version)) return <dl className="parser-facts"><div><dt>{w("파서 방식", "Parser type")}</dt><dd>{w("벤더별 규칙 묶음", "Vendor rule bundle")}</dd></div><div><dt>{w("규칙 수", "Rules")}</dt><dd>{version.options?.rule_count ?? "—"}</dd></div><div><dt>{w("변경 방법", "Edit in")}</dt><dd><NavigationAction href="#configure/parsers/new/data">{w("새 규칙 작업", "New rule work")}</NavigationAction></dd></div></dl>;
+  if (isVendorRuleBundle(version)) return <dl className="parser-facts"><div><dt>{w("파서 방식", "Parser type")}</dt><dd>{w("벤더별 규칙 묶음", "Vendor rule bundle")}</dd></div><div><dt>{w("규칙 수", "Rules")}</dt><dd>{version.options?.rule_count ?? "—"}</dd></div><div><dt>{w("변경 방법", "Edit in")}</dt><dd><NavigationAction href="#configure/parsers/new/data">{w("새 규칙 작업", "New rule work")}</NavigationAction></dd></div></dl>;
   if (version?.options?.profiles?.length) return <div className="parser-profile-summary"><p>{w("벤더·형식별 프로필", "Vendor-format profiles")} {version.options.profiles.length} · {w("맞는 형식이 없으면 기존 기본 파서 사용", "Unmatched inputs use the legacy baseline")}</p><ul>{version.options.profiles.map((profile, index) => <li key={index}><strong>{profile.waf_vendor}</strong><span>{profile.name} · {profile.field_separator === "slash_at_slash" ? w("확인된 /@/ 수집 구분자", "Confirmed /@/ capture separator") : endings[profile.line_endings]}</span></li>)}</ul></div>;
   return <dl className="parser-facts"><div><dt>{w("줄바꿈 형식", "Line ending format")}</dt><dd>{endings[version?.options?.line_endings] || "—"}</dd></div><div><dt>{w("요청 시작 줄의 공백", "Request line whitespace")}</dt><dd>{version?.options?.request_line_whitespace === "flexible" ? w("탭·연속 공백 허용", "Tabs and repeated spaces") : version?.options ? w("기존 형식", "Strict") : "—"}</dd></div><div><dt>{w("앞쪽 빈 줄", "Leading blank lines")}</dt><dd>{version?.options ? version.options.skip_leading_blank_lines ? w("건너뜀", "Skipped") : w("보존", "Preserved") : "—"}</dd></div></dl>;
 }
@@ -112,11 +111,11 @@ export default function LegacyParserManagement() {
   const supportsProtocol = catalog?.engines?.includes(PROTOCOL_PARSER_ENGINE) === true;
   const protocolDraft = draft?.engine_version === PROTOCOL_PARSER_ENGINE;
   let sourcePayload = null; try { sourcePayload = parserSourcePayload({ source, testRunId, analysisIds, maxCases }); } catch { /* Keep the form editable. Server validates again. */ }
-  const canSuggest = Boolean(sourcePayload && !isRuleBundle(baseline) && Number(maxCases) <= 20 && profiles.some(p => p.id === profileId) && internalConfirmed && !busy);
-  const canDraft = Boolean(catalog && !busy && (supportsProtocol || !isRuleBundle(draftSource)));
+  const canSuggest = Boolean(sourcePayload && !isVendorRuleBundle(baseline) && Number(maxCases) <= 20 && profiles.some(p => p.id === profileId) && internalConfirmed && !busy);
+  const canDraft = Boolean(catalog && !busy && (supportsProtocol || !isVendorRuleBundle(draftSource)));
   function newDraft() {
     if (!canDraft) return;
-    setDraft(parserDraft(isRuleBundle(draftSource) ? { id: draftSource.id, engine_version: PROTOCOL_PARSER_ENGINE } : draftSource));
+    setDraft(parserDraft(isVendorRuleBundle(draftSource) ? { id: draftSource.id, engine_version: PROTOCOL_PARSER_ENGINE } : draftSource));
     setError("");
   }
   async function mutate(action) {
@@ -147,7 +146,7 @@ export default function LegacyParserManagement() {
       <strong>{active ? parserVersionLabel(active) : loading ? w("불러오는 중…", "Loading…") : w("확인할 수 없음", "Unavailable")}</strong><p className="ux-muted">{w("원문은 보존하며 인식 결과와 원문 위치를 별도로 기록합니다. 파싱 성공은 로그 완전성이나 판정 정확도를 보장하지 않습니다.", "Raw input is preserved with separate parsed values and source spans. Parsing success does not guarantee completeness or verdict accuracy.")}</p>
       <ParserVersionFacts version={active} />
     </section>
-    {isRuleBundle(draftSource) && <p className="notice">{w("벤더별 규칙을 변경하려면 새 규칙 작업을 만드세요.", "Start a rule workbench to edit vendor rules.")} <NavigationAction href="#configure/parsers/new/data">{w("규칙 작업 만들기", "Create rule work")}</NavigationAction></p>}
+    {isVendorRuleBundle(draftSource) && <p className="notice">{w("벤더별 규칙을 변경하려면 새 규칙 작업을 만드세요.", "Start a rule workbench to edit vendor rules.")} <NavigationAction href="#configure/parsers/new/data">{w("규칙 작업 만들기", "Create rule work")}</NavigationAction></p>}
     {error && <p role="alert" className="error">{error === "load" ? w("파서 정보를 불러오지 못했습니다. 다시 조회하세요.", "Could not load parser information. Please refresh.") : w("작업을 처리하지 못했습니다. 선택한 버전·문항·모델 상태를 확인하세요.", "Could not complete the request. Check the selected versions, cases and model readiness.")}</p>}{notice && <p role="status" className="notice">{notice}</p>}
     <section className="panel"><div className="parser-heading"><div><h2>{w("저장 버전", "Saved versions")}</h2><p>{w("저장한 버전은 수정하지 않습니다. 변경할 때 새 버전을 만드세요.", "Saved versions are immutable. Create a new version for changes.")}</p></div><button type="button" className="primary" disabled={!canDraft} onClick={newDraft}>{w("새 버전 작성", "Create version")}</button></div>
       {catalog?.limited && <p className="notice">{w("최근", "Showing the latest")} {catalog.recent_limit ?? 200}{w("개 버전과 현재 운영 버전을 표시합니다. 이전 버전은 삭제되지 않았습니다.", " versions plus the current Production version. Older versions have not been deleted.")}</p>}
@@ -191,7 +190,7 @@ export default function LegacyParserManagement() {
       <p className="parser-safety">{w("이 저장은 운영을 변경하지 않습니다. 같은 입력으로 파싱을 비교한 뒤 공식 테스트에서 판정·근거 품질을 검증하세요.", "Saving does not change Production. Compare parsing on the same inputs, then evaluate verdicts and evidence with an Official Test.")}</p>
       <fieldset disabled={busy}><label>{w("버전 이름", "Version name")}<input ref={draftName} required maxLength={120} value={draft.name} onChange={e => setDraft({ ...draft, name: e.target.value })} placeholder={w("변경 목적을 알 수 있는 이름", "A name that describes the change")} /></label>
         <label>{w("변경 설명", "Change description")}<textarea rows={3} maxLength={2000} value={draft.description} onChange={e => setDraft({ ...draft, description: e.target.value })} placeholder={w("형식과 검토할 내용을 기록하세요. 실제 원문·비밀값은 넣지 마세요.", "Describe the format and review points. Do not include raw logs or secrets.")} /></label>
-        {supportsProtocol && !isRuleBundle(draftSource) && <label>{w("파서 방식", "Parser type")}<select value={protocolDraft ? PROTOCOL_PARSER_ENGINE : "capture"} onChange={event => {
+        {supportsProtocol && !isVendorRuleBundle(draftSource) && <label>{w("파서 방식", "Parser type")}<select value={protocolDraft ? PROTOCOL_PARSER_ENGINE : "capture"} onChange={event => {
           const engine = event.target.value === PROTOCOL_PARSER_ENGINE ? PROTOCOL_PARSER_ENGINE : parserDraft(draftSource).engine_version;
           setDraft({ ...draft, engine_version: engine === PROTOCOL_PARSER_ENGINE && event.target.value === "capture" ? "http-capture-v1" : engine });
         }}>

@@ -341,9 +341,10 @@ def _source_cases(db, crypto, source, maximum, actor):
 
 def resolve_workbench_baseline(db, identifier):
     baseline = get_version(db, identifier)
-    if baseline.engine_version == PROTOCOL_ENGINE:
+    from .parser_rule_versions_v5 import RULE_ENGINE_VERSION
+    if baseline.engine_version in {PROTOCOL_ENGINE, RULE_ENGINE_VERSION}:
         # This independent engine is outside the fallback contract of the
-        # existing vendor rule bundle engines.
+        # legacy workbench's vendor rule engine.
         raise ParserVersionError("parser_workbench_baseline_engine_unsupported", 422)
     return baseline
 
@@ -690,14 +691,23 @@ def workbench_parser_review_ready(db, candidate_id, baseline_id):
         and row.metadata_json.get("baseline_content_hash") == baseline.content_hash for row in rows)
 
 
-def catalog(db, crypto, actor):
+def catalog(db, crypto, actor, *, include_protocol_baseline=False):
+    from .parser_rule_versions_v5 import RULE_ENGINE_VERSION
     configuration = ensure_parser_state(db)
     active = get_version(db, configuration.active_version_id)
-    versions = list(db.scalars(select(ParserVersion).where(ParserVersion.engine_version != PROTOCOL_ENGINE)
-        .order_by(ParserVersion.created_at.desc(), ParserVersion.id).limit(200)))
-    default_baseline = get_version(db, BASELINE_ID) if active.engine_version == PROTOCOL_ENGINE else active
-    if all(version.id != default_baseline.id for version in versions):
-        versions.append(default_baseline)
+    query = select(ParserVersion)
+    if not include_protocol_baseline:
+        query = query.where(ParserVersion.engine_version.notin_((PROTOCOL_ENGINE, RULE_ENGINE_VERSION)))
+    versions = list(db.scalars(query.order_by(ParserVersion.created_at.desc(), ParserVersion.id).limit(200)))
+    if include_protocol_baseline:
+        latest_protocol = db.scalar(select(ParserVersion).where(ParserVersion.engine_version == PROTOCOL_ENGINE)
+            .order_by(ParserVersion.created_at.desc(), ParserVersion.id).limit(1))
+        extra = (active, latest_protocol, get_version(db, BASELINE_ID))
+    else:
+        extra = (get_version(db, BASELINE_ID) if active.engine_version in {PROTOCOL_ENGINE, RULE_ENGINE_VERSION} else active,)
+    for version in extra:
+        if version is not None and all(item.id != version.id for item in versions):
+            versions.append(version)
     datasets = list(db.scalars(select(ValidationDatasetVersion).join(ValidationDataset,
         ValidationDataset.id == ValidationDatasetVersion.dataset_id).where(ValidationDataset.deleted_at.is_(None))
         .order_by(ValidationDatasetVersion.created_at.desc()).limit(200)))

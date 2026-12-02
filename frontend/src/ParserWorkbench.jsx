@@ -16,6 +16,8 @@ import ParserQuickReviewEdit from "./ParserQuickReviewEdit.jsx";
 import ParserModelSetup from "./ParserModelSetup.jsx";
 import ParserLogGroups from "./ParserLogGroups.jsx";
 import ParserNormalizationContract from "./ParserNormalizationContract.jsx";
+import { api as adminApi } from "./api.js";
+import { BASELINE_PARSER_ID, PROTOCOL_PARSER_ENGINE, defaultParserOptions } from "./parserManagement.js";
 import { parserWorkflowText } from "./parserWorkflow.js";
 import { SCOPE_WORDS } from "./parserWorkbenchV2.js";
 import { parserWorkbenchApi as api } from "./parserWorkbenchApi.js";
@@ -183,6 +185,38 @@ export default function ParserWorkbench({ route: controlledRoute, onNavigate, on
     if (mutation.current) return false; mutation.current = true; setBusy(true); setError("");
     try { await callback(); return true; } catch (err) { if (mounted.current) setError(parserWorkbenchError(err, locale === "en")); return false; } finally { mutation.current = false; if (mounted.current) setBusy(false); }
   }
+  async function registerProtocolBaseline() {
+    const origin = currentRoute.current;
+    let versionId = null;
+    await action(async () => {
+      try {
+        // A prior response may have been lost, or another administrator may
+        // have already registered the version since this page was loaded.
+        const latest = await api.catalog();
+        if (!mounted.current || currentRoute.current !== origin) return;
+        const versions = latest.parser_versions || [];
+        const existing = versions.find(version => version.engine_version === PROTOCOL_PARSER_ENGINE);
+        const saved = existing || await adminApi.createParser({
+          name: "Generic HTTP v4",
+          engine_version: PROTOCOL_PARSER_ENGINE,
+          options: defaultParserOptions(),
+          parent_id: BASELINE_PARSER_ID,
+        });
+        if (!saved?.id || saved.engine_version !== PROTOCOL_PARSER_ENGINE) throw new Error();
+        if (mounted.current && currentRoute.current === origin) {
+          setCatalog(previous => ({
+            ...(previous || latest),
+            parser_versions: [saved, ...(previous?.parser_versions || versions).filter(version => version.id !== saved.id)],
+          }));
+          versionId = saved.id;
+        }
+      } catch (err) {
+        if (err?.status === 401) throw err;
+        throw new Error("parser_protocol_baseline_save_failed");
+      }
+    });
+    return versionId;
+  }
   async function refresh() {
     const targetId = session.id, value = await api.session(targetId);
     if (mounted.current && currentRoute.current?.view === "session" && currentRoute.current.sessionId === targetId) setSession(value);
@@ -327,7 +361,7 @@ export default function ParserWorkbench({ route: controlledRoute, onNavigate, on
       {catalogError && <div className="pws-alert error" role="alert"><span>{catalogError}</span><button type="button" className="secondary" onClick={() => reload(value => value + 1)}>{w("다시 불러오기", "Reload")}</button></div>}
       {discardRoute && <div className="pws-alert pws-confirm-leave" role="alert"><span>{w("저장하지 않은 수정이 있습니다.", "You have unsaved changes.")}</span><button type="button" className="secondary" onClick={() => setDiscardRoute(null)}>{w("계속 수정", "Keep editing")}</button><button type="button" className="secondary" onClick={() => { const next = discardRoute; groupDrafts.current.delete(session?.id); setDiscardRoute(null); performNavigate(next); }}>{w("수정 버리고 이동", "Discard and leave")}</button></div>}
       <div className="pws-stage">
-      {route.view === "new" ? <ParserWorkbenchInput catalog={catalog} improvement={improvement} busy={busy || catalogLoading} onSubmit={payload => action(async () => { const origin = currentRoute.current; const value = await api.createSession(payload); if (mounted.current && currentRoute.current === origin) { setSession(value); setImprovement(null); navigate({ view: "session", sessionId: value.id, step: "groups" }); modelTarget.current = value.id; setModelAction("discover"); setModelGroups(null); setConsent(false); } })} /> : sessionLoading ? <p role="status">{w("열람 이력을 기록하고 입력을 불러오는 중…", "Recording access and loading inputs…")}</p> : currentV2 ? <div className="pws-stage-content" hidden={Boolean(tool)}>
+      {route.view === "new" ? <ParserWorkbenchInput catalog={catalog} improvement={improvement} busy={busy || catalogLoading} onRegisterProtocolBaseline={registerProtocolBaseline} onSubmit={payload => action(async () => { const origin = currentRoute.current; const value = await api.createSession(payload); if (mounted.current && currentRoute.current === origin) { setSession(value); setImprovement(null); navigate({ view: "session", sessionId: value.id, step: "groups" }); modelTarget.current = value.id; setModelAction("discover"); setModelGroups(null); setConsent(false); } })} /> : sessionLoading ? <p role="status">{w("열람 이력을 기록하고 입력을 불러오는 중…", "Recording access and loading inputs…")}</p> : currentV2 ? <div className="pws-stage-content" hidden={Boolean(tool)}>
         {pollStopped && <p className="notice" role="status">{w("진행 정보를 갱신하지 못했습니다. 자동으로 다시 연결합니다. 서버 작업은 계속 진행됩니다.", "Progress could not be updated. Reconnecting automatically; the server job continues.")}</p>}
         {showLogGroups ? <ParserLogGroups key={session.id} session={session} busy={busy || active} profiles={profiles} inlineSetup={modelSetup} onDirty={setGroupsDirty} onModel={requestModel} onBuildParser={buildParser} draftStore={groupDrafts.current} selectionStore={sourceSelections.current} onTask={handleGroupTask} onSources={() => setTool("source")} progressDialogOpen={progressDialogOpen} onProgressDialogOpenChange={setProgressDialogOpen}
           onContinue={openExtraction}
