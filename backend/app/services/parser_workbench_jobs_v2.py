@@ -190,7 +190,7 @@ def enqueue_job(db, crypto, identifier, payload, actor, kind):
     case_map = {alias: identifier for identifier, alias in aliases.items()}
     samples = [{**s, "case_id": aliases[s["case_id"]]} for s in samples]
     automatic = kind == "rule_generation" and getattr(payload, "auto_regroup_failed", False) is True
-    request = {"schema_version": "parser-workbench-job-v2", "rule_contract_version": 11 if kind == "rule_generation" else 5,
+    request = {"schema_version": "parser-workbench-job-v2", "rule_contract_version": 12 if kind == "rule_generation" else 5,
         "samples": samples, "groups": groups,
         "case_map": case_map, "baseline_content_hash": frozen["baseline_content_hash"],
         "state_groups_hash": common.digest(state.get("groups", [])), "selected_group_ids": [g["group_id"] for g in groups],
@@ -204,6 +204,7 @@ def enqueue_job(db, crypto, identifier, payload, actor, kind):
                        workbench_id=row.id, state_group_count=len(state.get("groups", [])))
         from .parser_iterative_contract import POLICY as iterative_policy, STRATEGY
         from .parser_generation_schemas import GENERATION_SCHEMA_POLICY
+        from .parser_schema_authoring import HTTP_QUALITY_POLICY
         selected = set(request["selected_group_ids"])
         request.update(automatic_regroup_policy=None,
             iterative_authoring_policy=deepcopy(iterative_policy) if automatic else None,
@@ -211,6 +212,7 @@ def enqueue_job(db, crypto, identifier, payload, actor, kind):
             retained_groups=deepcopy([group for group in state.get("groups", []) if group["group_id"] not in selected]),
             validation_selected_group_ids=deepcopy(state.get("selected_group_ids")))
         request["generation_schema_policy"] = deepcopy(GENERATION_SCHEMA_POLICY)
+        request["http_authoring_quality_policy"] = deepcopy(HTTP_QUALITY_POLICY)
     if kind == "format_discovery":
         worker._budget(profile, common.canonical({"samples": samples}), HEADER_DISCOVERY_INSTRUCTIONS)
     # New rule jobs first inspect a local HTTP draft. Only the unsupported
@@ -245,7 +247,7 @@ def _wire_group(group, aliases):
 
 
 def validate_frozen_request(document, frozen, state, kind):
-    if document.get("rule_contract_version") == 11:
+    if document.get("rule_contract_version") in (11, 12):
         from .parser_schema_authoring import validate_request
         return validate_request(document, frozen, state, kind)
     if document.get("rule_contract_version") == 10:
@@ -298,7 +300,7 @@ def _persist_progress(engine, crypto, identifier, owner, progress):
 
 
 async def run(engine, crypto, identifier, owner, profile, key, document, kind, check):
-    if document.get("rule_contract_version") == 11:
+    if document.get("rule_contract_version") in (11, 12):
         from .parser_schema_authoring import run as schema_run
         if kind != "rule_generation":
             raise ParserVersionError("parser_workbench_frozen_request_mismatch")
@@ -569,7 +571,7 @@ async def run(engine, crypto, identifier, owner, profile, key, document, kind, c
 
 def apply_result(session, state, result, job, crypto):
     request_contract = common._decrypt(crypto, job.request_ciphertext).get("rule_contract_version")
-    guarded_authoring = request_contract in (6, 7, 8, 9, 10, 11)
+    guarded_authoring = request_contract in (6, 7, 8, 9, 10, 11, 12)
     if guarded_authoring and result.get("kind") != "rule_generation":
         raise ParserVersionError("parser_workbench_frozen_request_mismatch")
     if result.get("kind") == "format_discovery":
@@ -581,7 +583,7 @@ def apply_result(session, state, result, job, crypto):
         automatic = result.get("automatic_regroup_policy")
         code_first = result.get("code_first_policy")
         if guarded_authoring or automatic is not None or code_first is not None:
-            if request_contract == 11:
+            if request_contract in (11, 12):
                 from .parser_schema_authoring import prepare_application
             elif request_contract == 10:
                 from .parser_iterative_authoring import prepare_application

@@ -1,4 +1,6 @@
 // Fixed diagnostic presentation only. Never render provider text or raw logs.
+import { PARSER_HTTP_GENERATION_ISSUES, WORKBENCH_FIELDS, parserHttpGenerationIssues } from "./parserWorkbench.js";
+
 const JOB_KINDS = new Set(["format_discovery", "rule_generation"]);
 const ACTIVE = new Set(["pending", "running", "processing"]);
 const STAGES = new Set(["response", "json", "schema", "rule_validation", "authoring", "discovery", "transport"]);
@@ -27,6 +29,7 @@ const ERROR_CODES = new Set([
   "parser_match_conditions_contradictory",
   "parser_rule_label_invalid", "parser_rule_text_invalid", "parser_rule_id_duplicate", "source_span_invalid",
   "vllm_output_incomplete", "vllm_refusal", "vllm_completion_not_finished", "vllm_invalid_response",
+  ...Object.keys(PARSER_HTTP_GENERATION_ISSUES),
 ]);
 const ISSUE_TYPES = new Set(["missing", "extra_forbidden", "literal_error", "string_type", "string_too_long",
   "string_too_short", "list_type", "too_long", "too_short", "int_type", "bool_type", "union_tag_invalid",
@@ -36,7 +39,7 @@ const ISSUE_TYPES = new Set(["missing", "extra_forbidden", "literal_error", "str
 const FIELD_PARTS = new Set(["$", "[]", "<unknown>", "schema_version", "groups", "group_id", "name", "waf_vendor",
   "case_ids", "description", "reason_ko", "limitations_ko", "match", "all", "any", "kind", "value", "json_pointer",
   "start_marker", "end_marker", "start_anchor", "pattern", "extract", "capture", "line_endings",
-  "request_line_whitespace", "skip_leading_blank_lines", "target_rule_id"]);
+  "request_line_whitespace", "skip_leading_blank_lines", "target_rule_id", ...WORKBENCH_FIELDS]);
 const MATCH_KINDS = new Set(["starts_with", "json_equals", "json_string_exists", "marker_pair_exists", "regex_match"]);
 const MATCH_FIELDS = new Set(["all", "any"].flatMap(mode => Array.from({ length: 8 }, (_, index) => `match.${mode}.${index}`)));
 const MATCH_CODES = new Set(["ok", "parser_prefix_mismatch", "parser_json_value_mismatch", "parser_json_string_missing",
@@ -148,13 +151,16 @@ export function parserJobMatchSummary(job) {
   const diagnostics = parserJobDiagnostics(job), latest = diagnostics.attempts.at(-1);
   // Earlier failed corrections remain technical history, not the current cause.
   if (job?.status !== "failed" || latest?.stage !== "authoring" || latest.code === "ok"
-    || !["parser_workbench_authoring_failed", "parser_authoring_not_qualified", "parser_rule_not_matched"]
+    || !["parser_workbench_authoring_failed", "parser_authoring_not_qualified", "parser_rule_not_matched",
+      "parser_http_match_too_broad", "parser_http_observed_fields_mismatch"]
       .includes(diagnostics.error_code)) return null;
   const group_index = latest.group_index <= 20 ? latest.group_index : null;
   const has_match_failure = diagnostics.error_code === "parser_rule_not_matched"
     || latest.issues?.some(issue => issue.type === "parser_rule_not_matched") === true;
+  const match_too_broad = [diagnostics.error_code, latest.code, ...(latest.issues || []).map(issue => issue.type)]
+    .includes("parser_http_match_too_broad");
   const coverage = latest.match_coverage;
-  if (coverage) return { source: "coverage", group_index, has_match_failure, ...coverage,
+  if (coverage) return { source: "coverage", group_index, has_match_failure, ...(match_too_broad && { match_too_broad }), ...coverage,
     mode: coverage.conditions[0].field.split(".")[1],
     conditions: coverage.conditions.map(item => ({ ...item, checked_count: coverage.checked_sample_count,
       unmatched_count: coverage.checked_sample_count - item.matched_count - item.error_count })) };
@@ -187,8 +193,12 @@ export function parserJobMatchSummary(job) {
 
 export function parserJobFailure(job, english = false) {
   const w = (ko, en) => english ? en : ko;
+  const language = english ? 1 : 0;
   const diagnostics = parserJobDiagnostics(job), value = diagnostics.error_code;
   const lastAttempt = diagnostics.attempts.at(-1);
+  const authoringFailure = ["parser_workbench_authoring_failed", "parser_authoring_not_qualified"].includes(value);
+  const httpIssues = authoringFailure && lastAttempt?.stage === "authoring" && lastAttempt.code !== "ok"
+    ? parserHttpGenerationIssues(lastAttempt.code, lastAttempt.issues) : parserHttpGenerationIssues(value);
   const contradictory = value === "parser_match_conditions_contradictory"
     || (["parser_workbench_authoring_failed", "parser_workbench_invalid_rule"].includes(value)
       && lastAttempt?.stage === "rule_validation" && (lastAttempt.code === "parser_match_conditions_contradictory"
@@ -201,6 +211,9 @@ export function parserJobFailure(job, english = false) {
   if (contradictory) {
     message = w("한 로그에서 동시에 만족할 수 없는 시작 조건입니다.", "The starting conditions cannot all be satisfied by one log.");
     action = w("조건 조합을 고쳐야 합니다. 그룹 전체의 공통 구조로 다시 생성하거나 고급 편집에서 수정하세요.", "Correct the condition combination. Regenerate using the group's shared structure or edit it in Advanced edit.");
+  } else if (httpIssues.length) {
+    message = httpIssues.map(issue => issue.message[language]).join(" ");
+    action = httpIssues.map(issue => issue.action[language]).join(" ");
   } else if (["parser_workbench_output_incomplete", "vllm_output_incomplete", "parser_workbench_completion_not_finished", "vllm_completion_not_finished"].includes(value)) {
     message = w("모델이 응답을 끝까지 생성하지 못했습니다.", "The model did not complete its response.");
     action = w("모델의 출력 한도와 종료 사유를 확인한 뒤 다시 요청하세요.", "Check the model output limit and finish reason before requesting again.");

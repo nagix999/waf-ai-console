@@ -1,5 +1,7 @@
 // Fixed-code presentation only. Raw logs, parser expressions and model text
 // never belong in a live progress record.
+import { PARSER_HTTP_GENERATION_ISSUES } from "./parserWorkbench.js";
+
 const ACTIVE = new Set(["pending", "running", "processing"]);
 const TERMINAL = new Set(["completed", "failed", "canceled"]);
 const PHASES = new Set(["pending", "generating", "checking", "correcting", "regrouping", "regenerating", "rechecking", "completed", "partial", "failed"]);
@@ -46,7 +48,8 @@ const CODE_WORDS = {
   parser_framing_capture_unsupported: ["이 추출 방식에서는 선택한 장비 표시를 처리할 수 없습니다.", "This extraction method cannot process the selected device notation."],
   parser_separator_structure_unconfirmed: ["구분 표기에서 요청 구조를 확인하지 못했습니다.", "The separator notation did not establish request structure."],
 };
-const DIAGNOSTIC_CODES = new Set(["ok", "pending", "checking", "unrecorded_error", "parser_rule_qualified", ...Object.keys(CODE_WORDS)]);
+const DIAGNOSTIC_CODES = new Set(["ok", "pending", "checking", "unrecorded_error", "parser_rule_qualified",
+  ...Object.keys(CODE_WORDS), ...Object.keys(PARSER_HTTP_GENERATION_ISSUES)]);
 const WARNING_CODES = new Set(["request_protocol_not_recognized", "headers_terminator_missing",
   "request_line_not_recognized", "request_target_not_recognized", "escaped_line_endings_not_decoded",
   "header_line_not_recognized", "capture_serialization_unverified", "capture_line_endings_ambiguous",
@@ -205,19 +208,24 @@ export function parserAuthoringCaseReasons(item, english = false) {
     : ["failed", "error"].includes(item.extraction_status) ? "extraction"
       : ["failed", "error"].includes(item.recognition_status) ? "recognition" : "source";
   const stageCode = stage => item[`${stage}_code`] || (firstFailure === stage ? item.code : undefined);
+  const stageMessage = stage => {
+    const code = stageCode(stage);
+    return words(PARSER_HTTP_GENERATION_ISSUES[code]?.message || CODE_WORDS[code]);
+  };
   const add = (stage, message) => {
     if (!message || seen.has(message)) return;
     seen.add(message); messages.push(`${stage}: ${message}`);
   };
   if (["not_matched", "error"].includes(item.match_status)) {
-    add(english ? "Matching" : "식별", words(CODE_WORDS[stageCode("match")]));
+    add(english ? "Matching" : "식별", stageMessage("match"));
   }
   if (["failed", "error"].includes(item.extraction_status)) {
     add(english ? "Extraction" : "추출", words(CODE_WORDS[stageCode("extraction")]));
   }
   if (["failed", "error"].includes(item.recognition_status)) {
     const warnings = new Set(Array.isArray(item.warning_codes) ? item.warning_codes : []);
-    const message = warnings.has("escaped_line_endings_not_decoded")
+    const explicit = words(PARSER_HTTP_GENERATION_ISSUES[stageCode("recognition")]?.message);
+    const message = explicit || (warnings.has("escaped_line_endings_not_decoded")
       ? english ? "Stored newline notation was not interpreted." : "문자로 저장된 줄바꿈을 해석하지 못했습니다."
       : warnings.has("request_line_not_recognized")
         ? english ? "The HTTP request line was not found." : "HTTP 요청 시작 줄을 찾지 못했습니다."
@@ -227,7 +235,7 @@ export function parserAuthoringCaseReasons(item, english = false) {
             ? english ? "The HTTP version was not recognized." : "HTTP 버전을 읽지 못했습니다."
             : warnings.has("headers_terminator_missing")
               ? english ? "The boundary between headers and body was not found." : "헤더와 본문의 경계를 찾지 못했습니다."
-              : words(CODE_WORDS[stageCode("recognition")]);
+              : stageMessage("recognition"));
     add(english ? "Structure" : "구조", message);
   }
   if (!messages.length && item.source_valid === false && item.code?.startsWith("parser_source_")) {

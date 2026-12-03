@@ -56,6 +56,24 @@ test("generation diagnostics explain matching and recognition failures together"
   assert.match(result.next, /교정 기회를 모두 사용/);
   assert.match(parserGenerationFailure({ group_attempts: value.group_attempts }, "g1").reason, /HTTP 구조나 본문/);
 });
+test("a current group failure shows specific HTTP generation reasons and their corrective actions", () => {
+  const attempt = { stage: "authoring", code: "parser_authoring_not_qualified", issues: [
+    { field: "match", type: "parser_http_match_too_broad" },
+    { field: "protocol", type: "parser_http_observed_fields_mismatch" },
+    { field: "headers", type: "parser_http_observed_fields_mismatch" },
+  ] };
+  const value = { group_attempts: [{ group_id: "g", stop_reason: "shared_repair_budget_exhausted", attempts: [attempt] }], workflow_summary: {
+    blockers: [{ code: "generation_failed", group_id: "g", failure_kinds: ["matching", "recognition"] }],
+  } };
+  const result = parserGenerationFailure(value, "g");
+  assert.match(result.reason, /식별 조건이 너무 넓어.*원문에 있는 HTTP 필드/);
+  assert.equal(result.reason.match(/원문에 있는 HTTP 필드/g).length, 1);
+  assert.match(result.next, /식별 조건을 좁히세요.*추출 구간이나 구분 표기/);
+  assert.match(result.next, /교정 기회를 모두 사용/);
+  assert.match(parserGenerationFailure(value, "g", true).reason, /too broad.*missed or misread/);
+  value.group_attempts[0].attempts.push({ stage: "authoring", issues: [{ field: "extract", type: "parser_request_not_qualified" }] });
+  assert.doesNotMatch(parserGenerationFailure(value, "g").reason, /너무 넓어|원문에 있는 HTTP 필드/);
+});
 test("unsupported diagnostic text is never echoed as a failure reason", () => {
   const result = parserGenerationFailure({ group_attempts: [{ group_id: "g", attempts: [{ issues: [{ type: "PRIVATE_RAW_PROVIDER_TEXT" }] }] }] }, "g");
   assert.doesNotMatch(result.reason, /PRIVATE_RAW_PROVIDER_TEXT/);

@@ -1,4 +1,4 @@
-import { parserSessionBusy } from "./parserWorkbench.js";
+import { parserHttpGenerationIssues, parserSessionBusy } from "./parserWorkbench.js";
 
 const STATES = {
   groups_unconfirmed: ["로그 그룹 확인 필요", "Confirm log groups", "비슷한 로그끼리 묶였는지 확인한 뒤 파서를 생성하세요.", "Review the groups of similar logs, then generate parsers."],
@@ -120,6 +120,7 @@ const FAILURES = {
 };
 
 export function parserGenerationFailure(session, groupId, english = false) {
+  const language = english ? 1 : 0;
   const record = session?.group_attempts?.find(row => row.group_id === groupId), attempt = record?.attempts?.at(-1);
   const inputLimit = attempt?.code === "parser_workbench_context_limit"
     && attempt.stage === "input_budget" && attempt.operation === "model_input_budget";
@@ -127,12 +128,17 @@ export function parserGenerationFailure(session, groupId, english = false) {
     || attempt?.issues?.some(row => row.type === "parser_match_conditions_contradictory");
   const bundleConflict = attempt?.code === "parser_bundle_regression_failed"
     || attempt?.issues?.some(row => row.type === "parser_bundle_regression_failed");
+  const httpIssues = parserHttpGenerationIssues(attempt?.code, attempt?.issues);
   const issue = attempt?.issues?.find(row => Object.hasOwn(FAILURES, row?.type));
   const blocker = session?.workflow_summary?.blockers?.find(row => row.code === "generation_failed" && (row.group_id === groupId || !row.group_id));
   const failureKinds = blocker?.failure_kinds || (blocker?.failure_kind ? [blocker.failure_kind] : []);
   const kinds = { matching: ["입력과 형식 식별 조건이 맞지 않습니다.", "Matching conditions do not fit the inputs."], extraction: ["선택한 요청 구간을 추출하지 못했습니다.", "The request segment could not be extracted."], recognition: ["추출 구간의 HTTP 구조나 본문을 인식하지 못했습니다.", "HTTP or body content could not be recognized in the extracted segment."], source: ["추출값의 원문 위치를 확인하지 못했습니다.", "Extraction source positions could not be verified."], model_output: ["모델이 사용할 수 있는 형식의 파서를 반환하지 못했습니다.", "The model did not return a usable parser definition."], call_budget: ["이 작업의 모델 호출 한도에 도달했습니다.", "This job reached its model call limit."], execution: ["모델 연결이나 사용 권한 문제로 작업을 끝내지 못했습니다.", "The model job failed because of connection or authorization settings."] };
   const stopReason = record?.stop_reason || blocker?.stop_reason;
   const stopped = stopReason === "shared_repair_budget_exhausted" || stopReason === "call_limit";
+  const stoppedAction = stopped ? english
+    ? "The shared correction budget was exhausted. A separate retry keeps the successful groups."
+    : "이번 작업의 교정 기회를 모두 사용했습니다. 성공한 그룹을 보존하고 이 그룹만 다시 요청할 수 있습니다."
+    : null;
   const group = session?.groups?.find(row => row.group_id === groupId);
   const failedCaseIds = [...new Set(attempt?.failed_sample_ids || [])].filter(id => group?.case_ids?.includes(id));
   const classified = [...new Set(failureKinds)].filter(kind => Object.hasOwn(kinds, kind));
@@ -140,6 +146,7 @@ export function parserGenerationFailure(session, groupId, english = false) {
     : "입력이 모델의 처리 한도를 초과했습니다. 모델 호출은 실행하지 않았습니다."
     : conflictingMatch ? FAILURES.parser_match_conditions_contradictory[english ? 1 : 0]
     : bundleConflict ? FAILURES.parser_bundle_regression_failed[english ? 1 : 0]
+    : httpIssues.length ? httpIssues.map(issue => issue.message[language]).join(" ")
     : classified.length ? classified.map(kind => kinds[kind][english ? 1 : 0]).join(" ") : issue ? FAILURES[issue.type][english ? 1 : 0]
     : english ? "The model request or rule validation did not complete. Inspect the recorded stage before trying again." : "모델 실행이나 규칙 검사를 완료하지 못했습니다. 기록된 실패 단계를 먼저 확인하세요.";
   return { reason, next: inputLimit
@@ -149,8 +156,8 @@ export function parserGenerationFailure(session, groupId, english = false) {
       : "영향받은 로그를 확인하고 이 그룹의 적용 조건이나 추출 구간을 수정한 뒤 다시 검사하세요."
     : conflictingMatch ? english ? "Correct the matching conditions so that they can select the logs in this group. Successful groups are preserved."
       : "이 그룹의 로그를 선택할 수 있도록 식별 조건을 수정하세요. 성공한 그룹은 보존됩니다."
-    : stopped
-    ? english ? "The shared correction budget was exhausted. A separate retry keeps the successful groups." : "이번 작업의 교정 기회를 모두 사용했습니다. 성공한 그룹을 보존하고 이 그룹만 다시 요청할 수 있습니다."
+    : httpIssues.length ? [...httpIssues.map(issue => issue.action[language]), stoppedAction].filter(Boolean).join(" ")
+    : stoppedAction ? stoppedAction
     : classified.includes("execution") ? english ? "Review the selected model profile's connection, permissions and validation state before retrying." : "선택한 모델 프로필의 연결, 권한과 검증 상태를 확인한 뒤 다시 요청하세요."
     : classified.includes("model_output") ? english ? "Inspect output-format diagnostics, then regenerate only this group if needed. Successful groups are preserved." : "기술 기록에서 출력 형식 문제를 확인한 뒤 필요하면 이 그룹만 다시 생성하세요. 성공한 그룹은 보존됩니다."
     : english ? "Compare the failed samples. Split different structures or correct the matching/extraction conditions." : "실패 로그를 비교하세요. 모양이 다르면 그룹을 나누고, 같다면 적용 조건이나 추출 방식을 수정하세요.",

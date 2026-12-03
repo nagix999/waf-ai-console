@@ -1,6 +1,22 @@
 // Pure presentation helpers. Never execute an LLM proposal or a regular expression.
 export const WORKBENCH_FIELDS = ["method", "uri", "protocol", "headers", "query", "body"];
 export const parserSessionBusy = session => (session?.jobs || []).some(job => ["pending", "running", "processing"].includes(job.status));
+export const PARSER_HTTP_GENERATION_ISSUES = {
+  parser_http_match_too_broad: {
+    message: ["식별 조건이 너무 넓어 예상한 HTTP 구조가 없는 로그도 선택했습니다.", "The matching conditions are too broad and selected a log without the expected HTTP structure."],
+    action: ["이 그룹에 공통인 요청 구조를 확인하고 식별 조건을 좁히세요.", "Check the request structure shared by this group and narrow the matching conditions."],
+  },
+  parser_http_observed_fields_mismatch: {
+    message: ["원문에 있는 HTTP 필드 일부를 빠뜨렸거나 다르게 읽었습니다.", "The parser missed or misread some HTTP fields present in the source."],
+    action: ["원문과 추출값을 비교하고 추출 구간이나 구분 표기를 확인하세요.", "Compare the extracted values with the source and check the capture region or separator notation."],
+  },
+};
+
+export function parserHttpGenerationIssues(code, issues) {
+  const codes = new Set([code, ...(Array.isArray(issues) ? issues.map(issue => issue?.type) : [])]);
+  return [...codes].filter(value => typeof value === "string" && Object.hasOwn(PARSER_HTTP_GENERATION_ISSUES, value))
+    .map(value => PARSER_HTTP_GENERATION_ISSUES[value]);
+}
 
 export function codepointSegments(raw, spans = []) {
   const points = Array.from(typeof raw === "string" ? raw : "");

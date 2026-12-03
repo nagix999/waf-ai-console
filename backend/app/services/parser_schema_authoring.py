@@ -1,8 +1,9 @@
-"""Contract 11: narrow provider schemas with frozen contract-10 orchestration.
+"""Versioned provider schemas and HTTP authoring checks.
 
-Only generation changes. The source/recognition checks, vendor pools, call cap,
-human approvals and runtime V3 model are reused without editing old artifacts.
+Contract 11 keeps its original checks. Contract 12 adds source-observed
+quality checks before a new draft can pass. The runtime V3 model is shared.
 """
+import asyncio
 from copy import deepcopy
 from types import SimpleNamespace
 
@@ -22,18 +23,31 @@ from .parser_versions import ParserVersionError
 from .parser_workbench_diagnostics import WorkbenchOutputError, output_error
 
 
+HTTP_QUALITY_POLICY = {"version": "parser-http-authoring-quality-v1"}
+HTTP_QUALITY_INSTRUCTIONS = r"""
+HTTP 요청 줄이 표본 전체에서 확인되면 메서드 토큰, 요청 대상, HTTP 버전 형식과 실제 줄 경계를 식별한다. 메서드 목록과 .*만으로 식별하지 않는다. 특정 경로나 버전 값으로 고정하지 않는다.
+common_http_match.match는 서버가 전체 생성용 원문에서 확인한 식별 조건이며 생성 스키마 형식이다. 같은 수집 형식을 읽는 경우 이 조건을 사용한다. 수집 범위가 다른 입력에 HTTP 필드를 만들지 않는다.
+원문에 있는 메서드, 경로, 쿼리, HTTP 버전, 헤더, 본문을 파서가 읽도록 요청 구간 전체와 framing을 설정한다. #015#012, 문자로 저장된 줄바꿈과 /@/ 등은 위치와 역할이 확인된 원문 표기만 적용하고 본문 안의 같은 값은 보존한다.
+parser_http_match_too_broad는 요청 줄 구조가 다른 로그까지 식별한 경우다. parser_http_observed_fields_mismatch는 issues에 표시된 필드의 추출값이나 원문 위치가 달라진 경우다. 해당 단계만 고치고 개별 필드를 출력 스키마에 추가하지 않는다.
+"""
+
+
 def _mismatch():
     raise ParserVersionError("parser_workbench_frozen_request_mismatch")
 
 
 def validate_request(document, frozen, state, kind):
     from .parser_iterative_contract import validate_request as previous
-    if (type(document.get("rule_contract_version")) is not int or document["rule_contract_version"] != 11
-            or document.get("generation_schema_policy") != GENERATION_SCHEMA_POLICY):
+    version = document.get("rule_contract_version")
+    quality_policy = HTTP_QUALITY_POLICY if version == 12 else None
+    if (type(version) is not int or version not in (11, 12)
+            or document.get("generation_schema_policy") != GENERATION_SCHEMA_POLICY
+            or document.get("http_authoring_quality_policy") != quality_policy):
         _mismatch()
     adapted = deepcopy(document)
     adapted["rule_contract_version"] = 10
     adapted.pop("generation_schema_policy", None)
+    adapted.pop("http_authoring_quality_policy", None)
     previous(adapted, frozen, state, kind)
 
 
@@ -91,6 +105,7 @@ class SchemaAuthoring(IterativeAuthoring):
     def __init__(self, *args, **kwargs):
         self._fresh_pending = set()
         self._audit_pending = set()
+        self._http_quality_cache = {}
         super().__init__(*args, **kwargs)
         if self.document.get("generation_schema_policy") != GENERATION_SCHEMA_POLICY:
             _mismatch()
@@ -100,6 +115,11 @@ class SchemaAuthoring(IterativeAuthoring):
         if resumed and self.progress.get("generation_schema_policy") != GENERATION_SCHEMA_POLICY:
             _mismatch()
         self.progress["generation_schema_policy"] = deepcopy(GENERATION_SCHEMA_POLICY)
+        quality_policy = self.document.get("http_authoring_quality_policy")
+        if resumed and self.progress.get("http_authoring_quality_policy") != quality_policy:
+            _mismatch()
+        if quality_policy:
+            self.progress["http_authoring_quality_policy"] = deepcopy(quality_policy)
         for identifier, record in self.attempts.items():
             group = self.groups.get(identifier)
             # A removed parent's received outputs remain audit history. Its
@@ -118,6 +138,44 @@ class SchemaAuthoring(IterativeAuthoring):
             return [self.samples[self.aliases[value]] for value in group["case_ids"]]
         except (KeyError, TypeError):
             _mismatch()
+
+    async def _http_quality_for(self, group, samples):
+        from .parser_http_authoring_quality import build_http_authoring_quality
+
+        identifier = group["group_id"]
+        key = (identifier, tuple(group["case_ids"]))
+        if key not in self._http_quality_cache:
+            # Recover the pre-authoring scope/framing even after a model retry
+            # or a worker restart. Retained subsets keep their original scope.
+            origin = self.originals.get(identifier) or next((child
+                for plan in self.progress["regroup_history"] for child in plan["children"]
+                if child["group_id"] == identifier), group)
+            observation_group = {**origin, "case_ids": group["case_ids"]}
+            self._http_quality_cache[key] = await asyncio.to_thread(
+                build_http_authoring_quality, samples, observation_group)
+            self.check()
+        return self._http_quality_cache[key]
+
+    async def _inspection_checks(self, group, samples):
+        if not self.document.get("http_authoring_quality_policy"):
+            return None
+        from .parser_http_authoring_quality import check_http_field_quality, check_regex_match_quality
+
+        quality = await self._http_quality_for(group, samples)
+        if quality is None:
+            return None
+        broad_match = check_regex_match_quality(group["rule"], quality)
+
+        def check_sample(sample, diagnostic):
+            issues = check_http_field_quality(sample["case_id"], diagnostic, quality)
+            if issues:
+                diagnostic["recognition"].update(status="failed", code=issues[0]["type"])
+            if broad_match and diagnostic["match"]["status"] == "matched":
+                diagnostic["match"].update(status="error", code=broad_match[0]["type"])
+                issues = [*broad_match, *issues]
+            return issues
+
+        return check_sample
 
     def persist(self):
         # The old author() adds its V3 checkpoint after our provider call. Bind
@@ -151,6 +209,15 @@ class SchemaAuthoring(IterativeAuthoring):
         descriptor = schema_descriptor(generation_profile(samples))
         output_model = MODELS[descriptor["profile"]]
         guide = instructions + GENERATION_INSTRUCTIONS
+        if self.document.get("http_authoring_quality_policy"):
+            guide += HTTP_QUALITY_INSTRUCTIONS
+            quality = await self._http_quality_for(group, samples)
+            if quality is not None and quality.match_hint:
+                hint = quality.match_hint
+                condition, = hint["match"]["all"]
+                if condition["kind"] == "regex_match":
+                    hint = {**hint, "match": condition}
+                inputs = {**inputs, "common_http_match": hint}
         value = None
         try:
             value = await super().call({**inputs, "generation_schema": descriptor}, guide,
@@ -230,7 +297,8 @@ def prepare_application(session, state, result, job, crypto):
     frozen, _ = common.documents(session, crypto)
     validate_request(request, frozen, state, job.kind)
     if (result.get("request_hash") != common.digest(request)
-            or result.get("generation_schema_policy") != GENERATION_SCHEMA_POLICY):
+            or result.get("generation_schema_policy") != GENERATION_SCHEMA_POLICY
+            or result.get("http_authoring_quality_policy") != request.get("http_authoring_quality_policy")):
         _mismatch()
     samples = {request["case_map"][value["case_id"]]: value for value in request["samples"]}
     for record in result.get("group_attempts", []):
@@ -259,10 +327,11 @@ def prepare_application(session, state, result, job, crypto):
             _mismatch()
     # Validation-only copies let the byte-frozen 10 partition/source/approval
     # checker run unchanged. Neither DB ciphertext nor the actual 11 hash is
-    # replaced. The caller stores the real 11 result with all wire provenance.
+    # replaced. The caller stores the real result with all wire provenance.
     adapted_request, adapted_result = deepcopy(request), deepcopy(result)
     adapted_request["rule_contract_version"] = 10
     adapted_request.pop("generation_schema_policy", None)
+    adapted_request.pop("http_authoring_quality_policy", None)
     adapted_result["request_hash"] = common.digest(adapted_request)
     proxy = SimpleNamespace(id=job.id, kind=job.kind,
         request_ciphertext=crypto.encrypt_text(common.canonical(adapted_request)))

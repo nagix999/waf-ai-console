@@ -37,6 +37,22 @@ test("authoring condition contradictions are explicit and an older correction do
   assert.match(parserJobFailure(current).message, /끝까지 생성하지/);
 });
 
+test("job diagnostics keep fixed HTTP issue fields and explain the latest authoring failures", () => {
+  const issues = [{ field: "match", type: "parser_http_match_too_broad" },
+    ...["method", "uri", "query", "protocol", "headers", "body"].map(field => ({ field, type: "parser_http_observed_fields_mismatch" }))];
+  const attempts = [{ stage: "authoring", code: "parser_authoring_not_qualified", issues: [
+    ...issues, { field: "PRIVATE", type: "PRIVATE_ERROR" },
+  ] }];
+  const current = job(1, "failed", { error_code: "parser_workbench_authoring_failed", summary: { diagnostics: { attempts } } });
+  assert.deepEqual(parserJobDiagnostics(current).attempts[0].issues, [...issues, { field: "<unknown>", type: "validation_error" }]);
+  assert.match(parserJobFailure(current).message, /식별 조건이 너무 넓어.*원문에 있는 HTTP 필드/);
+  assert.match(parserJobFailure(current, true).action, /narrow the matching conditions.*Compare the extracted values/);
+  assert.match(parserJobFailure(job(2, "failed", { error_code: "parser_http_observed_fields_mismatch" })).message, /원문에 있는 HTTP 필드/);
+  current.error_code = "parser_workbench_output_incomplete";
+  attempts.push({ stage: "response", code: "parser_workbench_output_incomplete" });
+  assert.doesNotMatch(parserJobFailure(current).message, /너무 넓어|원문에 있는 HTTP 필드/);
+});
+
 for (const status of ["completed", "pending", "running", "processing"]) {
   test(`a latest ${status} job supersedes an earlier failure without altering history`, () => {
     const jobs = [job(1), job(2, status)], before = JSON.stringify(jobs);
@@ -417,4 +433,14 @@ test("a matched format with extraction errors does not blame the matching condit
   assert.match(html, /확인한 입력 20개 중 20개 일치/);
   assert.match(html, /추출 설정을 확인하세요/);
   assert.doesNotMatch(html, /형식 식별 조건이 입력과 맞지|입력별로 달라지는 URI/);
+});
+
+test("all sampled logs may match a condition that admits the wrong structures", () => {
+  const Details = load("ParserWorkbenchJobDetails");
+  const row = authoringJob({ issues: [{ field: "match", type: "parser_http_match_too_broad" }],
+    match_coverage: coverage({ conditions: [{ ...coverage().conditions[0], matched_count: 20 }] }) });
+  const html = renderToStaticMarkup(createElement(Details, { job: row }));
+  assert.match(html, /확인한 입력 20개 중 20개 일치/);
+  assert.match(html, /HTTP 구조가 다른 로그도 일치로 집계/);
+  assert.doesNotMatch(html, /추출 설정을 확인하세요/);
 });

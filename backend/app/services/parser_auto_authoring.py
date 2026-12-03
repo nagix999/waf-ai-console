@@ -43,7 +43,8 @@ _STRUCTURAL_FAILURES = frozenset({"parser_rule_not_matched", "parser_request_not
     "parser_json_value_mismatch", "parser_marker_missing", "parser_marker_ambiguous",
     "parser_regex_no_match", "parser_extraction_empty", "parser_extraction_not_string",
     "parser_terminal_marker_missing", "parser_capture_layout_unrecognized",
-    "parser_capture_layout_ambiguous", "parser_separator_structure_unconfirmed"})
+    "parser_capture_layout_ambiguous", "parser_separator_structure_unconfirmed",
+    "parser_http_observed_fields_mismatch"})
 
 
 def _http_head_separator(content):
@@ -310,6 +311,9 @@ class AutoAuthoring:
             record.pop("_feedback", None)
         record["attempts"].append(detail)
 
+    async def _inspection_checks(self, group, samples):
+        return None
+
     async def inspect(self, group, samples, *, phase="checking"):
         from .parser_match_diagnostics import diagnose_rule_match, summarize_rule_match
         envelope = validate_bundle(service._bundle([group], validate=False))["rules"][0]
@@ -317,6 +321,7 @@ class AutoAuthoring:
         match_definition = {**{key: proposal[key] for key in (
             "name", "match", "extract", "capture", "reason_ko", "limitations_ko")},
             "schema_version": "parser-rule-proposal-v1"}
+        check_sample = await self._inspection_checks(group, samples)
         rows, issues, failed, case_checks, match_checks = [], [], [], [], []
         self.state["authoring_results"].pop(group["group_id"], None)
         self.state["authoring_result_hashes"].pop(group["group_id"], None)
@@ -326,6 +331,7 @@ class AutoAuthoring:
         for index, sample in enumerate(samples):
             self.check()
             diagnostic = inspect_rule(sample["raw_payload"], envelope, waf_vendor=sample["waf_vendor"])
+            extra_issues = check_sample(sample, diagnostic) if check_sample else []
             row = case_result(sample, diagnostic, self.document["case_map"])
             rows.append(row)
             pending[index] = row
@@ -339,10 +345,13 @@ class AutoAuthoring:
                                 for item in diagnose_rule_match(sample["raw_payload"], match_definition))
                     except Exception:
                         pass
+                extra_codes = {item["type"] for item in extra_issues}
                 for field in ("match", "extraction", "recognition"):
                     detail = diagnostic[field]
-                    item = {"field": field, "type": detail["code"]}
-                    if detail["status"] in {"not_matched", "error", "failed"} and item not in issues and len(issues) < 12:
+                    if detail["status"] in {"not_matched", "error", "failed"} and detail["code"] not in extra_codes:
+                        extra_issues.append({"field": field, "type": detail["code"]})
+                for item in extra_issues:
+                    if item not in issues and len(issues) < 12:
                         issues.append(item)
             if (index + 1) % 5 == 0 or time.monotonic() - checkpoint >= 0.25:
                 self.live(phase, group, pending)

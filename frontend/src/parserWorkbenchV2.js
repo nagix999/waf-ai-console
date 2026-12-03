@@ -1,5 +1,5 @@
 // Presentation only. Never infer collection scope, run rules, or strip payload text here.
-import { verifiedParserSpans } from "./parserWorkbench.js";
+import { PARSER_HTTP_GENERATION_ISSUES, verifiedParserSpans } from "./parserWorkbench.js";
 export const NORMALIZATION_FIELDS = {
   method: ["메서드", "Method"], uri: ["요청 경로", "Request path"], protocol: ["HTTP 버전", "HTTP version"],
   headers: ["헤더", "Headers"], query: ["쿼리", "Query"], body: ["본문", "Body"],
@@ -117,5 +117,6 @@ export function fixedRuleFailure(code, english = false) {
     parser_regex_ambiguous: ["정규식 추출 구간이 여러 개임", "The regex matches multiple extraction regions"],
     ok: ["통과", "Passed"],
   };
-  return words[code]?.[english ? 1 : 0] || (english ? "See the technical record" : "기술 기록에서 확인");
+  return (PARSER_HTTP_GENERATION_ISSUES[code]?.message || words[code])?.[english ? 1 : 0]
+    || (english ? "See the technical record" : "기술 기록에서 확인");
 }

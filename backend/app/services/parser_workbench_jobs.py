@@ -260,6 +260,8 @@ def _correction_payload(profile, payload, instructions, failure=None):
             # room, or fail a request solely because hints do not fit.
             if "format_observations" in value:
                 value.pop("format_observations")
+            elif "common_http_match" in value:
+                value.pop("common_http_match")
             elif len(checks) > 1:
                 feedback["match_checks"] = checks[:max(1, len(checks) // 2)]
                 feedback["match_checks_omitted"] = True

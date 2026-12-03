@@ -143,6 +143,24 @@ test("independent matching and recognition reasons remain visible without exposi
   assert.doesNotMatch(JSON.stringify(value), /PRIVATE/);
 });
 
+test("HTTP draft diagnostics distinguish broad matching from fields missed in the source", () => {
+  const failed = { ...record().cases[1], match_status: "error", match_code: "parser_http_match_too_broad",
+    recognition_code: "parser_http_observed_fields_mismatch", warning_codes: ["request_protocol_not_recognized"] };
+  const progress = record({ cases: [record().cases[0], failed] });
+  const value = safeParserAuthoringProgress(progress, cases);
+  assert.equal(value.cases[1].match_code, failed.match_code);
+  assert.equal(value.cases[1].recognition_code, failed.recognition_code);
+  assert.deepEqual(parserAuthoringCaseReasons(value.cases[1]), [
+    "식별: 식별 조건이 너무 넓어 예상한 HTTP 구조가 없는 로그도 선택했습니다.",
+    "구조: 원문에 있는 HTTP 필드 일부를 빠뜨렸거나 다르게 읽었습니다.",
+  ]);
+  assert.match(parserAuthoringCaseReasons(value.cases[1], true).join(" "), /Matching: .*too broad.*Structure: .*missed or misread/);
+  const html = renderToStaticMarkup(createElement(component(), { session: session(progress), open: true }));
+  assert.match(html, /예상한 HTTP 구조가 없는 로그/);
+  assert.match(html, /원문에 있는 HTTP 필드/);
+  assert.doesNotMatch(html, /parser_http_/);
+});
+
 test("advisory warnings do not label a qualified capture as failed", () => {
   const successful = { ...record().cases[0], warning_codes: ["request_protocol_not_recognized",
     "headers_terminator_missing", "capture_http_partial"] };

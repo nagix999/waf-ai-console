@@ -22,6 +22,23 @@ pytestmark = pytest.mark.usefixtures("registered_vllm_target")
 
 
 @pytest.fixture(autouse=True)
+def queued_schema_contract(monkeypatch):
+    """Exercise the same frozen contract 11 after the default advances."""
+    enqueue_job = jobs.enqueue_job
+
+    def historical(db, crypto, identifier, payload, actor, kind):
+        row = enqueue_job(db, crypto, identifier, payload, actor, kind)
+        if kind == "rule_generation":
+            document = common._decrypt(crypto, row.request_ciphertext)
+            document["rule_contract_version"] = 11
+            document.pop("http_authoring_quality_policy", None)
+            row.request_ciphertext = crypto.encrypt_text(common.canonical(document))
+        return row
+
+    monkeypatch.setattr(jobs, "enqueue_job", historical)
+
+
+@pytest.fixture(autouse=True)
 def deterministic_budget(monkeypatch):
     from app.services import parser_rule_engine, parser_authoring_guidance
     class Budget:
@@ -65,6 +82,8 @@ def test_actual_provider_wire_is_narrow_and_final_candidate_provenance_is_separa
         assert '"all":' not in encoded and '"any":' not in encoded
     sent = calls[0]["document"]
     assert sent["samples"] == request["samples"]
+    assert "common_http_match" not in sent
+    assert authoring.HTTP_QUALITY_INSTRUCTIONS.strip() not in calls[0]["body"]["messages"][0]["content"]
     assert all(case["case_id"] not in json.dumps(sent) for case in frozen["cases"] if case["role"] == "holdout")
     entry = result["group_attempts"][0]["attempts"][-1]
     assert entry["model_proposal"] == value

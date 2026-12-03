@@ -50,7 +50,9 @@ function MatchDiagnostics({ job, english }) {
       : summary.mode === "any"
         ? w("하나 이상의 식별 조건이 맞으면 형식이 선택됩니다. 개별 조건의 결과는 HTTP 추출 성공 여부와 다릅니다.", "At least one condition must match to select this format. Individual condition results do not indicate HTTP extraction success.")
         : w("개별 조건 검사이며, 형식 선택이나 HTTP 추출의 전체 성공률이 아닙니다.", "These are individual condition checks, not overall format selection or HTTP extraction success rates.")}</p>
-    <p>{summary.has_match_failure
+    <p>{summary.match_too_broad
+      ? w("조건이 너무 넓으면 HTTP 구조가 다른 로그도 일치로 집계될 수 있습니다.", "Overly broad conditions may count logs with a different HTTP structure as matches.")
+      : summary.has_match_failure
       ? w("입력별로 달라지는 URI나 헤더 값이 식별 조건에 들어갔는지 확인하세요. 포장 구조가 다른 입력은 형식을 나누세요.", "Check whether changing URI or header values were used as format conditions. Split inputs with different wrapper structures into separate formats.")
       : w("식별 조건과 별개로 HTTP 요청 구간의 추출이나 원문 위치 확인에 실패할 수 있습니다. 추출 설정을 확인하세요.", "HTTP extraction or source mapping can fail separately from format matching. Review the extraction settings.")}</p>
   </section>;

@@ -269,7 +269,7 @@ def legacy_parser_authoring_contracts(monkeypatch):
     def historical(db, crypto, identifier, payload, actor, kind):
         row = enqueue(db, crypto, identifier, payload, actor, kind)
         document = common._decrypt(crypto, row.request_ciphertext)
-        if kind != "rule_generation" or document.get("rule_contract_version") not in (7, 8, 9, 10, 11):
+        if kind != "rule_generation" or document.get("rule_contract_version") not in (7, 8, 9, 10, 11, 12):
             return row
         automatic = document.get("auto_regroup_failed") is True
         document["rule_contract_version"] = 6 if automatic else 5
@@ -278,6 +278,7 @@ def legacy_parser_authoring_contracts(monkeypatch):
         document.pop("match_repair_policy", None)
         for key in ("authoring_strategy_policy", "iterative_authoring_policy", "retained_groups", "validation_selected_group_ids", "generation_schema_policy"):
             document.pop(key, None)
+        document.pop("http_authoring_quality_policy", None)
         if automatic:
             from app.services.parser_auto_authoring import POLICY
             document["automatic_regroup_policy"] = dict(POLICY)
@@ -305,10 +306,11 @@ def legacy_parser_code_first_contract(monkeypatch):
     def historical(db, crypto, identifier, payload, actor, kind):
         row = enqueue(db, crypto, identifier, payload, actor, kind)
         document = common._decrypt(crypto, row.request_ciphertext)
-        if kind == "rule_generation" and document.get("rule_contract_version") in (10, 11):
+        if kind == "rule_generation" and document.get("rule_contract_version") in (10, 11, 12):
             document["rule_contract_version"] = 9
             for key in ("authoring_strategy_policy", "iterative_authoring_policy", "retained_groups", "validation_selected_group_ids", "generation_schema_policy"):
                 document.pop(key, None)
+            document.pop("http_authoring_quality_policy", None)
             automatic = document["auto_regroup_failed"]
             document["automatic_regroup_policy"] = dict(POLICY) if automatic else None
             row.request_ciphertext = crypto.encrypt_text(common.canonical(document))
@@ -319,15 +321,16 @@ def legacy_parser_code_first_contract(monkeypatch):
 
 @pytest.fixture
 def legacy_parser_iterative_contract(monkeypatch):
-    """Exercise byte-frozen contract 10 after new requests move to schema 11."""
+    """Exercise frozen contract 10 after new requests advance."""
     from app.services import parser_workbench as common, parser_workbench_jobs_v2 as jobs
     enqueue = jobs.enqueue_job
     def historical(db, crypto, identifier, payload, actor, kind):
         row = enqueue(db, crypto, identifier, payload, actor, kind)
         document = common._decrypt(crypto, row.request_ciphertext)
-        if kind == "rule_generation" and document.get("rule_contract_version") == 11:
+        if kind == "rule_generation" and document.get("rule_contract_version") in (11, 12):
             document["rule_contract_version"] = 10
             document.pop("generation_schema_policy", None)
+            document.pop("http_authoring_quality_policy", None)
             row.request_ciphertext = crypto.encrypt_text(common.canonical(document))
         return row
     monkeypatch.setattr(jobs, "enqueue_job", historical)
