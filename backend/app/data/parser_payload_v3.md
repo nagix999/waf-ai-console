@@ -2,7 +2,7 @@
 
 ## Code parser comparison
 
-Parser Management compares HTTP v3, v4 and v5 on the same log using local code.
+Parser Management compares bundled HTTP parser versions on the same log using local code.
 Choose a pasted log, an Evaluation Dataset version or an accepted case from
 a Test. `POST /api/v1/admin/parser-workbench/compare-code/dataset` compares the
 full saved membership of a dataset version (up to 5,000 items). It returns each
@@ -17,6 +17,16 @@ parser reads the headers and starts the body only when it finds the blank
 separator. Unconfirmed framing leaves the result partial. Body text and source
 positions remain in the original log's coordinates. HTTP v5 is a standalone
 candidate that can be registered and selected for an Official Test.
+
+HTTP v6 adds `body_status` to distinguish `present`, `absent` and
+`unrecognized`. A fully read header block that ends at the capture boundary
+with no positive body declaration can have an absent body even if the log
+omits the blank separator. A confirmed body region containing only `/@/` or
+`" /@/` is recorded as empty if the headers do not declare a body. Source text
+and the range of the excluded marker remain available. The rule preserves
+the marker inside a longer body and keeps declared-but-missing body data
+unrecognized. An absent body refers to the capture and does not establish
+whether the live request was fully collected.
 
 ## Versioned scope
 

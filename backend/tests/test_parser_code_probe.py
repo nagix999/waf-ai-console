@@ -15,6 +15,7 @@ DATASET_COMPARE = COMPARE + "/dataset"
 CATALOG = PREFIX + "/code-parsers"
 V3 = "generic-http-v3"
 V5 = "generic-http-v5"
+V6 = "generic-http-v6"
 
 
 def test_local_comparison_is_admin_only_and_does_not_create_jobs(client, service_headers):
@@ -29,7 +30,7 @@ def test_local_comparison_is_admin_only_and_does_not_create_jobs(client, service
     response = client.get(CATALOG)
     assert response.status_code == 200 and response.headers["cache-control"] == "no-store"
     catalog = response.json()
-    assert [item["engine_version"] for item in catalog["items"]] == [V3, "generic-http-v4", V5]
+    assert [item["engine_version"] for item in catalog["items"]] == [V3, "generic-http-v4", V5, V6]
     assert catalog["items"][-1]["version_id"] is None
     assert catalog["limits"]["source_bytes"] == MAX_SOURCE_BYTES
 
@@ -83,9 +84,24 @@ def test_empty_body_is_distinct_from_unread_body(client):
     result = response.json()
     before, after = [row["parsed"] for row in result["results"]]
     assert before["body"] == after["body"] == ""
+    assert (before["body_status"], after["body_status"]) == ("unrecognized", "absent")
     assert "body" not in before["raw_source_spans"]
     assert after["raw_source_spans"]["body"] == [[len(raw), len(raw)]]
     assert "body" in result["changed_fields"]
+
+
+def test_v6_body_correction_compares_with_the_original_capture(client):
+    login(client)
+    head = "GET /catalog?q=1 HTTP/1.1#015#12Host: example.invalid"
+    for suffix, previous in [("", "unrecognized"), ('#015#12#015#12" /@/', "present")]:
+        raw = head + suffix
+        response = client.post(COMPARE, json={"engine_versions": [V5, V6], "raw_payload": raw})
+        assert response.status_code == 200, response.text
+        result = response.json()
+        before, after = [row["parsed"] for row in result["results"]]
+        assert result["raw_payload"] == raw and "body" in result["changed_fields"]
+        assert (before["body_status"], after["body_status"]) == (previous, "absent")
+        assert after["body"] == ""
 
 
 def test_dataset_comparison_checks_exact_membership_and_audits_source(client):

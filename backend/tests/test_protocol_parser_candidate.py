@@ -8,13 +8,14 @@ import pytest
 from app.models import Analysis
 from app.result_contracts import validate_new_result
 from app.services import parser_rule_versions_v4, parser_rule_versions_v5
-from app.services.parser_engine import PROTOCOL_ENGINE, SERIALIZED_HTTP_ENGINE
+from app.services.parser_engine import BODY_AWARE_HTTP_ENGINE, PROTOCOL_ENGINE, SERIALIZED_HTTP_ENGINE
 from app.services.parser_management import parse_version_payload
 from app.services.parser_rule_versions_v5 import RULE_ENGINE_VERSION
 from app.services.parser_versions import (
     BASELINE_ID,
     activate_parser_version,
     apply_parser_snapshot,
+    engine_artifact_hash,
     get_version,
     parser_metadata,
     pin_parser,
@@ -44,6 +45,7 @@ def save_protocol_candidate(client, engine=PROTOCOL_ENGINE):
 @pytest.mark.parametrize(("engine", "status", "headers", "body"), [
     (PROTOCOL_ENGINE, "partial", {}, ""),
     (SERIALIZED_HTTP_ENGINE, "success", {"host": ["example.test"]}, "quantity=2"),
+    (BODY_AWARE_HTTP_ENGINE, "success", {"host": ["example.test"]}, "quantity=2"),
 ])
 def test_protocol_candidate_runs_pinned_and_requires_both_reviews(client, event_payload, candidate, engine, status, headers, body):
     created = save_protocol_candidate(client, engine)
@@ -229,10 +231,14 @@ def test_production_snapshot_uses_its_pinned_fallback_on_unsuitable_vendor_rules
                 assert rejected["reason_code"] == "parser_request_not_qualified"
 
 
-@pytest.mark.parametrize("engine", [PROTOCOL_ENGINE, SERIALIZED_HTTP_ENGINE])
+@pytest.mark.parametrize("engine", [PROTOCOL_ENGINE, SERIALIZED_HTTP_ENGINE, BODY_AWARE_HTTP_ENGINE])
 def test_protocol_candidate_uses_only_fixed_options(client, engine):
     login(client)
     response = client.post(PREFIX, json={"name": "Unexpected capture options",
         "engine_version": engine, "options": {"line_endings": "escaped_crlf"}})
     assert response.status_code == 422
     assert response.json()["detail"] == "parser_definition_invalid"
+
+
+def test_http_v5_keeps_its_saved_artifact_identity():
+    assert engine_artifact_hash(SERIALIZED_HTTP_ENGINE) == "1a9cf81b9668c9220734fe526faca370ceb2d128b6356085565fe519510cafd7"

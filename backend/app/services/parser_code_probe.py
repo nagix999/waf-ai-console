@@ -6,12 +6,13 @@ from sqlalchemy import case, func, select
 
 from ..models import Analysis, ParserConfiguration, ParserVersion, TestRunItem, ValidationDatasetItem
 from . import parser_workbench as workbench
+from .http_parser_v6 import observed_body_status
 from .parser_engine import DEFAULT_OPTIONS, parse_capture_payload, valid_source_spans
 from .parser_management import COMPARISON_FIELDS, MAX_SOURCE_BYTES, audit, selected_sources
 from .parser_versions import ParserVersionError, get_version
 from .test_runs import MAX_TEST_ITEMS
 
-CodeEngine = Literal["generic-http-v3", "generic-http-v4", "generic-http-v5"]
+CodeEngine = Literal["generic-http-v3", "generic-http-v4", "generic-http-v5", "generic-http-v6"]
 CODE_ENGINES = get_args(CodeEngine)
 # A JSON string may escape each byte as a six-character Unicode sequence.
 MAX_REQUEST_BYTES = MAX_SOURCE_BYTES * 6 + 4096
@@ -145,14 +146,14 @@ def compare(db, crypto, payload, actor):
     results = []
     for engine in payload.engine_versions:
         parsed = parse_capture_payload(raw, engine, DEFAULT_OPTIONS)
+        if "body_status" not in parsed:
+            parsed["body_status"] = observed_body_status(parsed)
         results.append({"engine_version": engine, "parsed": parsed,
                         "valid_source_spans": valid_source_spans(raw, parsed)})
     first = results[0]["parsed"]
     changed = [field for field in COMPARISON_FIELDS
                if any(first.get(field) != other["parsed"].get(field) for other in results[1:])]
-    body_observed = bool(first["raw_source_spans"].get("body"))
-    if "body" not in changed and any(bool(row["parsed"]["raw_source_spans"].get("body")) != body_observed
-                                     for row in results[1:]):
+    if "body" not in changed and any(row["parsed"]["body_status"] != first["body_status"] for row in results[1:]):
         changed.append("body")
     audit(db, actor, "compare_code_parsers", source["case_id"] if source else "manual", "parser_workbench")
     return {"raw_payload": raw, "source_bytes": size, "source": source, "results": results, "changed_fields": changed}

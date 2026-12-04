@@ -1,6 +1,6 @@
 """Admin-only parser versions, local diagnostics and internal suggestions."""
 from contextlib import contextmanager
-from typing import Annotated
+from typing import Annotated, get_args
 
 from fastapi import APIRouter, Depends, HTTPException, Query, Request
 from sqlalchemy import func, select
@@ -9,7 +9,7 @@ from sqlalchemy.orm import Session, load_only
 
 from ..database import get_db
 from ..models import ParserJob, ParserVersion
-from ..parser_schemas import (ParserComparisonCreate, ParserComparisonReview, ParserOptions,
+from ..parser_schemas import (BundledParserEngine, ParserComparisonCreate, ParserComparisonReview, ParserOptions,
                               ParserSuggestionCreate, ParserVersionCreate)
 from ..security import Principal, require_scope
 from ..services.parser_jobs import enqueue_suggestion
@@ -47,7 +47,7 @@ def list_versions(request: Request, db: DbSession, principal: Admin):
         result = {"items": [version_summary(row) for row in rows], "active_version_id": state.active_version_id,
             "active_version": version_summary(active), "total": total, "recent_limit": 200, "limited": total > len(rows),
             "revision": state.revision,
-            "engines": ["generic-http-v3", "generic-http-v4", "generic-http-v5", "http-capture-v1", "http-capture-v2"],
+            "engines": list(get_args(BundledParserEngine)),
             "option_schema": ParserOptions.model_json_schema(),
             "limits": {"comparison_cases": 100, "suggestion_cases": 20, "source_bytes": 65536, "total_source_bytes": 524288},
             "activation_requires_production_review": True}

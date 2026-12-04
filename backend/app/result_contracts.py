@@ -184,7 +184,7 @@ class EditorMetadata(StrictContract):
 class ParserMetadata(StrictContract):
     version_id: str = Field(min_length=1, max_length=36)
     engine_version: Literal[
-        "generic-http-v3", "generic-http-v4", "generic-http-v5", "http-capture-v1", "http-capture-v2",
+        "generic-http-v3", "generic-http-v4", "generic-http-v5", "generic-http-v6", "http-capture-v1", "http-capture-v2",
         "vendor-http-v2", "vendor-payload-v3", "vendor-payload-v4", "vendor-payload-v5",
     ]
     content_hash: str = Field(pattern=r"^[0-9a-f]{64}$")

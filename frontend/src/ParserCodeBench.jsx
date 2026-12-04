@@ -63,9 +63,14 @@ function Comparison({ data, selected, onSelect, w }) {
       </th>)}</tr></thead><tbody>{FIELDS.map(([field, ko, en]) => <tr key={field} data-changed={data.changed_fields?.includes(field)}>
         <th scope="row">{w(ko, en)}{data.changed_fields?.includes(field) && <small>{w("차이", "Differs")}</small>}</th>
         {data.results.map(result => {
-          const value = fieldText(result.parsed, field);
+          const bodyStatus = field === "body" ? result.parsed.body_status : null;
+          const value = bodyStatus === "absent" || bodyStatus === "unrecognized" ? "" : fieldText(result.parsed, field);
           const active = selected?.field === field && selected?.engine === result.engine_version;
-          const empty = field === "body" ? fieldSpans(result, field).length > 0 ? w("빈 본문", "Empty body") : w("미인식", "Unread") : "—";
+          let empty = "—";
+          if (field === "body" && !value) {
+            const absent = bodyStatus === "absent" || (bodyStatus == null && fieldSpans(result, field).length > 0);
+            empty = absent ? w("본문 없음", "No body") : w("미인식", "Unread");
+          }
           return <td key={result.engine_version} data-active={active}>{value ? <button className="parser-code-value" type="button"
             aria-pressed={active} aria-label={`${engineLabel(result.engine_version)} ${w(ko, en)}`}
             onClick={() => onSelect(field, result.engine_version)}>{value}</button> : empty}</td>;
@@ -92,7 +97,7 @@ function Comparison({ data, selected, onSelect, w }) {
 export default function ParserCodeBench({ onReview }) {
   const { locale } = useConsolePreferences(), w = (ko, en) => locale === "en" ? en : ko;
   const [catalog, setCatalog] = useState(null), [catalogError, setCatalogError] = useState(false), [attempt, setAttempt] = useState(0);
-  const [base, setBase] = useState("generic-http-v4"), [candidate, setCandidate] = useState("generic-http-v5");
+  const [base, setBase] = useState("generic-http-v5"), [candidate, setCandidate] = useState("generic-http-v6");
   const [kind, setKind] = useState("manual"), [raw, setRaw] = useState(""), [sourceId, setSourceId] = useState("");
   const [sources, setSources] = useState(null), [logs, setLogs] = useState(null), [offset, setOffset] = useState(0), [caseId, setCaseId] = useState("");
   const [sourceError, setSourceError] = useState(false), [sourceAttempt, setSourceAttempt] = useState(0);

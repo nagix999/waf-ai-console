@@ -8,6 +8,11 @@ from typing import Literal
 from pydantic import BaseModel, ConfigDict, Field, StrictBool, field_validator, model_serializer, model_validator
 
 
+BundledParserEngine = Literal[
+    "generic-http-v3", "generic-http-v4", "generic-http-v5", "generic-http-v6", "http-capture-v1", "http-capture-v2",
+]
+
+
 class ParserSuggestionOptions(BaseModel):
     """The model may suggest format flags, never routing or vendor rules."""
     model_config = ConfigDict(extra="forbid")
@@ -62,9 +67,7 @@ class ParserVersionCreate(BaseModel):
     model_config = ConfigDict(extra="forbid", str_strip_whitespace=True)
     name: str = Field(min_length=1, max_length=120)
     description: str = Field(default="", max_length=2000)
-    engine_version: Literal[
-        "generic-http-v3", "generic-http-v4", "generic-http-v5", "http-capture-v1", "http-capture-v2",
-    ] = "http-capture-v1"
+    engine_version: BundledParserEngine = "http-capture-v1"
     options: ParserOptions = Field(default_factory=ParserOptions)
     parent_id: str | None = Field(default=None, min_length=1, max_length=36)
 

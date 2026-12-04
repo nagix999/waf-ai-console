@@ -11,8 +11,8 @@ const root = fileURLToPath(new URL("..", import.meta.url));
 const output = mkdtempSync(join(tmpdir(), "waf-parser-code-bench-"));
 const assets = join(output, "dist");
 const base = "/api/v1/admin/parser-workbench";
-const baseline = "generic-http-v4";
-const candidate = "generic-http-v5";
+const baseline = "generic-http-v5";
+const candidate = "generic-http-v6";
 const candidateId = "00000680-1111-4111-8111-111111111111";
 const datasetId = "00000681-1111-4111-8111-111111111111";
 const caseId = "00000682-1111-4111-8111-111111111111";
@@ -26,6 +26,9 @@ const requestLine = "POST /health?item=1 HTTP/1.1";
 const header = "Host: example.test";
 const body = "본문 /@/ 값";
 const raw = [requestLine, header, "", body].join("#015#12");
+const endMarker = '" /@/';
+const emptyBodyRaw = [requestLine, header, "", endMarker].join("#015#12");
+const emptyBodyDatasetRaw = ["GET /health?item=1 HTTP/1.1", header, "Content-Length: 0"].join("#015#12");
 const span = value => {
   const start = raw.indexOf(value);
   assert.ok(start >= 0);
@@ -33,38 +36,45 @@ const span = value => {
 };
 const parsed = {
   parse_status: "success", method: "POST", uri: "/health", protocol: "HTTP/1.1",
-  query: [["item", "1"]], headers: { host: ["example.test"] }, body,
+  query: [["item", "1"]], headers: { host: ["example.test"] }, body, body_status: "present",
   raw_source_spans: { method: [span("POST")], path: [span("/health")], protocol: [span("HTTP/1.1")],
     query: [span("item=1")], headers: [span(header)], body: [span(body)] },
   warnings: ["capture_serialization_unverified"],
 };
-const previous = { ...parsed, parse_status: "partial", protocol: null, headers: {}, body: "",
-  warnings: ["request_protocol_not_recognized", "headers_terminator_missing"],
-  raw_source_spans: { method: parsed.raw_source_spans.method, path: parsed.raw_source_spans.path, query: parsed.raw_source_spans.query } };
+const previous = { ...parsed, body_status: undefined };
 const comparison = { raw_payload: raw, source_bytes: Buffer.byteLength(raw), source: null,
   results: [{ engine_version: baseline, parsed: previous, valid_source_spans: true },
     { engine_version: candidate, parsed, valid_source_spans: true }],
-  changed_fields: ["parse_status", "protocol", "headers", "body", "warnings", "raw_source_spans"] };
-const firstPartial = "GET /first HTTP/1.1#015#12Host: example.test";
-const secondPartial = "GET /later HTTP/1.1#015#12Host: example.test";
+  changed_fields: [] };
+const emptyBodySpans = { ...parsed.raw_source_spans };
+delete emptyBodySpans.body;
+const emptyBodyComparison = { ...comparison, raw_payload: emptyBodyRaw, source_bytes: Buffer.byteLength(emptyBodyRaw),
+  results: [{ ...comparison.results[0], parsed: { ...previous, body: endMarker,
+    raw_source_spans: { ...emptyBodySpans, body: [[emptyBodyRaw.length - endMarker.length, emptyBodyRaw.length]] } } },
+    { engine_version: candidate, valid_source_spans: true,
+      parsed: { ...parsed, body: "", body_status: "absent", raw_source_spans: emptyBodySpans } }],
+  changed_fields: ["body"] };
+const firstPartial = "GET /first HTTP/1.1#015#12Host: example.test#015#12Content-Length: 5";
+const secondPartial = "GET /later HTTP/1.1#015#12Host: example.test#015#12Content-Length: 5";
 const unread = "HTTP 요청을 포함하지 않는 합성 값";
 function datasetCase(id, name, oldStatus, newStatus, errorCode = null) {
   return { case_id: id, case_name: name, statuses: { [baseline]: oldStatus, [candidate]: newStatus }, error_code: errorCode };
 }
 const batch = { dataset_version_id: datasetId, engine_versions: [baseline, candidate], total: 5,
-  counts: { [baseline]: { success: 0, partial: 2, failed: 2, unavailable: 1 }, [candidate]: { success: 1, partial: 2, failed: 1, unavailable: 1 } },
+  counts: { [baseline]: { success: 0, partial: 3, failed: 1, unavailable: 1 }, [candidate]: { success: 1, partial: 2, failed: 1, unavailable: 1 } },
   items: [datasetCase(caseId, "합성 요청 로그", "partial", "success"),
     datasetCase(firstPartialId, "일부 인식 첫 로그", "partial", "partial"),
     datasetCase(unreadId, "미인식 로그", "failed", "failed"),
-    datasetCase(secondPartialId, "일부 인식 다음 로그", "failed", "partial"),
+    datasetCase(secondPartialId, "일부 인식 다음 로그", "partial", "partial"),
     datasetCase(unavailableId, "원문 확인 불가", "unavailable", "unavailable", "parser_source_unreadable")],
 };
-function partialParsed(value, uri) {
-  const targetStart = value.indexOf(uri), protocolStart = value.indexOf("HTTP/1.1");
+function partialParsed(value, uri, contentLength = "5") {
+  const targetStart = value.indexOf(uri), protocolStart = value.indexOf("HTTP/1.1"), queryStart = value.indexOf("item=1");
   return { parse_status: "partial", method: "GET", uri, protocol: "HTTP/1.1", query: [],
-    headers: { host: ["example.test"] }, body: "", warnings: ["headers_terminator_missing"],
+    headers: { host: ["example.test"], "content-length": [contentLength] }, body: "", body_status: "unrecognized", warnings: ["headers_terminator_missing"],
     raw_source_spans: { method: [[0, 3]], path: [[targetStart, targetStart + uri.length]],
-      protocol: [[protocolStart, protocolStart + 8]], headers: [[value.indexOf(header), value.length]] },
+      protocol: [[protocolStart, protocolStart + 8]], headers: [[value.indexOf(header), value.length]],
+      ...(queryStart >= 0 ? { query: [[queryStart, queryStart + 6]] } : {}) },
   };
 }
 const unreadParsed = { parse_status: "failed", method: null, uri: null, protocol: null, query: [],
@@ -79,12 +89,13 @@ function detail(value, id, oldParsed, newParsed) {
   };
 }
 const firstPartialParsed = partialParsed(firstPartial, "/first");
-const firstPartialPreviousSpans = { ...firstPartialParsed.raw_source_spans };
-delete firstPartialPreviousSpans.protocol;
-const details = { [caseId]: detail(raw, caseId, previous, parsed),
-  [firstPartialId]: detail(firstPartial, firstPartialId, { ...firstPartialParsed, protocol: null, raw_source_spans: firstPartialPreviousSpans }, firstPartialParsed),
+const secondPartialParsed = partialParsed(secondPartial, "/later");
+const emptyBodyDatasetParsed = { ...partialParsed(emptyBodyDatasetRaw, "/health", "0"), query: [["item", "1"]], body_status: "absent" };
+const details = { [caseId]: detail(emptyBodyDatasetRaw, caseId, emptyBodyDatasetParsed,
+    { ...emptyBodyDatasetParsed, parse_status: "success", warnings: [] }),
+  [firstPartialId]: detail(firstPartial, firstPartialId, { ...firstPartialParsed, body_status: undefined }, firstPartialParsed),
   [unreadId]: detail(unread, unreadId, unreadParsed, unreadParsed),
-  [secondPartialId]: detail(secondPartial, secondPartialId, unreadParsed, partialParsed(secondPartial, "/later")),
+  [secondPartialId]: detail(secondPartial, secondPartialId, secondPartialParsed, secondPartialParsed),
 };
 
 const source = r5BrowserFixture() + `
@@ -94,6 +105,7 @@ const fixtureDataset = ${JSON.stringify(datasetId)};
 const fixtureTest = ${JSON.stringify(testRunId)};
 const fixtureTestCase = ${JSON.stringify(testCaseId)};
 const fixtureComparison = ${JSON.stringify(comparison)};
+const fixtureEmptyBodyComparison = ${JSON.stringify(emptyBodyComparison)};
 const fixtureBatch = ${JSON.stringify(batch)};
 const fixtureDetails = ${JSON.stringify(details)};
 state.codeRequests = [];
@@ -113,8 +125,9 @@ export async function request(path, options = {}) {
   state.codeRequests.push({path, method: options.method || 'GET', cache: options.cache, payload});
   if (path === codeBase + '/code-parsers') return {items: [
     {engine_version:'generic-http-v3', name:'Generic HTTP v3', version_id:'generic-http-v3', active:true},
-    {engine_version:${JSON.stringify(baseline)}, name:'Generic HTTP v4', version_id:null, active:false},
-    {engine_version:${JSON.stringify(candidate)}, name:'Generic HTTP v5', version_id:savedCodeParser?.id || null, active:false},
+    {engine_version:'generic-http-v4', name:'Generic HTTP v4', version_id:null, active:false},
+    {engine_version:${JSON.stringify(baseline)}, name:'Generic HTTP v5', version_id:null, active:false},
+    {engine_version:${JSON.stringify(candidate)}, name:'Generic HTTP v6', version_id:savedCodeParser?.id || null, active:false},
   ], active_version_id:'generic-http-v3', limits:{source_bytes:65536}};
   if (path === codeBase + '/catalog') return {dataset_versions:[{id:fixtureDataset, dataset_name:'합성 입력', name:'검토본'}],
     test_runs:[{id:fixtureTest, name:'합성 테스트'}]};
@@ -125,7 +138,7 @@ export async function request(path, options = {}) {
   if (path === codeBase + '/compare-code') {
     if (!payload.source) return fixtureComparison;
     if (payload.source.test_run_id === fixtureTest && payload.source.case_id === fixtureTestCase) {
-      return {...fixtureComparison, source:{kind:'test_run', case_id:fixtureTestCase, case_name:'합성 테스트 문항'}};
+      return {...fixtureEmptyBodyComparison, source:{kind:'test_run', case_id:fixtureTestCase, case_name:'합성 테스트 문항'}};
     }
     if (payload.source.dataset_version_id === fixtureDataset && fixtureDetails[payload.source.case_id]) {
       return fixtureDetails[payload.source.case_id];
@@ -176,7 +189,7 @@ try {
   await bench.waitFor();
   const baselineSelect = bench.getByRole("combobox", { name: "기준 파서", exact: true });
   const candidateSelect = bench.getByRole("combobox", { name: "비교 파서", exact: true });
-  await baselineSelect.getByRole("option", { name: "HTTP v4", exact: true }).waitFor({ state: "attached" });
+  await baselineSelect.getByRole("option", { name: "HTTP v5", exact: true }).waitFor({ state: "attached" });
   assert.equal(await baselineSelect.inputValue(), baseline);
   assert.equal(await candidateSelect.inputValue(), candidate);
   assert.equal(await bench.getByRole("button", { name: /파서 만들기|LLM/ }).count(), 0);
@@ -188,13 +201,15 @@ try {
   const results = bench.getByRole("region", { name: "파싱 비교 결과" });
   const sourcePane = bench.getByRole("region", { name: "원문 입력" });
   const original = bench.locator("pre.pw-raw-source");
-  const version = results.getByRole("button", { name: "HTTP v5 HTTP 버전", exact: true });
+  const version = results.getByRole("button", { name: "HTTP v6 HTTP 버전", exact: true });
   await version.focus();
   await version.press("Enter");
   await original.locator("mark").waitFor();
   assert.equal(await original.locator("mark").textContent(), "HTTP/1.1");
   assert.equal(await original.textContent(), raw);
   assert.equal(await version.getAttribute("aria-pressed"), "true");
+  await results.getByRole("button", { name: "HTTP v6 본문", exact: true }).click();
+  assert.equal(await original.locator("mark").textContent(), body);
   const before = await page.evaluate(() => fixture.writes.length);
   assert.equal(before, 0, "Comparison should not register a version, start a model task or update Production");
   const desktopSource = await sourcePane.boundingBox();
@@ -203,7 +218,7 @@ try {
   await capture("01-manual-comparison");
 
   await page.setViewportSize({ width: 390, height: 844 });
-  await results.getByRole("button", { name: "HTTP v5 헤더", exact: true }).click();
+  await results.getByRole("button", { name: "HTTP v6 헤더", exact: true }).click();
   assert.equal(await original.locator("mark").textContent(), header);
   const narrowSource = await sourcePane.boundingBox();
   const narrowResults = await results.boundingBox();
@@ -217,7 +232,10 @@ try {
   await bench.getByRole("combobox", { name: "비교할 로그", exact: true }).selectOption(testCaseId);
   await compare.click();
   await original.waitFor();
-  assert.equal(await original.textContent(), raw);
+  assert.equal(await original.textContent(), emptyBodyRaw);
+  const bodyCells = results.getByRole("row").filter({ has: page.getByRole("rowheader", { name: /^본문/ }) }).getByRole("cell");
+  assert.deepEqual(await bodyCells.allTextContents(), [endMarker, "본문 없음"]);
+  assert.equal(await results.getByRole("button", { name: "HTTP v6 본문", exact: true }).count(), 0);
 
   await logSource.selectOption("dataset");
   const datasets = bench.getByRole("combobox", { name: "데이터셋 버전", exact: true });
@@ -232,14 +250,14 @@ try {
   await summary.waitFor();
   assert.match(await summary.getByRole("heading").textContent(), /5건/);
   const status = name => summary.getByRole("button", { name, exact: true });
-  const filters = [["HTTP v4 인식", 0], ["HTTP v4 미인식", 2], ["HTTP v5 인식", 1],
-    ["HTTP v5 일부 인식", 2], ["HTTP v5 미인식", 1], ["HTTP v5 비교 불가", 1]];
+  const filters = [["HTTP v5 인식", 0], ["HTTP v5 미인식", 1], ["HTTP v6 인식", 1],
+    ["HTTP v6 일부 인식", 2], ["HTTP v6 미인식", 1], ["HTTP v6 비교 불가", 1]];
   for (const [name, count] of filters) assert.equal(await status(name).locator("b").textContent(), String(count));
   assert.equal(await status("전체 보기").getAttribute("aria-pressed"), "true");
   const accessibility = await page.context().newCDPSession(page);
   const { root: documentNode } = await accessibility.send("DOM.getDocument");
   const { nodeId } = await accessibility.send("DOM.querySelector", {
-    nodeId: documentNode.nodeId, selector: '[aria-label="HTTP v5 일부 인식"]',
+    nodeId: documentNode.nodeId, selector: '[aria-label="HTTP v6 일부 인식"]',
   });
   const { nodes } = await accessibility.send("Accessibility.queryAXTree", { nodeId, role: "button" });
   assert.equal(nodes[0]?.description?.value, "2");
@@ -249,19 +267,20 @@ try {
   const nextLog = status("다음 로그");
   const waitForRaw = value => page.waitForFunction(text => document.querySelector(".parser-code-bench pre.pw-raw-source")?.textContent === text, value);
   assert.equal(await selectedLog.inputValue(), caseId);
-  await results.getByRole("button", { name: "HTTP v5 본문", exact: true }).click();
-  assert.equal(await original.locator("mark").textContent(), body);
+  await waitForRaw(emptyBodyDatasetRaw);
+  assert.deepEqual(await bodyCells.allTextContents(), ["본문 없음", "본문 없음"]);
   await capture("03-dataset-comparison");
 
-  await status("HTTP v5 인식").click();
+  await status("HTTP v6 인식").click();
   assert.equal(await selectedLog.inputValue(), caseId);
   assert.ok(await previousLog.isDisabled());
   assert.ok(await nextLog.isDisabled());
-  await status("HTTP v5 일부 인식").focus();
-  await status("HTTP v5 일부 인식").press("Enter");
+  await status("HTTP v6 일부 인식").focus();
+  await status("HTTP v6 일부 인식").press("Enter");
   await waitForRaw(firstPartial);
+  assert.deepEqual(await bodyCells.allTextContents(), ["미인식", "미인식"]);
   assert.equal(await selectedLog.inputValue(), firstPartialId);
-  assert.equal(await status("HTTP v5 일부 인식").getAttribute("aria-pressed"), "true");
+  assert.equal(await status("HTTP v6 일부 인식").getAttribute("aria-pressed"), "true");
   assert.equal(await original.locator("mark").count(), 0);
   assert.ok(await previousLog.isDisabled());
   await nextLog.click();
@@ -276,23 +295,23 @@ try {
   await capture("05-narrow-filtered-dataset");
   await page.setViewportSize({ width: 1366, height: 768 });
 
-  await status("HTTP v5 미인식").click();
+  await status("HTTP v6 미인식").click();
   await waitForRaw(unread);
   assert.equal(await selectedLog.inputValue(), unreadId);
   await status("전체 보기").click();
   assert.equal(await selectedLog.inputValue(), unreadId);
   assert.equal(await original.textContent(), unread);
-  await status("HTTP v5 비교 불가").click();
+  await status("HTTP v6 비교 불가").click();
   await results.getByRole("alert").waitFor();
   assert.equal(await selectedLog.inputValue(), unavailableId);
   assert.equal(await original.count(), 0);
-  await status("HTTP v4 인식").click();
+  await status("HTTP v5 인식").click();
   await summary.getByText("이 상태에 해당하는 로그가 없습니다.", { exact: true }).waitFor();
   assert.equal(await selectedLog.count(), 0);
   assert.equal(await original.count(), 0);
   await status("전체 보기").click();
   await selectedLog.selectOption(caseId);
-  await waitForRaw(raw);
+  await waitForRaw(emptyBodyDatasetRaw);
 
   const calls = await page.evaluate(() => fixture.codeRequests);
   assert.ok(calls.every(call => call.cache === "no-store"));
@@ -311,13 +330,13 @@ try {
   });
   assert.deepEqual(calls.filter(item => item.path.endsWith("/source-preview")).map(item => item.payload.source), [{ test_run_id: testRunId }]);
 
-  await results.getByRole("button", { name: "HTTP v5로 테스트", exact: true }).click();
+  await results.getByRole("button", { name: "HTTP v6로 테스트", exact: true }).click();
   await page.waitForURL(`**/#evaluate/tests/new?candidate_parser_version_id=${candidateId}`);
   const parser = page.getByRole("combobox", { name: "파서 버전", exact: true });
   await parser.waitFor();
   assert.equal(await parser.inputValue(), candidateId);
   assert.deepEqual(await page.evaluate(() => fixture.writes), [{ name: "createParser", payload: {
-    name: "Generic HTTP v5", engine_version: candidate, parent_id: "generic-http-v3",
+    name: "Generic HTTP v6", engine_version: candidate, parent_id: "generic-http-v3",
   } }]);
   assert.deepEqual(await page.evaluate(() => fixture.unknown), []);
   assert.deepEqual(pageErrors, []);
