@@ -1,13 +1,17 @@
 """Exercise the administrator's code comparison with synthetic captures only."""
+import json
+
 from sqlalchemy import func, select
 
-from app.models import AccessAudit, ParserJob, ParserWorkbench, ParserWorkbenchJob
+from app.models import AccessAudit, ParserJob, ParserWorkbench, ParserWorkbenchJob, ValidationDatasetItem, ValidationDatasetVersion
+from app.services import parser_code_probe
 from app.services.parser_code_probe import MAX_REQUEST_BYTES, MAX_SOURCE_BYTES
 from test_parser_workbench import PREFIX, login
 from test_parser_workbench_dataset_references import _dataset
 from test_test_runs import direct
 
 COMPARE = PREFIX + "/compare-code"
+DATASET_COMPARE = COMPARE + "/dataset"
 CATALOG = PREFIX + "/code-parsers"
 V3 = "generic-http-v3"
 V5 = "generic-http-v5"
@@ -102,6 +106,112 @@ def test_dataset_comparison_checks_exact_membership_and_audits_source(client):
     with client.app.state.session_factory() as db:
         entry = db.scalar(select(AccessAudit).where(AccessAudit.action == "read_raw_for_code_parser"))
         assert entry.resource_id == case_id and entry.resource_type == "validation_dataset_item"
+
+
+def test_whole_dataset_comparison_returns_ordered_counts_and_lazy_detail(client, service_headers, monkeypatch):
+    request = {"engine_versions": [V3, V5], "dataset_version_id": "fixture"}
+    assert client.post(DATASET_COMPARE, json=request).status_code == 401
+    assert client.post(DATASET_COMPARE, headers=service_headers, json=request).status_code == 403
+    login(client)
+    _, version_id, captures = _dataset(client, 8)
+    case_ids = list(captures)
+    crypto = client.app.state.crypto
+    raw_examples = [
+        "GET /fixture HTTP/1.1\r\nHost: example.invalid\r\n\r\n",
+        "GET /fixture HTTP/1.1#015#12Host: example.invalid#015#12#015#12sample",
+        "unrecognized-fixture",
+        "a" * (MAX_SOURCE_BYTES + 1),
+        7,
+        "\ud800",
+    ]
+    with client.app.state.session_factory() as db:
+        for identifier, raw in zip(case_ids, raw_examples):
+            db.get(ValidationDatasetItem, identifier).event_ciphertext = crypto.encrypt_text(json.dumps({
+                "payload": raw, "reference_verdict": "true_positive", "signature": "Synthetic marker",
+            }))
+        db.get(ValidationDatasetItem, case_ids[6]).event_ciphertext = "not-a-valid-encrypted-capture"
+        db.get(ValidationDatasetItem, case_ids[7]).event_ciphertext = "x" * (parser_code_probe.workbench.MAX_PREVIEW_CIPHERTEXT_BYTES + 1)
+        db.get(ValidationDatasetVersion, version_id).item_version_ids = list(reversed(case_ids))
+        db.commit()
+    monkeypatch.setattr(parser_code_probe, "DATASET_READ_BATCH_SIZE", 2)
+
+    response = client.post(DATASET_COMPARE, json={**request, "dataset_version_id": version_id})
+    assert response.status_code == 200, response.text
+    assert response.headers["cache-control"] == "no-store"
+    assert all(value not in response.text for value in ("/fixture", "Synthetic marker", "reference_verdict", "ciphertext"))
+    result = response.json()
+    assert result["dataset_version_id"] == version_id and result["engine_versions"] == [V3, V5]
+    assert result["total"] == len(case_ids)
+    assert result["counts"] == {
+        V3: {"success": 1, "partial": 1, "failed": 1, "unavailable": 5},
+        V5: {"success": 2, "partial": 0, "failed": 1, "unavailable": 5},
+    }
+    assert [row["case_id"] for row in result["items"]] == list(reversed(case_ids))
+    assert [row["error_code"] for row in reversed(result["items"])] == [
+        None, None, None, "parser_source_size_limit", "parser_source_invalid", "parser_source_invalid",
+        "parser_workbench_data_unreadable", "parser_source_size_limit",
+    ]
+    assert result["items"][0] == {"case_id": case_ids[-1], "case_name": "Synthetic case 8",
+        "statuses": {V3: "unavailable", V5: "unavailable"}, "error_code": "parser_source_size_limit"}
+    with client.app.state.session_factory() as db:
+        audit = db.scalars(select(AccessAudit).where(AccessAudit.action == "compare_code_parser_dataset")).one()
+        assert (audit.actor_kind, audit.resource_id, audit.resource_type) == ("admin_session", version_id, "validation_dataset_version")
+        actions = db.scalars(select(AccessAudit.action)).all()
+        assert "read_raw_for_code_parser" not in actions
+        assert all(db.scalar(select(func.count()).select_from(model)) == 0
+                   for model in (ParserJob, ParserWorkbench, ParserWorkbenchJob))
+
+    response = client.post(COMPARE, json={"engine_versions": [V3, V5],
+        "source": {"dataset_version_id": version_id, "case_id": case_ids[1]}})
+    assert response.status_code == 200, response.text
+    detail = response.json()
+    assert detail["raw_payload"] == raw_examples[1]
+    assert {row["engine_version"]: row["parsed"]["parse_status"] for row in detail["results"]} == result["items"][-2]["statuses"]
+
+
+def test_whole_dataset_comparison_rejects_invalid_input_and_cross_dataset_membership(client):
+    login(client)
+    _, version_id, captures = _dataset(client, 2)
+    _, _, other_captures = _dataset(client, 1)
+    request = {"engine_versions": [V5], "dataset_version_id": version_id}
+    response = client.post(DATASET_COMPARE, json={**request, "engine_versions": [V5, V5]})
+    assert response.status_code == 422 and response.json() == {"detail": "parser_code_input_invalid"}
+    response = client.post(DATASET_COMPARE, json={**request, "raw_payload": "synthetic-do-not-echo"})
+    assert response.status_code == 422 and response.json() == {"detail": "parser_code_input_invalid"}
+    response = client.post(DATASET_COMPARE, json={**request, "dataset_version_id": "fixture-unknown"})
+    assert response.status_code == 404 and response.json() == {"detail": "parser_dataset_version_not_found"}
+
+    with client.app.state.session_factory() as db:
+        db.get(ValidationDatasetVersion, version_id).item_version_ids = [next(iter(captures)), next(iter(other_captures))]
+        db.commit()
+    response = client.post(DATASET_COMPARE, json=request)
+    assert response.status_code == 409 and response.json() == {"detail": "parser_dataset_version_unavailable"}
+
+
+def test_whole_dataset_comparison_audits_after_a_concurrent_sqlite_write(client, monkeypatch):
+    login(client)
+    _, version_id, _ = _dataset(client, 1)
+    dataset_version = parser_code_probe.workbench._dataset_version
+    parse = parser_code_probe.parse_capture_payload
+
+    def open_read_snapshot(db, identifier):
+        db.connection().exec_driver_sql("BEGIN")
+        return dataset_version(db, identifier)
+
+    def parse_after_concurrent_write(*args):
+        with client.app.state.session_factory() as db:
+            db.add(AccessAudit(actor_kind="admin_session", actor_id="fixture", action="synthetic_concurrent_access",
+                               resource_type="validation_dataset_version", resource_id=version_id))
+            db.commit()
+        return parse(*args)
+
+    monkeypatch.setattr(parser_code_probe.workbench, "_dataset_version", open_read_snapshot)
+    monkeypatch.setattr(parser_code_probe, "parse_capture_payload", parse_after_concurrent_write)
+    response = client.post(DATASET_COMPARE, json={"engine_versions": [V5], "dataset_version_id": version_id})
+    assert response.status_code == 200, response.text
+    with client.app.state.session_factory() as db:
+        actions = db.scalars(select(AccessAudit.action).where(AccessAudit.resource_id == version_id)).all()
+        assert set(actions) == {"synthetic_concurrent_access", "compare_code_parser_dataset"}
 
 
 def test_test_run_comparison_uses_selected_analysis_in_its_current_cohort(client, event_payload):

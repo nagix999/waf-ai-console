@@ -3,10 +3,13 @@
 ## Code parser comparison
 
 Parser Management compares HTTP v3, v4 and v5 on the same log using local code.
-Choose a pasted log, a saved Evaluation Dataset item or an accepted case from
-a Test. The comparison returns extracted fields and original source positions.
-The quick comparison records an access audit. The existing Production review
-comparison stores encrypted evidence for approval on the current baseline.
+Choose a pasted log, an Evaluation Dataset version or an accepted case from
+a Test. `POST /api/v1/admin/parser-workbench/compare-code/dataset` compares the
+full saved membership of a dataset version (up to 5,000 items). It returns each
+parser's status counts and case statuses in dataset order. The result view uses
+the single-log comparison to load extracted fields and source positions for the
+selected case. Each request records an access audit. The existing Production
+review comparison stores encrypted evidence for approval on the current baseline.
 
 HTTP v5 recognizes actual line breaks and stored `\r\n`, `\n`, `/@/`,
 `#015#12` and `#015#012` between a recognizable request line and headers. The

@@ -2,18 +2,21 @@
 from types import SimpleNamespace
 from typing import Literal, get_args
 
-from sqlalchemy import func, select
+from sqlalchemy import case, func, select
 
 from ..models import Analysis, ParserConfiguration, ParserVersion, TestRunItem, ValidationDatasetItem
 from . import parser_workbench as workbench
 from .parser_engine import DEFAULT_OPTIONS, parse_capture_payload, valid_source_spans
 from .parser_management import COMPARISON_FIELDS, MAX_SOURCE_BYTES, audit, selected_sources
 from .parser_versions import ParserVersionError, get_version
+from .test_runs import MAX_TEST_ITEMS
 
 CodeEngine = Literal["generic-http-v3", "generic-http-v4", "generic-http-v5"]
 CODE_ENGINES = get_args(CodeEngine)
 # A JSON string may escape each byte as a six-character Unicode sequence.
 MAX_REQUEST_BYTES = MAX_SOURCE_BYTES * 6 + 4096
+DATASET_READ_BATCH_SIZE = 16
+RESULT_STATUSES = ("success", "partial", "failed", "unavailable")
 
 
 def catalog(db, actor):
@@ -33,8 +36,19 @@ def catalog(db, actor):
     return {"items": items, "active_version_id": active_id, "limits": {"source_bytes": MAX_SOURCE_BYTES}}
 
 
+def _dataset_case_ids(version):
+    case_ids = version.item_version_ids
+    if (not isinstance(case_ids, list) or len(case_ids) > MAX_TEST_ITEMS
+            or any(not isinstance(identifier, str) or not 1 <= len(identifier) <= 36 for identifier in case_ids)
+            or len(set(case_ids)) != len(case_ids)
+            or (version.is_published and version.membership_hash != workbench.digest(sorted(case_ids)))):
+        raise ParserVersionError("parser_dataset_version_unavailable")
+    return case_ids
+
+
 def _dataset_source(db, crypto, source, actor):
     version = workbench._dataset_version(db, source.dataset_version_id)
+    _dataset_case_ids(version)
     _, condition = workbench._dataset_members(version, [source.case_id])
     size = db.scalar(select(func.length(ValidationDatasetItem.event_ciphertext)).where(*condition))
     if size is None:
@@ -64,14 +78,7 @@ def _test_source(db, crypto, source, actor):
     return logs[0]["raw_payload"], {"kind": "test_run", "case_id": source.case_id, "case_name": selected.case_name}
 
 
-def compare(db, crypto, payload, actor):
-    source = None
-    if payload.source is None:
-        raw = payload.raw_payload
-    elif payload.source.dataset_version_id is not None:
-        raw, source = _dataset_source(db, crypto, payload.source, actor)
-    else:
-        raw, source = _test_source(db, crypto, payload.source, actor)
+def _source_size(raw):
     if not isinstance(raw, str):
         raise ParserVersionError("parser_source_invalid", 422)
     try:
@@ -80,6 +87,60 @@ def compare(db, crypto, payload, actor):
         raise ParserVersionError("parser_source_invalid", 422) from None
     if size > MAX_SOURCE_BYTES:
         raise ParserVersionError("parser_source_size_limit", 413)
+    return size
+
+
+def compare_dataset(db, crypto, payload, actor):
+    version = workbench._dataset_version(db, payload.dataset_version_id)
+    case_ids = _dataset_case_ids(version)
+    version_id, dataset_id = version.id, version.dataset_id
+    engines = payload.engine_versions
+    counts = {engine: dict.fromkeys(RESULT_STATUSES, 0) for engine in engines}
+    items = []
+    ciphertext = ValidationDatasetItem.event_ciphertext
+    bounded_ciphertext = case((func.length(ciphertext) <= workbench.MAX_PREVIEW_CIPHERTEXT_BYTES, ciphertext))
+    for offset in range(0, len(case_ids), DATASET_READ_BATCH_SIZE):
+        batch = case_ids[offset:offset + DATASET_READ_BATCH_SIZE]
+        rows = {row.id: row for row in db.execute(select(
+            ValidationDatasetItem.id, func.substr(ValidationDatasetItem.case_name, 1, 240).label("case_name"),
+            bounded_ciphertext.label("event_ciphertext"),
+        ).where(ValidationDatasetItem.dataset_id == dataset_id, ValidationDatasetItem.id.in_(batch)))}
+        if len(rows) != len(batch):
+            raise ParserVersionError("parser_dataset_version_unavailable")
+        for identifier in batch:
+            row = rows[identifier]
+            try:
+                if row.event_ciphertext is None:
+                    raise ParserVersionError("parser_source_size_limit", 413)
+                raw = workbench._decrypt(crypto, row.event_ciphertext).get("payload")
+                _source_size(raw)
+            except ParserVersionError as exc:
+                error_code = exc.code
+                statuses = dict.fromkeys(engines, "unavailable")
+            else:
+                error_code = None
+                statuses = {engine: parse_capture_payload(raw, engine, DEFAULT_OPTIONS)["parse_status"] for engine in engines}
+            for engine, status in statuses.items():
+                counts[engine][status] += 1
+            items.append({"case_id": identifier, "case_name": row.case_name, "statuses": statuses,
+                          "error_code": error_code})
+    # Release this request's read snapshot before recording the audit. SQLite
+    # cannot upgrade an older WAL snapshot after another session commits.
+    db.rollback()
+    audit(db, actor, "compare_code_parser_dataset", version_id, "validation_dataset_version")
+    return {"dataset_version_id": version_id, "engine_versions": engines, "total": len(items),
+            "counts": counts, "items": items}
+
+
+def compare(db, crypto, payload, actor):
+    source = None
+    if payload.source is None:
+        raw = payload.raw_payload
+    elif payload.source.dataset_version_id is not None:
+        raw, source = _dataset_source(db, crypto, payload.source, actor)
+    else:
+        raw, source = _test_source(db, crypto, payload.source, actor)
+    size = _source_size(raw)
 
     results = []
     for engine in payload.engine_versions:

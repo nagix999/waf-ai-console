@@ -98,20 +98,32 @@ class CodeSource(Closed):
         return self
 
 
-class CodeComparison(Closed):
+class CodeEngines(Closed):
     engine_versions: list[code_probe.CodeEngine] = Field(min_length=1, max_length=3)
+
+    @model_validator(mode="after")
+    def distinct_engines(self):
+        if len(set(self.engine_versions)) != len(self.engine_versions):
+            raise ValueError("parser_code_input_invalid")
+        return self
+
+
+class CodeComparison(CodeEngines):
     raw_payload: str | None = None
     source: CodeSource | None = None
 
     @model_validator(mode="after")
     def valid_comparison(self):
-        if ((self.raw_payload is None) == (self.source is None)
-                or len(set(self.engine_versions)) != len(self.engine_versions)):
+        if (self.raw_payload is None) == (self.source is None):
             raise ValueError("parser_code_input_invalid")
         return self
 
 
-async def _code_comparison_input(request: Request, _principal: Admin):
+class CodeDatasetComparison(CodeEngines):
+    dataset_version_id: str = Field(min_length=1, max_length=36)
+
+
+async def _read_code_input(request: Request, model):
     # Authenticate before reading the body and cap both the encoded request and
     # its decoded source. Fixed errors never expose input or validation details.
     body = bytearray()
@@ -120,9 +132,17 @@ async def _code_comparison_input(request: Request, _principal: Admin):
             if len(body) + len(chunk) > code_probe.MAX_REQUEST_BYTES:
                 raise HTTPException(413, "parser_source_size_limit")
             body.extend(chunk)
-        return CodeComparison.model_validate_json(body)
+        return model.model_validate_json(body)
     except (ValueError, ClientDisconnect):
         raise HTTPException(422, "parser_code_input_invalid") from None
+
+
+async def _code_comparison_input(request: Request, _principal: Admin):
+    return await _read_code_input(request, CodeComparison)
+
+
+async def _code_dataset_comparison_input(request: Request, _principal: Admin):
+    return await _read_code_input(request, CodeDatasetComparison)
 
 
 class JobCreate(Revision):
@@ -251,6 +271,15 @@ def compare_code(request: Request, db: DbSession, principal: Admin,
                  payload: Annotated[CodeComparison, Depends(_code_comparison_input)]):
     with errors(db):
         result = code_probe.compare(db, request.app.state.crypto, payload, _actor(principal))
+        db.commit()
+        return result
+
+
+@router.post("/compare-code/dataset")
+def compare_code_dataset(request: Request, db: DbSession, principal: Admin,
+                         payload: Annotated[CodeDatasetComparison, Depends(_code_dataset_comparison_input)]):
+    with errors(db):
+        result = code_probe.compare_dataset(db, request.app.state.crypto, payload, _actor(principal))
         db.commit()
         return result
 

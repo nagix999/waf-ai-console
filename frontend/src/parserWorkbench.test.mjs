@@ -177,9 +177,14 @@ test("code bench inputs use only authenticated no-store requests", async () => {
     await parserWorkbenchApi.codeParsers();
     const payload = { raw_payload: "synthetic log", engine_versions: ["generic-http-v4", "generic-http-v5"] };
     await parserWorkbenchApi.compareCode(payload);
+    const batch = { dataset_version_id: id, engine_versions: payload.engine_versions };
+    await parserWorkbenchApi.compareCodeDataset(batch);
     assert.equal(calls[0].url, "/api/v1/admin/parser-workbench/code-parsers");
     assert.equal(calls[1].url, "/api/v1/admin/parser-workbench/compare-code");
     assert.deepEqual(JSON.parse(calls[1].options.body), payload);
+    assert.equal(calls[2].url, "/api/v1/admin/parser-workbench/compare-code/dataset");
+    assert.equal(calls[2].options.method, "POST");
+    assert.deepEqual(JSON.parse(calls[2].options.body), batch);
     assert.ok(calls.every(call => call.options.credentials === "include" && call.options.cache === "no-store"));
   } finally { globalThis.fetch = previous; }
 });
