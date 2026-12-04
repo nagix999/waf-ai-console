@@ -20,6 +20,7 @@ MAX_CANDIDATES = 16
 MAX_HEADERS = 12
 MAX_VALUE_CHARS = 512
 MAX_ANALYSIS_BYTES = 12_288
+_STORED_CRLF = "#015#012"
 _PARTIAL_METHODS = frozenset({"GET", "HEAD", "POST", "PUT", "DELETE", "CONNECT", "OPTIONS", "TRACE", "PATCH"})
 
 
@@ -132,11 +133,16 @@ def authoring_preanalysis(samples):
                 budget.check()
                 separators = [row["line_separator"] for row in layouts if row["json_pointer"] == pointer]
                 mode = _request_mode(extracted.text)
+                sparse_stored_head = mode is None and not any(separators) and _STORED_CRLF in extracted.text
                 if mode is not None:
                     # The first observed HTTP line already establishes this
                     # representation. Do not borrow another sample's separator
                     # merely because the immutable reader safely ignores it.
                     separators = [{"actual": None, "escaped_crlf": r"\r\n", "escaped_lf": r"\n"}[mode]]
+                elif sparse_stored_head:
+                    # This format may stop within the header block. Let the
+                    # existing scanner verify the boundary and source ranges.
+                    separators = [_STORED_CRLF]
                 # Multiple layout observations remain separate candidates;
                 # local success is not an automatically selected runtime rule.
                 for separator in dict.fromkeys(separators):
@@ -151,7 +157,8 @@ def authoring_preanalysis(samples):
                         continue
                     except ValidationError:
                         continue
-                    if candidate is not None:
+                    if candidate is not None and (not sparse_stored_head
+                            or "http_version" in candidate["fields"] and candidate["headers"]):
                         result["request_candidates"].append({"case_id": case_id, **candidate})
             result["code_inspected_sample_count"] += 1
     except reader.ParserRuleError:

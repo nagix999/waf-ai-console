@@ -108,8 +108,8 @@ def create_session(db, crypto, payload, actor):
         read_snapshot(db)
         improvement = _improvement_context(db, crypto, payload, actor, read_only=True)
         kind, cases, summary = old._source_cases(db, crypto, source, payload.max_cases, actor, audit_access=False)
-        split = split_cases(cases, excluded_holdout_family_ids=(
-            improvement["excluded_holdout_family_ids"] if improvement is not None else None))
+        split = split_cases(cases, allow_authoring_only=payload.allow_authoring_only,
+            excluded_holdout_family_ids=improvement["excluded_holdout_family_ids"] if improvement is not None else None)
         cases = old.freeze_dataset_cases(cases)
         db.rollback()
 
@@ -124,8 +124,8 @@ def create_session(db, crypto, payload, actor):
     else:
         improvement = _improvement_context(db, crypto, payload, actor)
         kind, cases, summary = old._source_cases(db, crypto, source, payload.max_cases, actor)
-        split = split_cases(cases, excluded_holdout_family_ids=(
-            improvement["excluded_holdout_family_ids"] if improvement is not None else None))
+        split = split_cases(cases, allow_authoring_only=payload.allow_authoring_only,
+            excluded_holdout_family_ids=improvement["excluded_holdout_family_ids"] if improvement is not None else None)
     baseline_id = payload.baseline_version_id or configuration.active_version_id
     if improvement is not None:
         parent_baseline = improvement["baseline_version_id"]
@@ -224,7 +224,7 @@ def _family(raw, vendor):
     return digest({"vendor": vendor.strip().casefold(), "body_template": shape(value)})
 
 
-def split_cases(cases, *, excluded_holdout_family_ids=None):
+def split_cases(cases, *, excluded_holdout_family_ids=None, allow_authoring_only=False):
     families = {}
     for case in cases:
         case["family_id"] = _family(case["raw_payload"], case["waf_vendor"])
@@ -232,14 +232,16 @@ def split_cases(cases, *, excluded_holdout_family_ids=None):
     keys = sorted(set(families) - set(excluded_holdout_family_ids or []))
     if excluded_holdout_family_ids is not None and not keys:
         raise ParserVersionError("parser_improvement_fresh_holdout_required", 422)
-    if len(families) < 2:
+    authoring_only = len(families) == 1 and allow_authoring_only and excluded_holdout_family_ids is None
+    if len(families) < 2 and not authoring_only:
         raise ParserVersionError("parser_split_requires_distinct_families", 422)
-    holdout = set(keys[::3])
+    holdout = set() if authoring_only else set(keys[::3])
     for case in cases:
         case["role"] = "holdout" if case["family_id"] in holdout else "authoring"
     return {"authoring_count": sum(c["role"] == "authoring" for c in cases),
         "holdout_count": sum(c["role"] == "holdout" for c in cases), "family_count": len(families),
-        "internal_only_count": sum(c["internal_only"] for c in cases), "strategy": "payload-family-v2",
+        "internal_only_count": sum(c["internal_only"] for c in cases),
+        "strategy": "authoring-only-v1" if authoring_only else "payload-family-v2",
         "limitations": ["template_split_is_not_independent_quality_proof"]}
 
 
@@ -630,14 +632,11 @@ def _ready_rules(state):
             and all(g.get("rule") and g.get("generation_status") != "failed" for g in groups))
 
 
-def validate_session(db, crypto, identifier, payload, actor):
+def _validate_cases(row, crypto, frozen, state, baseline, *, authoring_only=False):
     from .parser_independent_validation import check_observed_http
 
-    row = old.edit_session(db, identifier, payload.expected_revision)
-    frozen, state = old.documents(row, crypto, load_payloads=False)
     if not _ready_rules(state):
         raise ParserVersionError("parser_generated_rules_required")
-    baseline = get_version(db, row.baseline_version_id)
     if baseline.content_hash != frozen["baseline_content_hash"]:
         raise ParserVersionError("parser_baseline_changed")
     groups = _selected_groups(state)
@@ -648,14 +647,16 @@ def validate_session(db, crypto, identifier, payload, actor):
     if not confirmations:
         raise ParserVersionError("parser_format_confirmation_required", 422)
     expectations = {i["case_id"]: i["fields"] for i in state.get("expectations", [])}
-    items, all_fields, roles, covered = [], [], {"authoring": [], "holdout": []}, set()
+    items, all_fields, roles = [], [], {"authoring": [], "holdout": []}
+    covered = {"authoring": set(), "holdout": set()}
     selected_fields, selected_roles = [], {"authoring": [], "holdout": []}
     excluded_cases = unimproved_cases = unexpected_matches = 0
     regressions = source_errors = authoring_unqualified = cross_checks = cross_matches = 0
     independent_checked = independent_mismatches = independent_unreviewed = 0
     independent_validation = frozen.get("independent_validation") == "observed-http-v1"
     required = {g["rule_id"]: g["rule"] for g in groups}
-    for case in old.materialize_cases(row, crypto, frozen, frozen["cases"]):
+    samples = [case for case in frozen["cases"] if not authoring_only or case["role"] == "authoring"]
+    for case in old.materialize_cases(row, crypto, frozen, samples):
         fields_expected = expectations.get(case["case_id"], {})
         item = _case_preview(case, bundle, baseline, crypto, fields_expected, groups)
         items.append(item)
@@ -708,18 +709,21 @@ def validate_session(db, crypto, identifier, payload, actor):
         all_fields.extend(fields)
         roles[case["role"]].extend(fields)
         selection = item["candidate"].get("capture_selection", {})
-        if (case["role"] != "holdout" or not item["valid_source_spans"]
-                or selection.get("status") not in {"matched", "equivalent"}):
+        if not item["valid_source_spans"] or selection.get("status") not in {"matched", "equivalent"}:
             continue
         actual_qualified = {r["rule_id"] for r in selection.get("candidates", []) if r.get("reason_code") == "parser_rule_qualified"}
+        reviewed = {i["field"] for i in fields if i["status"] == "match" and i["expected"]["state"] == "present"}
+        if case["role"] == "authoring":
+            actual_qualified.intersection_update(g["rule_id"] for g in groups if g["group_id"] in own)
+            reviewed.intersection_update(i["field"] for i in fields if any(
+                span["end"] > span["start"] for span in i["source_spans"]))
         for diag in item["rule_diagnostics"]:
             rid = diag["rule_id"]
             if rid not in required or rid not in actual_qualified or not diag.get("runtime_eligible"):
                 continue
             needed = {"body"} if required[rid]["content_scope"] == "body_only" else {"method", "uri"}
-            if all(fields_expected.get(f, {}).get("state") == "present" for f in needed) and all(
-                    any(i["field"] == f and i["status"] == "match" for i in fields) for f in needed):
-                covered.add(rid)
+            if needed <= reviewed:
+                covered[case["role"]].add(rid)
     edge_raw = ("", "not an HTTP request", "GET /edge HTTP/1.1\r\nHost: example.invalid\r\n\r\n",
         '{"request":null}', 'prefix GET /fake HTTP/1.1', '{"request":"one","request":"two"}',
         '{"message":"literal /@/ remains"}', "arbitrary /@/ middle /@/ content")
@@ -730,8 +734,8 @@ def validate_session(db, crypto, identifier, payload, actor):
         "regression_count": regressions, "source_error_count": source_errors, "negative_format_checks": cross_checks,
         "negative_format_matches": cross_matches, "edge_case_count": len(edge_raw) * len(vendors), "edge_case_failures": edge_failures,
         "baseline_content_hash": baseline.content_hash, "bundle_hash": digest(bundle), "human_confirmed_fields_only": True,
-        "holdout_rule_count": len(covered), "required_rule_count": len(required),
-        "minimum_holdout_fields_confirmed": set(required) <= covered,
+        "holdout_rule_count": len(covered["holdout"]), "required_rule_count": len(required),
+        "minimum_holdout_fields_confirmed": set(required) <= covered["holdout"],
         "format_confirmations_complete": confirmations, "authoring_unqualified_count": authoring_unqualified,
         "expectations_amended_after_validation": bool(state.get("expectation_amendments"))}
     selected_counts = old._counts(selected_fields)
@@ -744,10 +748,27 @@ def validate_session(db, crypto, identifier, payload, actor):
     if independent_validation:
         summary.update(independent_checked_count=independent_checked, independent_mismatches=independent_mismatches,
             independent_unreviewed_mismatches=independent_unreviewed)
-    summary["ready"] = bool(selected_counts["field_total"] and summary["selected_holdout"]["field_total"] and confirmations
-        and summary["minimum_holdout_fields_confirmed"] and not selected_counts["field_mismatches"]
-        and not regressions and not source_errors and not edge_failures and not authoring_unqualified
-        and not unexpected_matches and not independent_unreviewed)
+    checks_pass = _validation_checks_pass(summary)
+    summary["ready"] = bool(not authoring_only and selected_counts["field_total"] and summary["selected_holdout"]["field_total"]
+        and summary["minimum_holdout_fields_confirmed"] and checks_pass)
+    summary["authoring_ready"] = bool(set(required) <= covered["authoring"]
+        and summary["selected_authoring"]["field_total"] and checks_pass)
+    return bundle, items, summary
+
+
+def _validation_checks_pass(summary):
+    return not any(summary.get(field) for field in (
+        "selected_field_mismatches", "regression_count", "source_error_count", "edge_case_failures",
+        "authoring_unqualified_count", "unexpected_selected_match_count", "independent_unreviewed_mismatches"))
+
+
+def validate_session(db, crypto, identifier, payload, actor):
+    row = old.edit_session(db, identifier, payload.expected_revision)
+    frozen, state = old.documents(row, crypto, load_payloads=False)
+    if not any(case["role"] == "holdout" for case in frozen["cases"]):
+        raise ParserVersionError("parser_workbench_holdout_unavailable", 422)
+    baseline = get_version(db, row.baseline_version_id)
+    bundle, items, summary = _validate_cases(row, crypto, frozen, state, baseline)
     state["validation"] = {"summary": summary, "items": items, "bundle": bundle,
         "expectations_hash": digest(state.get("expectations", [])), "selection_hash": _selection_hash(state),
         "validated_by": actor, "validated_at": utcnow().isoformat()}
@@ -760,12 +781,64 @@ def validate_session(db, crypto, identifier, payload, actor):
     return row
 
 
+def _authoring_review_hash(frozen, state):
+    authoring = {case["case_id"] for case in frozen["cases"] if case["role"] == "authoring"}
+    expectations = {item["case_id"]: item["fields"] for item in state.get("expectations", [])
+                    if item["case_id"] in authoring}
+    return digest([state["groups"], _selection_hash(state), expectations])
+
+
+def _saved_authoring_version(state, baseline, candidate, bundle_hash):
+    record = state.get("authoring_save") or {}
+    return bool(candidate and record.get("candidate_version_id") == candidate.id
+        and record.get("candidate_content_hash") == candidate.content_hash
+        and candidate.parent_id == baseline.id and record.get("baseline_content_hash") == baseline.content_hash
+        and bundle_hash is not None and record.get("bundle_hash") == bundle_hash)
+
+
+def _save_authoring_candidate(db, crypto, row, frozen, state, baseline, payload, actor):
+    from .parser_workflow import validation_is_current
+
+    if row.metadata_json.get("validation_ready") is True and row.metadata_json.get("review_revision") == row.revision:
+        raise ParserVersionError("parser_workbench_validation_required")
+    bundle, items, summary = _validate_cases(row, crypto, frozen, state, baseline, authoring_only=True)
+    # Do not set aside an actual mismatch already found against this exact
+    # rule and reference set. Missing independent coverage only gates promotion.
+    if not _validation_checks_pass(summary) or (
+            validation_is_current(state, frozen, baseline.content_hash, summary["bundle_hash"])
+            and not _validation_checks_pass(state["validation"]["summary"])):
+        raise ParserVersionError("parser_workbench_authoring_checks_failed")
+    if not summary["authoring_ready"]:
+        raise ParserVersionError("parser_workbench_authoring_review_required")
+    existing = db.get(ParserVersion, row.candidate_version_id) if row.candidate_version_id else None
+    version = (existing if _saved_authoring_version(state, baseline, existing, summary["bundle_hash"])
+            and existing.name == payload.name else _bundle_runtime(baseline).create_rule_bundle_version(
+                db, crypto, bundle, name=payload.name, parent_id=baseline.id, actor=actor))
+    row.candidate_version_id = version.id
+    state["authoring_save"] = {"candidate_version_id": version.id, "candidate_content_hash": version.content_hash,
+        "baseline_content_hash": baseline.content_hash, "bundle_hash": summary["bundle_hash"],
+        "review_hash": _authoring_review_hash(frozen, state)}
+    if not state.get("rules_locked"):
+        state["inspection_cache"] = items
+        state["preview"] = None
+    old.store_state(row, crypto, state, status="saved")
+    row.metadata_json = {**row.metadata_json, "candidate_content_hash": version.content_hash,
+        "baseline_content_hash": baseline.content_hash, "validation_ready": False, "review_revision": row.revision,
+        "confirmed_field_count": summary["selected_authoring"]["field_total"]}
+    audit(db, actor, "save_parser_workbench_authoring_candidate", row.id, "parser_workbench")
+    return row
+
+
 def save_candidate(db, crypto, identifier, payload, actor):
     row = old.edit_session(db, identifier, payload.expected_revision)
     frozen, state = old.documents(row, crypto, load_payloads=False)
     validation = state.get("validation") or {}
     summary = validation.get("summary") or {}
     baseline = get_version(db, row.baseline_version_id)
+    if payload.parent_id and payload.parent_id != baseline.id:
+        raise ParserVersionError("parser_workbench_parent_mismatch")
+    if getattr(payload, "review_scope", "independent") == "authoring":
+        return _save_authoring_candidate(db, crypto, row, frozen, state, baseline, payload, actor)
     if (not summary.get("ready") or not _ready_rules(state)
             or (frozen.get("independent_validation") == "observed-http-v1"
                 and summary.get("independent_unreviewed_mismatches") != 0)
@@ -778,10 +851,10 @@ def save_candidate(db, crypto, identifier, payload, actor):
             or summary.get("bundle_hash") != digest(validation.get("bundle"))
             or summary.get("bundle_hash") != digest(candidate_bundle(state, baseline, crypto))):
         raise ParserVersionError("parser_workbench_validation_required")
-    if payload.parent_id and payload.parent_id != baseline.id:
-        raise ParserVersionError("parser_workbench_parent_mismatch")
-    version = _bundle_runtime(baseline).create_rule_bundle_version(
-        db, crypto, validation["bundle"], name=payload.name, parent_id=baseline.id, actor=actor)
+    existing = db.get(ParserVersion, row.candidate_version_id) if row.candidate_version_id else None
+    version = (existing if _saved_authoring_version(state, baseline, existing, summary["bundle_hash"])
+            and existing.name == payload.name else _bundle_runtime(baseline).create_rule_bundle_version(
+                db, crypto, validation["bundle"], name=payload.name, parent_id=baseline.id, actor=actor))
     row.candidate_version_id = version.id
     state["validation"]["summary"]["candidate_content_hash"] = version.content_hash
     old.store_state(row, crypto, state, status="saved")
@@ -882,22 +955,27 @@ def session_detail(db, crypto, identifier, actor, *, view="full"):
         prior = {a["group_id"]: a for a in group_attempts}
         prior.update({a["group_id"]: a for a in progress.get("group_attempts", [])})
         group_attempts = list(prior.values())
-    current_validation = False
+    current_validation, bundle_hash = False, None
     try:
-        current_validation = bool(validation and _ready_rules(state) and validation_is_current(
-            state, frozen, baseline.content_hash, digest(candidate_bundle(state, baseline, crypto))))
+        if (validation or state.get("authoring_save")) and _ready_rules(state):
+            bundle_hash = digest(candidate_bundle(state, baseline, crypto))
+        current_validation = validation_is_current(state, frozen, baseline.content_hash, bundle_hash)
     except (ParserVersionError, ValueError):
         # A stale/invalid candidate must block saving, never block the audited
         # detail needed to understand and improve that workbench.
         pass
     candidate = db.get(ParserVersion, row.candidate_version_id) if row.candidate_version_id else None
     configuration = db.get(ParserConfiguration, 1)
-    saved_current = bool(candidate and current_validation and validation.get("summary", {}).get("ready")
+    saved_current = bool(candidate and row.status == "saved" and row.metadata_json.get("validation_ready") is True
+        and current_validation and validation.get("summary", {}).get("ready")
         and row.metadata_json.get("review_revision") == row.revision
         and candidate.content_hash == row.metadata_json.get("candidate_content_hash")
         == validation.get("summary", {}).get("candidate_content_hash"))
+    saved_authoring = bool(not saved_current and _saved_authoring_version(state, baseline, candidate, bundle_hash)
+        and state["authoring_save"]["review_hash"] == _authoring_review_hash(frozen, state))
     workflow = build_workflow_summary(row, frozen, state, jobs, current_validation=current_validation,
-        saved_current=saved_current,
+        saved_current=saved_current, saved_authoring=saved_authoring,
+        automatic_failure=current_validation and not _validation_checks_pass(validation["summary"]),
         production_applied=(configuration.active_version_id == candidate.id if candidate and configuration
                             else False if not candidate else None),
         compare_fields=_compare_fields, group_attempts=group_attempts)
@@ -906,7 +984,8 @@ def session_detail(db, crypto, identifier, actor, *, view="full"):
     return {**({"view": "summary"} if view == "summary" else {}),
         "id": row.id, "name": row.name, "status": row.status, "revision": row.revision, "workbench_version": 2,
         "normalization_contract": deepcopy(NORMALIZATION_CONTRACT), "baseline_version_id": row.baseline_version_id,
-        "candidate_version_id": row.candidate_version_id, "baseline_rules": [{k: r.get(k) for k in (
+        "candidate_version_id": row.candidate_version_id, "candidate_name": candidate.name if candidate else None,
+        "baseline_rules": [{k: r.get(k) for k in (
             "rule_id", "name", "waf_vendor", "rule_version")} for r in (previous or {}).get("rules", [])],
         "source_summary": frozen["source_summary"], "split_summary": frozen["split_summary"],
         "groups": state.get("groups", []), "groups_confirmed": bool(state.get("groups_confirmed")),

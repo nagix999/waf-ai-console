@@ -1,11 +1,13 @@
 """Opt-in protocol reading through parser management and candidate evaluation."""
 
 import json
+from types import SimpleNamespace
 
 import pytest
 
 from app.models import Analysis
 from app.result_contracts import validate_new_result
+from app.services import parser_rule_versions_v4, parser_rule_versions_v5
 from app.services.parser_engine import PROTOCOL_ENGINE
 from app.services.parser_management import parse_version_payload
 from app.services.parser_rule_versions_v5 import RULE_ENGINE_VERSION
@@ -15,11 +17,13 @@ from app.services.parser_versions import (
     apply_parser_snapshot,
     get_version,
     parser_metadata,
+    pin_parser,
     read_parser_snapshot,
 )
 from app.services.parser_workbench import workbench_parser_review_ready
 from test_candidate_configurations import candidate
 from test_parser_management import PREFIX, login
+from test_parser_rule_engine_v4 import bundle as vendor_bundle, rule as vendor_rule
 from test_parser_workbench import PREFIX as WORKBENCH_PREFIX, sources
 from test_parser_workbench_v2 import groups, preview, v2_rule
 from test_production_promotion import BASE, qualified
@@ -169,6 +173,46 @@ def test_new_workbench_saves_the_same_protocol_fallback_it_validated(client):
         "workbench_version": 2, "baseline_version_id": candidate_id})
     assert response.status_code == 201, response.text
     assert response.json()["baseline_rules"][0]["rule_id"] == session["groups"][0]["rule_id"]
+
+
+@pytest.mark.parametrize("runtime", [parser_rule_versions_v4, parser_rule_versions_v5], ids=["vendor-v4", "vendor-v5"])
+def test_production_snapshot_uses_its_pinned_fallback_on_unsuitable_vendor_rules(client, runtime):
+    login(client)
+    baseline_id = save_protocol_candidate(client)["id"] if runtime is parser_rule_versions_v5 else BASELINE_ID
+    crypto = client.app.state.crypto
+    no_framing = {"kind": "none"}
+    matching_conflict = {"all": [{"kind": "starts_with", "value": "GET /conflict "}]}
+    rules = vendor_bundle(
+        vendor_rule("qualified-layout", scope="http_partial", terminal=None, match=matching_conflict),
+        vendor_rule("qualified-plain", scope="http_partial", framing=no_framing, match=matching_conflict),
+        vendor_rule("requires-http-request", framing=no_framing,
+            match={"all": [{"kind": "starts_with", "value": "GET /unqualified "}]}),
+    )
+    with client.app.state.session_factory() as db:
+        baseline = get_version(db, baseline_id)
+        candidate = runtime.create_rule_bundle_version(db, crypto, rules, name="Synthetic vendor format", parent_id=baseline_id)
+        target = SimpleNamespace()
+        # Isolate runtime selection and snapshot pinning from promotion admission.
+        activate_parser_version(db, candidate.id)
+        pin_parser(db, crypto, target)
+        activate_parser_version(db, BASELINE_ID)
+        snapshot = read_parser_snapshot(crypto, target)
+        assert snapshot["version_id"] == candidate.id and snapshot["selection_origin"] == "production"
+        for path, vendor, reason in (
+            ("wrong-vendor", "AnotherVendor", "parser_vendor_unmatched"),
+            ("unlisted", "SyntheticVendor", "parser_no_qualified_rule"),
+            ("unqualified", "SyntheticVendor", "parser_no_qualified_rule"),
+            ("conflict", "SyntheticVendor", "parser_rule_ambiguous"),
+        ):
+            raw = f"GET /{path} HTTP/1.1#015#012Host: example.test"
+            parsed = apply_parser_snapshot(raw, snapshot, waf_vendor=vendor)
+            selection = parsed.pop("capture_selection")
+            assert selection["status"] == "generic_fallback" and selection["reason_code"] == reason
+            assert selection["fallback_engine"] == baseline.engine_version
+            assert parsed == parse_version_payload(raw, baseline, crypto, waf_vendor=vendor)
+            if path == "unqualified":
+                rejected = next(item for item in selection["candidates"] if item["rule_id"] == "requires-http-request")
+                assert rejected["reason_code"] == "parser_request_not_qualified"
 
 
 def test_protocol_candidate_uses_only_fixed_options(client):

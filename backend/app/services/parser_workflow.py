@@ -68,6 +68,36 @@ def _confirmation_missing(group):
             (rule.get("framing", {}).get("kind", "none") != "none" and flags.get("framing") is not True))
 
 
+def _authoring_blockers(groups, expectation_map, items):
+    blockers = []
+    for group in groups:
+        group_id = group["group_id"]
+        scope, framing = _confirmation_missing(group)
+        for missing, code, kind in ((scope, "scope_unconfirmed", "confirm_scope"),
+                                   (framing, "framing_unconfirmed", "confirm_framing")):
+            if missing:
+                action = _action(kind, group_id=group_id)
+                blockers.append({"code": code, "count": 1, "severity": "warning",
+                    **{key: value for key, value in action.items() if key != "kind"}, "action": action})
+        required = ("body",) if group["rule"]["content_scope"] == "body_only" else ("method", "uri")
+        pending = []
+        for case_id in group["case_ids"]:
+            item = items.get(case_id, {})
+            comparisons = {row["field"]: row["status"] for row in item.get("comparisons", [])}
+            reference = expectation_map.get(case_id, {})
+            fields = [field for field in required if reference.get(field, {}).get("state") != "present"
+                      or comparisons.get(field) == "mismatch"]
+            pending.append((len(fields), case_id, fields))
+        if not pending:
+            continue
+        _, case_id, fields = min(pending, key=lambda entry: (entry[0], entry[1]))
+        for field in fields:
+            action = _action("review_expected", group_id=group_id, case_id=case_id, field=field)
+            blockers.append({"code": "authoring_fields_unconfirmed", "count": 1, "severity": "warning",
+                **{key: value for key, value in action.items() if key != "kind"}, "action": action})
+    return blockers
+
+
 def _qualified(diagnostic):
     return (diagnostic.get("match", {}).get("status") == "matched"
         and diagnostic.get("extraction", {}).get("status") == "success"
@@ -100,7 +130,7 @@ def _failure_kinds(attempt, job):
 
 def build_workflow_summary(row, frozen, state, jobs, *, current_validation=False,
                            saved_current=False, production_applied=None, compare_fields=None,
-                           group_attempts=None):
+                           group_attempts=None, saved_authoring=False, automatic_failure=False):
     """Derive one next task from authoritative state and current stored checks.
 
     A held-out rule without a qualified, actually selected sample is different
@@ -122,6 +152,7 @@ def build_workflow_summary(row, frozen, state, jobs, *, current_validation=False
     prepared_count = sum(prepared(group) for group in groups)
     failed_count = sum(failed(group) for group in groups)
     locked = state.get("rules_locked") is True
+    has_holdout = any(case.get("role") == "holdout" for case in frozen.get("cases", []))
     known_cases = {case["case_id"]: case for case in frozen.get("cases", [])
                    if case.get("role") == "authoring" or locked and case.get("role") == "holdout"}
     expectation_map = {item["case_id"]: item.get("fields", {}) for item in state.get("expectations", [])}
@@ -138,8 +169,22 @@ def build_workflow_summary(row, frozen, state, jobs, *, current_validation=False
                    and _get(job, "session_revision") == row.revision), None)
     latest = jobs[0] if jobs else None
     blockers, totals = [], Counter()
+    eligible_authoring = [group for group in chosen if prepared(group)]
+    requires_authoring_selection = bool(selected_ids is None and eligible_authoring
+        and (len(eligible_authoring) < len(chosen) or state.get("unclassified_case_ids")))
+    authoring_blockers = _authoring_blockers(eligible_authoring, expectation_map,
+        {} if requires_authoring_selection else item_by_case)
+    authoring_eligible = bool(not invalid_selection and active is None and state.get("groups_confirmed")
+        and eligible_authoring and (selected_ids is None or len(eligible_authoring) == len(chosen))
+        and not authoring_blockers and not automatic_failure)
     result = {"version": VERSION, "revision": row.revision, "stage": "groups", "state": "groups_unconfirmed",
         "can_save": False, "rules_locked": locked, "production_applied": production_applied,
+        "saved_current": saved_current, "saved_authoring": saved_authoring,
+        "can_save_authoring": authoring_eligible and not (saved_current or saved_authoring),
+        "authoring_selection_required": requires_authoring_selection,
+        "authoring_blockers": authoring_blockers,
+        "independent_validation_available": bool(has_holdout and not invalid_selection and not saved_current
+            and active is None and state.get("groups_confirmed") and eligible_authoring),
         "active_job_kind": _get(active, "kind") if _get(active, "kind") in {"format_discovery", "rule_generation"} else None,
         "selection": {"explicit": selected_ids is not None, "selected_count": len(chosen),
             "excluded_count": len(groups) - len(chosen), "prepared_count": prepared_count, "failed_count": failed_count},
@@ -178,6 +223,8 @@ def build_workflow_summary(row, frozen, state, jobs, *, current_validation=False
         return finish("generation", "generation_running", _action("wait"))
     if saved_current:
         return finish("saved", "saved", _action("create_official_test"))
+    if saved_authoring and not locked:
+        return finish("saved", "saved_for_test", _action("create_official_test"))
     if not state.get("groups_confirmed") or not groups:
         if not groups and _get(latest, "kind") == "format_discovery" and _get(latest, "status") == "failed":
             add("grouping_failed", "group_logs")
@@ -251,10 +298,16 @@ def build_workflow_summary(row, frozen, state, jobs, *, current_validation=False
                 field = check.get("field")
                 if field in FIELDS and check.get("status") == "mismatch" and check.get("reviewed") is not True:
                     add("independent_field_mismatch", "review_mismatch", case_id=case_id, field=field)
+    if not requires_authoring_selection and any(totals[code] for code in (
+            "source_invalid", "authoring_unqualified", "extraction_mismatch", "independent_field_mismatch")):
+        result["can_save_authoring"] = False
     if not locked:
         if totals["source_invalid"] or totals["authoring_unqualified"] or totals["extraction_mismatch"]:
             return finish("review", "source_invalid" if totals["source_invalid"]
                           else "authoring_failed" if totals["authoring_unqualified"] else "extraction_mismatch")
+        if not has_holdout:
+            action = authoring_blockers[0]["action"] if authoring_blockers else _action("save_authoring_candidate")
+            return finish("review", "validation_not_started", action)
         return finish("validation", "validation_not_started", _action("start_validation"))
 
     if validation and not current_validation:

@@ -14,7 +14,7 @@ const protocolVersionId = "00000664-1111-4111-8111-111111111111";
 const candidateVersionId = "00000670-1111-4111-8111-111111111111";
 const chosenProfileId = "00000002-1111-4111-8111-111111111111";
 const replacementProfileId = "00000001-1111-4111-8111-111111111111";
-const source = parserWorkbenchV2Fixture({ partial: true, progress: true, codeFirst: true, iterative: true })
+const source = parserWorkbenchV2Fixture({ partial: true, progress: true, codeFirst: true, iterative: true, authoringSave: true })
   .replace("export async function request(path,options={})", "async function fixtureWorkbenchRequest(path,options={})") + `
 const restored = window.__RESTORED_PARSER_WORK;
 if (restored) Object.assign(wb, restored.work);
@@ -186,7 +186,7 @@ try {
   assert.deepEqual(retryWrites[1].payload.group_ids, ["body-tail"]);
   assert.equal(await page.locator(".pws-model:visible").count(), 0);
   await page.evaluate(() => { while (fixture.workbench.pendingParserProgress) fixture.workbench.advanceParserProgress(); });
-  await button("검증할 그룹 선택", next).waitFor();
+  await button("추출값 확인", next).waitFor();
   const previousLog = button("이전 로그", review);
   const nextLog = button("다음 로그", review);
   const logIds = await log.locator("option").evaluateAll(options => options.map(option => option.value));
@@ -214,10 +214,45 @@ try {
   await review.getByRole("button", { name: "JSON", exact: true }).click();
   await snap("06-technical-record");
   await button("추출 결과 보기", review).click();
-  await button("검증할 그룹 선택", next).click();
+  const reviewWrites = "/selection$|/preview$|/validate$|/expectations$|/save-candidate$";
+  const priorReviewWrites = (await fixtureWrites(reviewWrites)).length;
+  await review.getByText("작업 도구", { exact: true }).click();
+  await button("저장할 그룹 선택", review).click();
+  const saveChoice = review.getByRole("region", { name: "저장할 그룹 선택" });
+  await saveChoice.getByRole("checkbox", { name: /본문 \/ 실제 문자열 보존/ }).uncheck();
+  await button("선택한 그룹 사용", saveChoice).click();
+  await button("추출값 확인", next).click();
+  await button("추출값 2개 확인", review).click();
+  await button("테스트용 파서 저장", next).click();
+  const name = review.getByLabel("테스트용 파서 이름");
+  await name.fill("Synthetic HTTP parser");
+  await button("테스트용으로 저장", review).click();
+  const draftTest = review.getByRole("link", { name: "테스트 만들기", exact: true });
+  await draftTest.waitFor();
+  assert.match(await draftTest.getAttribute("href"), new RegExp(`candidate_parser_version_id=${candidateVersionId}`));
+  const draftWrites = (await fixtureWrites(reviewWrites)).slice(priorReviewWrites);
+  assert.deepEqual(draftWrites.map(item => item.path.split("/").at(-1)), ["selection", "preview", "expectations", "save-candidate"]);
+  assert.deepEqual(draftWrites[0].payload.selected_group_ids, ["http"]);
+  assert.equal(draftWrites.at(-1).payload.review_scope, "authoring");
+  assert.deepEqual(await page.evaluate(() => ({ locked: Boolean(fixture.workbench.session.rules_locked), revealed: Boolean(fixture.workbench.session.holdout_revealed) })),
+    { locked: false, revealed: false });
+  assert.ok(!(await log.innerText()).includes("별도 HTTP 검증"));
+  assert.ok(!await page.evaluate(() => fixture.workbench.reads.some(item => /\/cases\/0000065[67]-/.test(item.path))));
+  await snap("06a-authoring-saved");
+  const workUrl = page.url();
+  const writesBeforeDraftTest = await page.evaluate(() => [fixture.writes.length, fixture.workbench.writes.length]);
+  await draftTest.click();
+  await page.waitForURL(`**/#evaluate/tests/new?candidate_parser_version_id=${candidateVersionId}`);
+  const draftParser = page.getByRole("combobox", { name: "파서 버전", exact: true });
+  await draftParser.waitFor();
+  assert.equal(await draftParser.inputValue(), candidateVersionId);
+  assert.deepEqual(await page.evaluate(() => [fixture.writes.length, fixture.workbench.writes.length]), writesBeforeDraftTest);
+  await page.goBack();
+  await page.waitForURL(workUrl);
+  await button("별도 로그 검증", next).click();
   const groupChoice = review.getByRole("region", { name: "검증 대상 선택" });
-  await groupChoice.getByRole("checkbox", { name: /본문 \/ 실제 문자열 보존/ }).uncheck();
-  assert.equal((await fixtureWrites("/selection$|/validate$")).length, 0);
+  assert.ok(!await groupChoice.getByRole("checkbox", { name: /본문 \/ 실제 문자열 보존/ }).isChecked());
+  assert.equal((await fixtureWrites("/validate$")).length, 0);
   await button("1개 그룹 검증 시작", groupChoice).click();
   await page.waitForURL("**/verify");
   await next.getByText(/검증에 필요한 추출값/).waitFor();
@@ -238,18 +273,20 @@ try {
   await button("추출값 2개 확인", review).click();
   await button("검증 결과 갱신", next).click();
   await button("테스트용 파서 저장", next).click();
-  await review.getByLabel("테스트용 파서 이름").fill("Synthetic HTTP parser");
+  assert.equal(await name.inputValue(), "Synthetic HTTP parser");
   await button("테스트용으로 저장", review).click();
   const officialTest = review.getByRole("link", { name: "공식 테스트 만들기", exact: true });
   await officialTest.waitFor();
-  assert.match(await officialTest.getAttribute("href"), /candidate_parser_version_id=/);
-  const writes = await fixtureWrites("/selection$|/validate$|/expectations$|/save-candidate$");
-  assert.deepEqual(writes.map(item => item.path.split("/").at(-1)), ["selection", "validate", "expectations", "validate", "save-candidate"]);
-  assert.deepEqual(writes[0].payload.selected_group_ids, ["http"]);
+  assert.match(await officialTest.getAttribute("href"), new RegExp(`candidate_parser_version_id=${candidateVersionId}`));
+  const writes = (await fixtureWrites(reviewWrites)).slice(priorReviewWrites);
+  assert.deepEqual(writes.map(item => item.path.split("/").at(-1)),
+    ["selection", "preview", "expectations", "save-candidate", "validate", "expectations", "validate", "save-candidate"]);
+  assert.equal(writes.at(-1).payload.review_scope ?? "independent", "independent");
   assert.deepEqual(writes.map(item => item.payload.expected_revision), writes.map((_, index) => writes[0].payload.expected_revision + index));
   await snap("08-test-parser-saved");
   assert.ok(!(await fixtureWrites("promote|activate|production")).length);
-  checks.push("home catalog detail and focus, choose logs, explicit internal model start, same model after reload and for regroup/generation, model settings save without a run, changed model for targeted retry, live generation, selection retention, source highlighting, technical JSON, partial validation with explicit group lock, heldout reveal, reviewed value save, validation refresh and test parser save");
+  checks.push("catalog and log selection, model restore and targeted retry, live generation, selection retention, source highlighting, and technical JSON",
+    "authoring review saves a test parser and opens a test preset while heldout stays hidden; optional independent validation retains the exact saved parser ID");
   await button("EN").click();
   await button("Theme").click();
   await button("Dark").click();

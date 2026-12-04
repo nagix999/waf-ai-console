@@ -101,7 +101,7 @@ function FieldTable({ field, onSelect, values, states, comparisons, confirmed, i
 }
 
 export default function ParserReadReview({
-  session, busy, validation = false, onPreview, onSaveExpectation, onValidate, onSaveCandidate,
+  session, busy, validation = false, onPreview, onSaveExpectation, onValidate, onSaveCandidate, onSelectGroups,
   onConfirmGroup, onModel, onImprove, onManageFormats, onManageGroups, onJobs,
   FieldExpectation, RuleStageChecks, onRefresh, onSources, inlineSetup, quickEditPanel,
   onEditingChange, selectionStore, onCaseRead, officialTestHref,
@@ -110,6 +110,7 @@ export default function ParserReadReview({
   const locked = session.rules_locked === true;
   const groups = session.groups || [], summary = session.validation_summary;
   const workflow = parserWorkflowSummary(session), status = parserWorkflowText(workflow, english);
+  const authoringSaved = workflow.saved_authoring === true && Boolean(officialTestHref);
   const issues = parserReviewIssues(workflow, groups, session.cases);
   const progress = currentParserAuthoringProgress(session), automatic = progress?.global_progress;
   const selectionStoreKey = locked ? session.id + ":holdout" : session.id;
@@ -141,7 +142,7 @@ export default function ParserReadReview({
   const previousLog = currentIndex > 0 ? cases[currentIndex - 1] : null;
   const nextLog = currentIndex >= 0 ? cases[currentIndex + 1] : null;
   const group = groupForCase(session, currentCase), raw = typeof current?.raw_payload === "string" ? current.raw_payload : null;
-  const view = requestedView || (locked ? "actual" : "proposed");
+  const view = requestedView || (locked || authoringSaved ? "actual" : "proposed");
   const currentTarget = [session.id, caseId, view].join(":");
   reviewTarget.current = currentTarget;
   const selection = caseSelection(current), selectedRuleId = current?.selected_rule_id || selection.selected_rule_id || selection.rule_id;
@@ -184,6 +185,8 @@ export default function ParserReadReview({
   const unresolved = chosen.find(item => needsScope(item) || needsFraming(item));
   const canValidate = chosen.length > 0 && chosen.every(prepared) && !unresolved;
   const canSave = locked && workflow.can_save && summary?.ready === true;
+  const canSaveAuthoring = workflow.can_save_authoring === true && !canSave && !authoringSaved;
+  const authoringBlocker = (workflow.authoring_blockers || []).find(item => item.code === "authoring_fields_unconfirmed");
 
   useEffect(() => { onEditingChange?.(editing); return () => onEditingChange?.(false); }, [editing, onEditingChange]);
   useEffect(() => () => { reviewTarget.current = null; }, []);
@@ -253,7 +256,13 @@ export default function ParserReadReview({
         if (!action.case_id && workflow.state === "holdout_match_missing" && onImprove) return onImprove();
         return setDetailMode(action.case_id ? "technical" : "issues");
       case "refresh_validation": return locked ? onValidate?.() : onPreview?.();
-      case "save_candidate": return canSave ? setActionMode("save") : undefined;
+      case "save_authoring_candidate": return canSaveAuthoring ? setActionMode("save_authoring") : undefined;
+      case "save_candidate":
+        if (canSave) {
+          setCandidateName(session.candidate_name || "");
+          setActionMode("save");
+        }
+        return undefined;
       case "create_improvement": return onImprove?.();
       case "refresh": return onRefresh?.();
       default: return undefined;
@@ -280,12 +289,16 @@ export default function ParserReadReview({
   const checking = progress?.running || workflow.state === "generation_running";
   const issueText = caseResult?.status === "failed" ? parserAuthoringCaseReasons(caseResult, english).join(" ") : "";
   const canChooseGroups = !locked && groups.some(prepared) && !checking && workflow.version === "parser-workflow-v1";
-  const useValidationAction = canChooseGroups && ["generation_partial", "validation_not_started"].includes(workflow.state);
-  const nextAction = status.action;
+  const hasSeparateLogs = session.split_summary?.holdout_count !== 0;
+  const promptAuthoringReview = !authoringSaved && !canSaveAuthoring && authoringBlocker && ["generation_partial", "validation_not_started", "holdout_match_missing"].includes(workflow.state);
+  const useValidationAction = hasSeparateLogs && canChooseGroups && !canSaveAuthoring && !promptAuthoringReview && ["generation_partial", "validation_not_started"].includes(workflow.state);
+  const nextAction = promptAuthoringReview ? authoringBlocker.action : status.action;
   const needsBetterCoverage = workflow.state === "holdout_match_missing" && onImprove;
   const actionLabel = needsBetterCoverage ? w("새 초안에서 적용 조건 검토", "Review matching in a new draft") :
     useValidationAction ? canValidate ? w("별도 로그로 검증", "Validate on separate logs")
     : w("검증할 그룹 선택", "Choose groups to validate") : status.actionLabel;
+  const saveFromAuthoring = actionMode === "save_authoring";
+  const chooseSaveGroups = actionMode === "select_authoring";
   const actionable = !checking && !actionMode && (useValidationAction || !["wait", "start_validation"].includes(nextAction.kind))
     && (onModel || !["generate_rules", "group_logs"].includes(nextAction.kind))
     && (nextAction.kind !== "save_candidate" || canSave)
@@ -300,7 +313,7 @@ export default function ParserReadReview({
     { count: issues.mismatchedFields, label: w("불일치 값", "Mismatched values") },
     { count: issues.automaticDifferences, label: w("자동 비교 불일치", "Automatic differences to review") },
   ].filter(metric => metric.count > 0);
-  const primaryIssue = visibleBlockers.find(item => item.action?.kind === nextAction.kind
+  const primaryIssue = promptAuthoringReview ? authoringBlocker : visibleBlockers.find(item => item.action?.kind === nextAction.kind
     && item.case_id === nextAction.case_id && item.group_id === nextAction.group_id && item.field === nextAction.field);
   const issueTarget = item => {
     const blocker = parserWorkflowBlocker(item, session, english);
@@ -311,11 +324,12 @@ export default function ParserReadReview({
   const caseLoadMessage = caseLoading ? w("선택한 로그를 불러오고 있습니다.", "Loading the selected log.")
     : caseError ? w("선택한 로그를 불러오지 못했습니다.", "Could not load the selected log.") : null;
   return <div className="pws-review" data-stage={locked || validation ? "validation" : "result"}>
-    {inlineSetup || <section className="pws-review-next" data-tone={status.tone} aria-label={w("현재 상태와 다음 작업", "Current status and next action")}>
+    {inlineSetup || <section className="pws-review-next" data-tone={workflow.state === "holdout_match_missing" && (canSaveAuthoring || authoringSaved) ? "review" : status.tone} aria-label={w("현재 상태와 다음 작업", "Current status and next action")}>
       <div aria-live="polite" aria-atomic="true">
-        <span className="pws-review-stage-label">{locked || validation ? w("별도 로그 검증", "Validation on separate logs") : w("생성용 로그 확인", "Review authoring logs")}</span>
+        <span className="pws-review-stage-label">{locked ? w("별도 로그 검증", "Validation on separate logs") : authoringSaved ? w("저장 결과", "Save result") : w("생성용 로그 확인", "Review authoring logs")}</span>
         <strong>{status.title}</strong>
         <span>{status.reason}</span>
+        {canSaveAuthoring && <span>{w("확인한 로그를 바탕으로 테스트용 파서를 저장할 수 있습니다.", "Save the parser for testing using the logs you reviewed.")}</span>}
         {automatic && !locked && <span>{w("통과 " + automatic.passed + " / 확인 필요 " + automatic.failed + " / 미완료 " + automatic.unchecked,
           automatic.passed + " passed / " + automatic.failed + " need attention / " + automatic.unchecked + " incomplete")}
           {automatic.remaining > 0 && automatic.stop_reason && automatic.stop_reason !== "completed" && " / " + parserAutomaticStopLabel(automatic.stop_reason, english)}</span>}
@@ -328,17 +342,30 @@ export default function ParserReadReview({
         </div>}
         {primaryTarget && <span className="pws-review-issue-target">{w("먼저 확인할 항목", "First item to review")} <b>{primaryTarget}</b></span>}
       </div>
-      {actionable && (nextAction.kind === "create_official_test"
-        ? !editing && !busy && <NavigationAction href={officialTestHref}>{w("공식 테스트 만들기", "Create Official Test")}</NavigationAction>
-        : <button type="button" className="primary" disabled={busy || editing}
-          onClick={() => useValidationAction ? setActionMode("validate") : runAction(nextAction)}>{actionLabel}</button>)}
+      {!actionMode && !checking && <div className="pws-review-next-actions">
+        {canSaveAuthoring ? <button type="button" className="primary" disabled={busy || editing} onClick={() => setActionMode("save_authoring")}>
+          {w("테스트용 파서 저장", "Save test parser")}</button>
+          : promptAuthoringReview ? <button type="button" className="primary" disabled={busy || editing} onClick={() => runAction(nextAction)}>
+            {w("추출값 확인", "Review extracted values")}</button>
+            : actionable && (nextAction.kind === "create_official_test"
+              ? !editing && !busy && <NavigationAction href={officialTestHref}>{authoringSaved ? w("테스트 만들기", "Create Test") : w("공식 테스트 만들기", "Create Official Test")}</NavigationAction>
+              : <button type="button" className="primary" disabled={busy || editing}
+                onClick={() => useValidationAction ? setActionMode("validate") : runAction(nextAction)}>{actionLabel}</button>)}
+        {authoringSaved && nextAction.kind !== "create_official_test" && !editing && !busy && <NavigationAction href={officialTestHref}>{w("테스트 만들기", "Create Test")}</NavigationAction>}
+        {hasSeparateLogs && workflow.independent_validation_available && canChooseGroups && !useValidationAction && <button type="button" className="secondary"
+          disabled={busy || editing} onClick={() => setActionMode("validate")}>{w("별도 로그 검증", "Validate on separate logs")}</button>}
+      </div>}
     </section>}
-    {actionMode === "validate" && !locked && <section ref={actionPanel} tabIndex={-1} className="pws-review-action" aria-label={w("검증 대상 선택", "Select groups to validate")}>
+    {(actionMode === "validate" || chooseSaveGroups) && !locked && <section ref={actionPanel} tabIndex={-1} className="pws-review-action"
+      aria-label={chooseSaveGroups ? w("저장할 그룹 선택", "Choose groups to save") : w("검증 대상 선택", "Select groups to validate")}>
       <div className="pws-review-action-head">
-        <div><h3>{w("검증할 그룹", "Groups to validate")}</h3><p>{w("검증을 시작하면 생성에 쓰지 않은 로그가 열리고, 파서와 선택한 그룹이 고정됩니다.", "Starting validation reveals unused logs and locks the parsers and group selection.")}</p></div>
+        <div>{chooseSaveGroups ? <><h3>{w("저장할 그룹", "Groups to save")}</h3><p>{w("테스트에서 사용할 그룹을 선택하세요.", "Choose the groups to use in testing.")}</p></>
+          : <><h3>{w("검증할 그룹", "Groups to validate")}</h3><p>{w("검증을 시작하면 생성에 쓰지 않은 로그가 열리고, 파서와 선택한 그룹이 고정됩니다.", "Starting validation reveals unused logs and locks the parsers and group selection.")}</p></>}</div>
         <div className="pws-review-controls"><button type="button" className="secondary" disabled={busy} onClick={() => setActionMode(null)}>{w("취소", "Cancel")}</button>
-          <button type="button" className="primary" disabled={busy || editing || !canValidate} onClick={async () => { if (await onValidate?.(selectedIds)) setActionMode(null); }}>
-            {w(chosen.length + "개 그룹 검증 시작", "Validate " + chosen.length + " groups")}</button></div>
+          <button type="button" className="primary" disabled={busy || editing || !canValidate} onClick={async () => {
+            const apply = chooseSaveGroups ? onSelectGroups : onValidate;
+            if (await apply?.(selectedIds)) setActionMode(null);
+          }}>{chooseSaveGroups ? w("선택한 그룹 사용", "Use chosen groups") : w(chosen.length + "개 그룹 검증 시작", "Validate " + chosen.length + " groups")}</button></div>
       </div>
       <div className="pws-review-group-choices">{groups.map(item => <label key={item.group_id}>
         <input type="checkbox" checked={selectedIds.includes(item.group_id)} disabled={busy || editing || !prepared(item) && !selectedIds.includes(item.group_id)}
@@ -354,9 +381,14 @@ export default function ParserReadReview({
         }}>{w("확인할 그룹 보기", "Review group")}</button>
       </div>}
     </section>}
-    {actionMode === "save" && canSave && <form ref={actionPanel} tabIndex={-1} className="pws-review-action pws-review-save" onSubmit={async event => {
+    {(actionMode === "save" && canSave || saveFromAuthoring && canSaveAuthoring) && <form ref={actionPanel} tabIndex={-1} className="pws-review-action pws-review-save" onSubmit={async event => {
       event.preventDefault();
-      if (!busy && !editing && candidateName.trim() && await onSaveCandidate?.({ name: candidateName.trim() })) setActionMode(null);
+      const name = candidateName.trim();
+      if (!busy && !editing && name) {
+        await onSaveCandidate?.({ name, ...(saveFromAuthoring ? { review_scope: "authoring" } : {}) },
+          saveFromAuthoring && workflow.authoring_selection_required ? selectedIds : undefined);
+        setActionMode(null);
+      }
     }}>
       <label>{w("테스트용 파서 이름", "Test parser name")}<input required maxLength={120} autoComplete="off" value={candidateName} onChange={event => setCandidateName(event.target.value)} /></label>
       <div className="pws-review-controls"><button type="button" className="secondary" disabled={busy} onClick={() => setActionMode(null)}>{w("취소", "Cancel")}</button>
@@ -409,7 +441,8 @@ export default function ParserReadReview({
           {onJobs && <button type="button" disabled={editing} onClick={() => openTool(onJobs)}>{w("작업 이력", "Job history")}</button>}
           {onSources && <button type="button" disabled={editing} onClick={() => openTool(onSources)}>{w("선택한 로그 정보", "Input selection")}</button>}
           {!locked && onPreview && <button type="button" disabled={busy || editing} onClick={() => openTool(onPreview)}>{w("추출 결과 갱신", "Refresh extraction results")}</button>}
-          {canChooseGroups && !useValidationAction && <button type="button" disabled={busy || editing} onClick={() => openTool(() => setActionMode("validate"))}>{w("검증할 그룹 선택", "Choose validation groups")}</button>}
+          {canChooseGroups && onSelectGroups && groups.length > 1 && <button type="button" disabled={busy || editing} onClick={() => openTool(() => setActionMode("select_authoring"))}>{w("저장할 그룹 선택", "Choose groups to save")}</button>}
+          {hasSeparateLogs && canChooseGroups && !useValidationAction && !workflow.independent_validation_available && <button type="button" disabled={busy || editing} onClick={() => openTool(() => setActionMode("validate"))}>{w("검증할 그룹 선택", "Choose validation groups")}</button>}
           {locked && onValidate && workflow.state !== "saved" && <button type="button" disabled={busy || editing} onClick={() => openTool(() => onValidate())}>{w("파싱 검증 다시 실행", "Rerun parsing validation")}</button>}
           {locked && onImprove && <button type="button" disabled={busy || editing} onClick={() => openTool(onImprove)}>{w("새 작업에서 파서 개선", "Improve parser in new work")}</button>}
           {onRefresh && <button type="button" disabled={busy || editing} onClick={() => openTool(onRefresh)}>{w("최신 상태 조회", "Refresh work")}</button>}
@@ -463,7 +496,7 @@ export default function ParserReadReview({
               {!parsed && <p className="pws-review-empty">{checking ? w("검사가 끝나면 이 로그의 추출값을 표시합니다.", "Extracted values appear when checks finish.")
                 : w("이 로그의 추출 기록이 없습니다.", "There is no extraction record for this log.")}</p>}
               {(parsed || onSaveExpectation) && <FieldTable {...{ field, values, states, comparisons, confirmed, independent, editing, w }}
-                validation={locked && !showingProposal} passed={workflow.state === "saved" || workflow.state === "ready_to_save"} onSelect={selectField}
+                validation={locked && !showingProposal} passed={workflow.state === "saved" || workflow.state === "ready_to_save" || authoringSaved && !locked} onSelect={selectField}
                 editor={editField && field && <FieldExpectation key={caseId + ":" + field} item={current} field={field} group={group}
                   expectation={{ fields: confirmed }} value={values[field]} busy={busy} open onClose={() => setEditField(false)} onSave={onSaveExpectation} />} />}
               {notice && <p role="status" className="pws-review-note">{notice}</p>}

@@ -70,7 +70,7 @@ def test_unsupported_or_ambiguous_member_keeps_the_entire_group_out_of_code_adop
         samples[1]["raw_payload"] = samples[1]["raw_payload"].replace("\r\n", "#015#012")
     elif bad == "unobserved_stored_layout":
         for sample in samples:
-            sample["raw_payload"] = sample["raw_payload"].replace("\r\n", "#015#012")
+            sample["raw_payload"] = sample["raw_payload"].replace("\r\n", "#099#099")
     else:
         samples[1]["waf_vendor"] = "AnotherVendor"
     before = deepcopy((samples, group))
@@ -89,12 +89,24 @@ def test_matching_hint_distinguishes_observed_syntax_from_whole_rule_qualificati
 
 
 @pytest.mark.parametrize("wrapped", [False, True])
-def test_sparse_stored_header_keeps_full_originals_for_model_fallback(wrapped):
+def test_sparse_stored_header_keeps_version_and_original_positions(wrapped):
     samples, group = inputs("#015#012", wrapped)
+    for sample in samples:
+        sample["raw_payload"] = sample["raw_payload"].replace("Host: fixture.invalid", "X-Forwarded-For: 192.0.2.10")
     before = deepcopy(samples)
-    # The unchanged observer needs another established boundary for this
-    # literal layout; one unterminated header is not enough evidence to infer it.
     assert old.compile_http_draft(samples, group) is None
-    assert current.compile_http_draft_v2(samples, group) is None
-    assert current.common_http_match_hint(samples, group) is None
+    result = current.compile_http_draft_v2(samples, group)
+    assert result["proposal"]["framing"]["line_separator"] == "#015#012"
+    rule = {"rule_id": "synthetic", "rule_version": 1, "waf_vendor": "SyntheticVendor",
+            "definition": result["proposal"], "format_confirmation": {"scope": False, "framing": True}}
+    for sample in samples:
+        raw = sample["raw_payload"]
+        row = inspect_rule(raw, rule, waf_vendor="SyntheticVendor")
+        assert row["runtime_eligible"] and row["source"]["valid"]
+        parsed = row["parsed"]
+        start, end = parsed["raw_source_spans"]["protocol"][0]
+        assert parsed["protocol"] == raw[start:end] == "HTTP/1.1"
+        assert parsed["headers"]["x-forwarded-for"] == ["192.0.2.10"]
+        assert parsed["parse_status"] == "partial" and "headers_terminator_missing" in parsed["warnings"]
+        assert parsed["normalization"]["field_states"]["body"] == "needs_confirmation"
     assert samples == before

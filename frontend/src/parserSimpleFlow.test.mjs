@@ -175,6 +175,24 @@ test("a saved candidate retains its next action while viewing an excluded failed
   assert.doesNotMatch(html, /이 그룹만 다시 생성/);
 });
 
+test("a parser can be saved for testing when separate logs do not cover the rule", () => {
+  const Page = load("./ParserWorkbenchV2Review.jsx"), value = reviewSession();
+  value.rules_locked = true;
+  value.selected_group_ids = ["ready"];
+  value.workflow_summary = { version: "parser-workflow-v1", revision: value.revision, state: "holdout_match_missing",
+    stage: "validation", can_save_authoring: true, next_action: { kind: "review_rule" }, blockers: [] };
+  const render = (props = {}) => renderToStaticMarkup(createElement(Page, { session: value, unified: true,
+    onSaveCandidate() {}, ...props }));
+  assert.match(render(), /이 규칙에 맞는 별도 검증 로그가 없습니다/);
+  assert.match(render(), /테스트용 파서 저장/);
+  assert.doesNotMatch(render(), /파싱 검증을 통과했습니다/);
+  value.workflow_summary.can_save_authoring = false;
+  value.workflow_summary.saved_authoring = true;
+  const saved = render({ officialTestHref: "#evaluate/tests/new?candidate_parser_version_id=synthetic-id" });
+  assert.match(saved, /<span>테스트 만들기<\/span>/);
+  assert.doesNotMatch(saved, /테스트용 파서 저장/);
+});
+
 test("simple review offers per-log confirmation only for source-verified extracted values", () => {
   const Page = load("./ParserWorkbenchV2Review.jsx"), value = reviewSession();
   value.cases[0].valid_source_spans = true;

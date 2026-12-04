@@ -30,7 +30,7 @@ import "./parserWorkspace.css";
 
 const stepNames = { data: ["입력 선택", "Choose inputs"], formats: ["형식 확인 / 규칙 생성", "Formats / rules"], verify: ["원문 대조 / 파싱 검증", "Review / validate"] };
 
-const phases = [["로그 선택", "Choose logs"], ["그룹 확인", "Review groups"], ["추출 결과", "Review extraction"], ["검증 및 저장", "Validate and save"]];
+const phases = [["로그 선택", "Choose logs"], ["그룹 확인", "Review groups"], ["추출 결과", "Review extraction"], ["테스트용 저장", "Save for testing"]];
 const summaryView = { summary: true };
 const unavailableModelCodes = new Set(["parser_internal_vllm_required", "parser_verified_profile_required", "parser_vllm_target_blocked", "parser_profile_changed"]);
 
@@ -337,20 +337,25 @@ export default function ParserWorkbench({ route: controlledRoute, onNavigate, on
       else setModelRequest(choice);
     });
   }
+  async function selectPreparedGroups(value, ids) {
+    const saved = value.selected_group_ids;
+    if (value.rules_locked || !Array.isArray(ids) || saved?.length === ids.length && ids.every(id => saved.includes(id))) return value;
+    return adoptSession(await api.selectGroups(value.id, ids, value.revision, summaryView));
+  }
   async function validateGroups(ids) {
     return action(async () => {
-      let value = session;
-      const targetId = value.id;
-      if (!value.rules_locked && Array.isArray(ids)) {
-        const saved = value.selected_group_ids;
-        if (saved == null || JSON.stringify([...saved].sort()) !== JSON.stringify([...ids].sort())) {
-          value = adoptSession(await api.selectGroups(targetId, ids, value.revision, summaryView));
-        }
-      }
+      const targetId = session.id;
+      const value = await selectPreparedGroups(session, ids);
       // Always use the revision returned by the selection save. If validation
       // fails, retain that saved selection but never claim that checks passed.
       adoptSession(await api.validate(targetId, value.revision, summaryView));
       if (mounted.current && currentRoute.current?.sessionId === targetId) performNavigate({ view: "session", sessionId: targetId, step: "verify" });
+    });
+  }
+  async function saveCandidate(payload, ids) {
+    return action(async () => {
+      const value = payload.review_scope === "authoring" ? await selectPreparedGroups(session, ids) : session;
+      adoptSession(await api.saveCandidate(value.id, { ...payload, expected_revision: value.revision }, summaryView));
     });
   }
   async function saveGroupRule(groupId, rule) {
@@ -365,8 +370,9 @@ export default function ParserWorkbench({ route: controlledRoute, onNavigate, on
   const currentV2 = route.view === "session" && session?.workbench_version === 2;
   const showLogGroups = currentV2 && !session.rules_locked && (step === "groups" || !session.groups_confirmed);
   const reviewingValidation = step === "verify" || session?.rules_locked === true;
-  const phase = route.view === "new" ? 0 : showLogGroups ? 1 : reviewingValidation ? 3 : 2;
-  const completedPhases = [Boolean(session), session?.groups_confirmed, session?.rules_locked, session?.status === "saved"];
+  const savedForTest = session?.workflow_summary?.saved_authoring === true && session?.status === "saved";
+  const phase = route.view === "new" ? 0 : showLogGroups ? 1 : reviewingValidation || savedForTest ? 3 : 2;
+  const completedPhases = [Boolean(session), session?.groups_confirmed, session?.rules_locked || savedForTest, session?.status === "saved"];
   const officialTestHref = session?.candidate_version_id ? `#evaluate/tests/new?candidate_parser_version_id=${encodeURIComponent(session.candidate_version_id)}` : null;
   const openExtraction = () => action(async () => {
     const chosen = (session.groups || []).filter(group => !session.selected_group_ids || session.selected_group_ids.includes(group.group_id));
@@ -438,7 +444,8 @@ export default function ParserWorkbench({ route: controlledRoute, onNavigate, on
           progressDialogOpen={progressDialogOpen} onProgressDialogOpenChange={setProgressDialogOpen}
           onSaveExpectation={items => action(async () => { adoptSession(await api.expectations(session.id, items, session.revision, summaryView)); })}
           onValidate={validateGroups}
-          onSaveCandidate={payload => action(async () => { adoptSession(await api.saveCandidate(session.id, { ...payload, expected_revision: session.revision }, summaryView)); })} />}
+          onSelectGroups={ids => action(async () => { const value = await selectPreparedGroups(session, ids); await previewSession(value.id, value.revision); })}
+          onSaveCandidate={saveCandidate} />}
       </div> : session && <>
         <div className="pw-session-context"><span>{w("입력 고정됨", "Inputs frozen")}</span><span>{w("제안용", "Authoring")} <strong>{session.split_summary?.authoring_count ?? "—"}</strong></span><span>{w("별도 검증용", "Validation")} <strong>{session.split_summary?.holdout_count ?? "—"}</strong></span><span>{w("기존 결과 / 운영 변경 없음", "Existing results / Production unchanged")}</span></div>
         {active && <p className="pw-running" role="status">{w("내부 모델이 작업 중입니다. 완료하면 결과를 표시합니다.", "The internal model is working. Results appear when ready.")}</p>}{pollStopped && <p className="notice" role="status">{w("진행 정보를 갱신하지 못했습니다. 자동으로 다시 연결합니다. 서버 작업은 계속 진행됩니다.", "Progress could not be updated. Reconnecting automatically; the server job continues.")}</p>}

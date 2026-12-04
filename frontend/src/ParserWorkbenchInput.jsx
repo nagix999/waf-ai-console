@@ -76,6 +76,7 @@ export default function ParserWorkbenchInput({ catalog, busy, onSubmit, improvem
     if (!ready || busy) return;
     onSubmit({
       workbench_version: 2,
+      ...(!improvement ? { allow_authoring_only: true } : {}),
       ...(name.trim() ? { name: name.trim() } : {}),
       source: { ...previewSource, case_ids: selection },
       max_cases: countLimit,

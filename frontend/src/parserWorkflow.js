@@ -10,8 +10,8 @@ const STATES = {
   scope_confirmation_required: ["수집 범위를 확인하세요", "Confirm the collection scope", "본문만 수집한 로그인지 원문과 실제 수집 방식을 대조해야 합니다.", "Compare the source and collection process before confirming a body-only capture."],
   framing_confirmation_required: ["장비가 붙인 표시를 확인하세요", "Confirm device notation", "구분 표기와 끝 표시가 요청 내용이 아닌지 원문과 비교해야 합니다.", "Compare the source to confirm separator notation and end markers are device-added."],
   authoring_failed: ["생성용 로그를 처리하지 못했습니다", "Authoring inputs could not be parsed", "이 파서가 생성에 사용한 로그 일부를 처리하지 못합니다. 실패 항목과 적용 조건을 확인하세요.", "The parser does not handle some authoring inputs. Review failed inputs and matching conditions."],
-  validation_not_started: ["파서 생성 완료 / 파싱 검증 전", "Parsers generated / not validated", "생성에 사용하지 않은 로그로 추출 결과를 확인해야 합니다. 생성 완료는 검증 통과가 아닙니다.", "Validate extraction with logs not used for authoring. Generation is not validation."],
-  holdout_match_missing: ["검증용 로그에 적용된 사례가 없습니다", "No qualifying validation case", "선택한 파서가 처리할 수 있는 별도 검증 표본이 없습니다. 적용 조건과 표본 구성을 검토하세요.", "The selected parser has no qualifying held-out case. Review matching conditions and sample coverage."],
+  validation_not_started: ["파서 생성 완료", "Parsers generated", "생성에 사용한 로그에서 추출값을 확인하세요. 별도 로그 검증은 운영 반영을 준비할 때 진행할 수 있습니다.", "Review extracted fields in the authoring logs. Validate on separate logs when preparing for Production."],
+  holdout_match_missing: ["이 규칙에 맞는 별도 검증 로그가 없습니다", "No matching log in separate validation", "선택한 규칙과 같은 형식의 로그가 별도 표본에 있어야 운영 반영을 검토할 수 있습니다.", "A separate log matching this format is required for Production Review."],
   expected_values_required: ["검증에 필요한 추출값을 확인하세요", "Review required extraction values", "원문에서 확인한 올바른 값이 아직 없습니다. 파서 오류로 판정된 상태는 아닙니다.", "Required values have not been checked against the source. This is not a parser failure."],
   extraction_mismatch: ["원문과 다른 추출값이 있습니다", "Extracted values do not match", "원문, 확인한 기준값과 파서 결과를 비교하세요. 파서가 틀렸다면 새 초안에서 수정합니다.", "Compare source, reviewed values and extraction. A faulty locked parser needs a new improvement draft."],
   independent_field_mismatch: ["자동 비교에서 다른 값이 나왔습니다", "An automatic check found a difference", "원문에서 올바른 값을 확인해 기준값으로 저장하세요.", "Check the source and record the correct value before continuing."],
@@ -22,6 +22,7 @@ const STATES = {
   validation_stale: ["변경한 값으로 검증 결과를 갱신하세요", "Update validation after changes", "현재 추출값 확인 내용과 이전 검증 기록이 다릅니다. 모델 호출 없이 다시 비교합니다.", "Reviewed values changed after validation. Recompute the comparison without a model call."],
   validation_failed: ["검증 결과를 확인해야 합니다", "Validation needs attention", "아래 미해결 항목을 확인하세요. 재실행만으로 해결되는 상태는 아닐 수 있습니다.", "Review the blockers below. Repeating validation alone may not resolve them."],
   ready_to_save: ["파싱 검증을 통과했습니다", "Parsing validation passed", "선택한 그룹의 저장 조건을 모두 충족했습니다. 테스트용 파서로 저장할 수 있습니다.", "The selected groups meet the current save requirements. Save them as a test candidate."],
+  saved_for_test: ["테스트용 파서 저장 완료", "Test parser saved", "별도 검증은 미완료 상태입니다. 저장한 파서로 테스트할 수 있습니다.", "Separate validation is pending. The saved parser is available for testing."],
   saved: ["테스트용 파서 저장 완료", "Test parser saved", "파서 생성과 파싱 검증 작업이 끝났습니다. 운영 사용 여부는 별도로 표시합니다.", "Authoring and parsing validation are complete. Production use is shown separately."],
   selection_invalid: ["검증할 그룹을 다시 선택하세요", "Review the validation selection", "그룹 구성이나 생성 상태가 바뀌었습니다. 사용할 그룹을 확인해야 합니다.", "Grouping or generation changed. Confirm which groups to validate."],
   unrecorded: ["현재 작업 상태를 확인하세요", "Check the current work status", "이 기록에는 상세 진행 상태가 없습니다. 최신 작업을 불러와 확인하세요.", "This record lacks workflow details. Load the current work to inspect it."],
@@ -34,6 +35,7 @@ const ACTIONS = {
   review_expected: ["미확인 추출값 보기", "Review unconfirmed values"], review_mismatch: ["불일치 결과 보기", "Review mismatches"],
   review_rule: ["문제 항목 보기", "Review the affected inputs"], create_improvement: ["새 초안으로 파서 수정", "Improve in a new draft"],
   refresh_validation: ["검증 결과 갱신", "Update validation"], save_candidate: ["테스트용 파서 저장", "Save test parser"],
+  save_authoring_candidate: ["테스트용 파서 저장", "Save test parser"],
   create_official_test: ["공식 테스트 시작", "Start Official Test"], refresh: ["최신 상태 불러오기", "Load current state"],
 };
 
@@ -42,6 +44,7 @@ const BLOCKERS = {
   grouping_failed: ["로그 그룹 분류 실패", "Log grouping failed"],
   scope_unconfirmed: ["본문 수집 범위 미확인", "Body collection scope not confirmed"], framing_unconfirmed: ["장비 표시 미확인", "Device notation not confirmed"],
   authoring_unqualified: ["생성용 로그 처리 실패", "Authoring input not qualified"], holdout_match_missing: ["적용 가능한 검증 표본 없음", "No qualifying validation case"],
+  authoring_fields_unconfirmed: ["생성용 로그의 추출값 미확인", "Authoring values need review"],
   expected_values_unconfirmed: ["올바른 추출값 미확인", "Correct extraction value not reviewed"], extraction_mismatch: ["추출값 불일치", "Extraction mismatch"],
   independent_field_mismatch: ["자동 비교 불일치", "Automatic check differs"],
   baseline_regression: ["기존 처리 결과 변경", "Previous parsing changed"], source_invalid: ["원문 연결 오류", "Invalid source linkage"],
@@ -54,7 +57,9 @@ const safeCount = value => Number.isSafeInteger(value) && value >= 0 ? value : n
 export function parserWorkflowSummary(session) {
   const stored = session?.workflow_summary;
   if (stored?.version === "parser-workflow-v1" && Object.hasOwn(STATES, stored.state) && Number.isSafeInteger(stored.revision) && stored.revision === session?.revision) {
-    return { ...stored, can_save: stored.can_save === true && stored.state === "ready_to_save", blockers: Array.isArray(stored.blockers) ? stored.blockers : [] };
+    return { ...stored, can_save: stored.can_save === true && stored.state === "ready_to_save",
+      blockers: Array.isArray(stored.blockers) ? stored.blockers : [],
+      authoring_blockers: Array.isArray(stored.authoring_blockers) ? stored.authoring_blockers : [] };
   }
   if (stored?.version === "parser-workflow-v1") return { version: "stale-display", state: "unrecorded", stage: "review", can_save: false, rules_locked: session?.rules_locked === true, production_applied: null, blockers: [], next_action: { kind: "refresh" } };
   // Older records can show known progress, but only the server may declare a
@@ -79,7 +84,7 @@ export function parserWorkflowText(summary, english = false) {
   return { title: grouping ? english ? "Grouping similar logs" : "비슷한 로그를 분류하고 있습니다" : summary?.state === "expected_values_required" && count > 0
     ? english ? `Review ${summary.blockers_truncated ? "at least " : ""}${count} required extraction values` : `검증에 필요한 추출값 ${count}개${summary.blockers_truncated ? " 이상" : ""}를 확인하세요` : labels[english ? 1 : 0],
     reason: grouping ? english ? "Review and adjust the proposed groups when this model job finishes." : "모델 작업이 끝나면 제안된 그룹을 확인하고 조정할 수 있습니다." : labels[english ? 3 : 2], action: { ...action, kind }, actionLabel: grouping ? english ? "Grouping logs" : "로그 분류 중" : ACTIONS[kind][english ? 1 : 0],
-    tone: ["saved", "ready_to_save"].includes(summary?.state) ? "success" : ["generation_running", "generation_pending", "validation_not_started"].includes(summary?.state) ? "info"
+    tone: ["saved", "saved_for_test", "ready_to_save"].includes(summary?.state) ? "success" : ["generation_running", "generation_pending", "validation_not_started"].includes(summary?.state) ? "info"
       : ["generation_partial", "expected_values_required", "independent_field_mismatch", "scope_confirmation_required", "framing_confirmation_required", "groups_unconfirmed", "selection_invalid", "validation_stale"].includes(summary?.state) ? "review" : "error" };
 }
 
@@ -91,7 +96,7 @@ export function parserWorkflowPhases(session, english = false) {
   const selected = (session?.groups || []).filter(group => !session.selected_group_ids || session.selected_group_ids.includes(group.group_id));
   const generationDone = session?.groups_confirmed === true && selected.length > 0
     && selected.every(group => Boolean(group.rule) && group.generation_status !== "failed");
-  const saved = summary.state === "saved";
+  const saved = ["saved", "saved_for_test"].includes(summary.state);
   const hasResults = generationDone || (session?.groups || []).some(group => Boolean(group.rule))
     || ["generation_partial", "generation_failed"].includes(summary.state);
   const running = summary.state === "generation_running";

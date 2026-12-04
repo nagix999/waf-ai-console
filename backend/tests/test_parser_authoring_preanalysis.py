@@ -120,6 +120,8 @@ def test_oversized_field_values_and_excess_headers_are_omitted_not_truncated_int
     "not HTTP\r\nHost: fixture.invalid", "body /@/ X-Name: literal",
     "message /tmp", 'message /tmp\r\nContent-Disposition: form-data; name="x"',
     "GET /path-without-protocol-or-header-context",
+    "GET /plain#015#012Host: fixture.invalid",
+    "GET /partial HTTP/1.1#015#012value without a header name",
 ])
 def test_ambiguous_or_body_only_sources_do_not_get_made_up_fields(raw):
     assert analysis.authoring_preanalysis([sample(raw)])["request_candidates"] == []

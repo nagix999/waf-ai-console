@@ -230,6 +230,13 @@ field and never becomes an expected value automatically. Once a candidate is
 saved, the official Test form opens with that parser selected and waits for the
 user to select the approved evaluation dataset and start the Test.
 
+Test-only saving checks the selected rules against the authoring logs and
+requires a source-reviewed example for each rule. The author's confirmed
+collection scope and framing, source positions and baseline regression checks
+still apply. Separate validation uses logs held out at selection and is
+required for Production Review. A published parser version falls back to its
+pinned common parser for an unmatched, unqualified or ambiguous input.
+
 The work list retains its lightweight catalog query. Records lacking a current
 task summary direct the user to details instead of inferring completion from
 legacy row status. Reading task summaries never generates rules or reruns the
@@ -526,6 +533,9 @@ The existing /api/v1/admin/parser-workbench namespace keeps its administrator,
 audit and no-store requirements.
 
 - Create with workbench_version=2; omission retains the v1 session contract.
+- New v2 work may opt in to `allow_authoring_only` when the chosen logs belong
+  to one family. Those logs remain in authoring, with zero separate validation
+  cases. The parser can be saved for testing after source review.
 - Add `view=summary` to v2 session reads, creation and session mutations for
   progress, group membership and case metadata. The application requests one
   case at a time via `GET sessions/{id}/cases/{case_id}?expected_revision=N`.
@@ -557,6 +567,10 @@ audit and no-store requirements.
 - POST sessions/{id}/selection accepts expected_revision and nonempty,
   duplicate-free selected_group_ids for prepared groups. Unknown or failed
   groups, active jobs, stale revisions and locked rules are rejected.
+- POST sessions/{id}/save-candidate accepts `review_scope=authoring` in the
+  JSON body for v2 test-only saving. Separate validation is the default scope.
+  The authoring check skips sealed logs and preserves their locked or unlocked
+  state. The workflow distinguishes test-only saving from Production review.
 - V2 detail adds selected_group_ids (null means the historical all-format
   contract), selection_summary and generation_summary. Generation outcomes are
   all, partial, none or pending; a failed low-level job is not rewritten as a

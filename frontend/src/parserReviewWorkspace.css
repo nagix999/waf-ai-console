@@ -31,8 +31,11 @@
 .pws-review .pws-review-next[data-tone="review"] { --pws-state: var(--amber); }
 .pws-review .pws-review-next[data-tone="error"] { --pws-state: var(--red); }
 .pws-review-next > div { display: grid; gap: 4px; min-width: 0; }
+.pws-review-next > .pws-review-next-actions { display: flex; flex-wrap: wrap; justify-content: flex-end; gap: 8px; }
+.pws-review-next-actions > * { max-width: 100%; }
+.pws-review-next > .pws-review-next-actions:empty { display: none; }
 .pws-review-next strong { font-size: 15px; line-height: 1.35; }
-.pws-review-next > div span, .pws-review-action p { color: var(--muted); font-size: 12px; line-height: 1.45; }
+.pws-review-next > div[aria-live] span, .pws-review-action p { color: var(--muted); font-size: 12px; line-height: 1.45; }
 .pws-review-next > :is(button, a) { flex-shrink: 0; max-width: 100%; }
 .pws-review-next .pws-review-stage-label { color: var(--pws-state); font-weight: 700; }
 .pws-review-counts { display: flex; flex-wrap: wrap; gap: 3px 12px; }

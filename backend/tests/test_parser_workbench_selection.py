@@ -16,7 +16,7 @@ from app.services.parser_rule_versions_v3 import create_rule_bundle_version
 from app.services.parser_rule_versions_v4 import read_any_rule_bundle
 from app.services.parser_versions import BASELINE_ID
 from test_parser_workbench import PREFIX, login, profile, run, sources
-from test_parser_workbench_v2 import v2_rule
+from test_parser_workbench_v2 import create, groups, v2_rule
 
 
 pytestmark = pytest.mark.usefixtures("legacy_parser_authoring_contracts")
@@ -110,6 +110,115 @@ def _expected(client, session, *, wrong_http=False, include_holdout=True, includ
         "expected_revision": session["revision"], "items": items})
     assert response.status_code == 200, response.text
     return response.json()
+
+
+def _save(client, session, scope="authoring", name="Synthetic reviewed draft"):
+    return client.post(PREFIX + f"/sessions/{session['id']}/save-candidate?view=summary", json={
+        "expected_revision": session["revision"], "name": name, "review_scope": scope})
+
+
+def test_test_only_save_checks_authoring_without_opening_holdout_and_reuses_candidate(client, monkeypatch):
+    login(client)
+    session = groups(client, create(client), rule=v2_rule())
+    assert not session["workflow_summary"]["can_save_authoring"]
+    blocker = session["workflow_summary"]["authoring_blockers"][0]
+    assert blocker["code"] == "authoring_fields_unconfirmed" and blocker["field"] == "method"
+    assert next(case["role"] for case in session["cases"] if case["case_id"] == blocker["case_id"]) == "authoring"
+    refused = _save(client, session)
+    assert refused.status_code == 409 and refused.json()["detail"] == "parser_workbench_authoring_review_required"
+    session = _expected(client, session, include_holdout=False)
+    assert session["workflow_summary"]["can_save_authoring"]
+    materialize = common.materialize_cases
+    with monkeypatch.context() as patch:
+        def authoring_only(row, crypto, frozen, cases):
+            assert all(case["role"] == "authoring" for case in cases)
+            return materialize(row, crypto, frozen, cases)
+        patch.setattr(common, "materialize_cases", authoring_only)
+        response = _save(client, session)
+    assert response.status_code == 201, response.text
+    saved = response.json()
+    candidate_id = saved["candidate_version_id"]
+    assert saved["status"] == "saved" and saved["candidate_name"] == "Synthetic reviewed draft"
+    assert saved["workflow_summary"]["state"] == "saved_for_test"
+    assert saved["workflow_summary"]["saved_authoring"] and not saved["workflow_summary"]["saved_current"]
+    assert saved["workflow_summary"]["independent_validation_available"]
+    assert not saved["rules_locked"] and saved["validation_summary"] is None
+    holdout = next(case for case in saved["cases"] if case["role"] == "holdout")
+    detail = client.get(PREFIX + f"/sessions/{saved['id']}/cases/{holdout['case_id']}?expected_revision={saved['revision']}")
+    assert detail.status_code == 422 and detail.json()["detail"] == "parser_holdout_hidden"
+    with client.app.state.session_factory() as db:
+        assert not common.workbench_parser_review_ready(db, candidate_id, BASELINE_ID)
+        assert db.get(ParserConfiguration, 1).active_version_id == BASELINE_ID
+        assert db.scalar(select(AccessAudit.id).where(AccessAudit.action == "save_parser_workbench_authoring_candidate"))
+    assert _save(client, saved, "independent").status_code == 409
+
+    checked = _validate(client, saved)
+    assert checked["workflow_summary"]["saved_authoring"] and checked["rules_locked"]
+    ready = _validate(client, _expected(client, checked))
+    response = _save(client, ready, "independent")
+    assert response.status_code == 201, response.text
+    reviewed = response.json()
+    assert reviewed["candidate_version_id"] == candidate_id
+    assert reviewed["workflow_summary"]["saved_current"] and not reviewed["workflow_summary"]["saved_authoring"]
+    assert _save(client, reviewed).status_code == 409
+    with client.app.state.session_factory() as db:
+        assert common.workbench_parser_review_ready(db, candidate_id, BASELINE_ID)
+
+
+def test_authoring_save_after_missing_independent_coverage_remains_test_only(client):
+    login(client)
+    session = create(client)
+    prefixes = [case["raw_payload"].partition("?")[0] for case in _frozen(client, session)
+                if case["role"] == "authoring"]
+    rule = v2_rule()
+    rule["match"] = {"any": [{"kind": "starts_with", "value": prefix + "?"} for prefix in prefixes]}
+    session = _expected(client, groups(client, session, rule=rule), include_holdout=False)
+    checked = _validate(client, session)
+    assert checked["workflow_summary"]["state"] == "holdout_match_missing"
+    assert checked["workflow_summary"]["can_save_authoring"] and not checked["workflow_summary"]["can_save"]
+    response = _save(client, checked)
+    assert response.status_code == 201, response.text
+    saved = response.json()
+    assert saved["rules_locked"] and saved["workflow_summary"]["saved_authoring"]
+    assert not saved["validation_summary"]["ready"]
+    with client.app.state.session_factory() as db:
+        assert not common.workbench_parser_review_ready(db, saved["candidate_version_id"], BASELINE_ID)
+
+
+def test_authoring_save_rejects_mismatched_review_and_demands_persisted_subset(client):
+    login(client)
+    session = _expected(client, _mixed(client), include_holdout=False)
+    assert session["workflow_summary"]["can_save_authoring"]
+    assert session["workflow_summary"]["authoring_selection_required"]
+    assert _save(client, session).json()["detail"] == "parser_generated_rules_required"
+    session = _select(client, session)
+    assert not session["workflow_summary"]["authoring_selection_required"]
+    expected = _expected(client, session, wrong_http=True, include_holdout=False)
+    response = _save(client, expected)
+    assert response.status_code == 409 and response.json()["detail"] == "parser_workbench_authoring_checks_failed"
+
+
+def test_new_same_family_samples_can_opt_into_authoring_without_independent_review(client):
+    login(client)
+    payload = {"workbench_version": 2, "source": {"analysis_ids": sources(client, paths=("/catalog",) * 2)}}
+    traditional = client.post(PREFIX + "/sessions", json=payload)
+    assert traditional.status_code == 422 and traditional.json()["detail"] == "parser_split_requires_distinct_families"
+    response = client.post(PREFIX + "/sessions", json={**payload, "allow_authoring_only": True})
+    assert response.status_code == 201, response.text
+    created = response.json()
+    assert created["split_summary"]["authoring_count"] == 2 and created["split_summary"]["holdout_count"] == 0
+    assert created["split_summary"]["strategy"] == "authoring-only-v1"
+    pending = groups(client, created, rule=v2_rule())
+    assert pending["workflow_summary"]["next_action"]["kind"] == "review_expected"
+    session = _expected(client, pending)
+    assert session["workflow_summary"]["can_save_authoring"]
+    assert not session["workflow_summary"]["independent_validation_available"]
+    unavailable = client.post(PREFIX + f"/sessions/{session['id']}/validate", json={"expected_revision": session["revision"]})
+    assert unavailable.status_code == 422 and unavailable.json()["detail"] == "parser_workbench_holdout_unavailable"
+    response = _save(client, session)
+    assert response.status_code == 201, response.text
+    saved = response.json()
+    assert saved["workflow_summary"]["saved_authoring"] and not saved["workflow_summary"]["independent_validation_available"]
 
 
 def test_selection_is_admin_only_no_store_audited_and_revision_checked(client, service_headers):

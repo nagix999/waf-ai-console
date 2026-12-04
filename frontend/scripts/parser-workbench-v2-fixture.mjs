@@ -1,12 +1,13 @@
 // Synthetic UI fixture. No production data, actual model calls or database.
 import { parserWorkbenchFixture } from "./parser-workbench-fixture.mjs";
 
-export function parserWorkbenchV2Fixture({ partial = false, progress = false, codeFirst = false, iterative = false } = {}) {
+export function parserWorkbenchV2Fixture({ partial = false, progress = false, codeFirst = false, iterative = false, authoringSave = false } = {}) {
   return parserWorkbenchFixture().replace("export async function request(path,options={})", "async function legacyWorkbenchRequest(path,options={})") + `
 const v2PartialScenario=${JSON.stringify(partial)};
 const v2ProgressScenario=${JSON.stringify(progress)};
 const v2CodeFirstScenario=${JSON.stringify(codeFirst)};
 const v2IterativeScenario=${JSON.stringify(iterative)};
+const v2AuthoringSaveScenario=${JSON.stringify(authoringSave)};
 const v2Contract={schema_version:'payload-normalization-v1',fields:[['method','메서드','Method'],['uri','요청 경로','Request path'],['protocol','HTTP 버전','HTTP version'],['headers','헤더','Headers'],['query','쿼리','Query'],['body','본문','Body']].map(([name,label_ko,label_en])=>({name,label_ko,label_en,type:['headers','query'].includes(name)?'pairs':'string',description_ko:'원문에서 확인한 값을 보존합니다.',description_en:'Preserve values observed in the source.'})),states:[{value:'extracted',label_ko:'추출됨',label_en:'Extracted'},{value:'unknown',label_ko:'확인 필요',label_en:'Needs confirmation'},{value:'uncollected',label_ko:'수집 대상 아님',label_en:'Not collected'}],scopes:[{value:'body_only',label_ko:'본문 전용',label_en:'Body only',required_fields:['body']}],principles:[{ko:'원본을 보존하고 없는 필드를 만들지 않습니다.',en:'Preserve the original and never invent missing fields.'}]};
 const v2Rule=(scope='body_only',framing={kind:'none'})=>({schema_version:'parser-rule-proposal-v2',name:scope==='body_only'?'본문 원문 추출':'HTTP 요청 추출',content_scope:scope,framing,match:{all:[{kind:'starts_with',value:scope==='body_only'?'{':'GET '}]},extract:{kind:'raw_payload'},capture:{line_endings:'actual',request_line_whitespace:'strict',skip_leading_blank_lines:false},reason_ko:'수집된 내용의 원문 위치를 유지하며 추출합니다.',limitations_ko:'다른 형식은 별도 규칙으로 확인합니다.'});
 const v2Cases=[
@@ -21,12 +22,34 @@ const v2Cases=[
 const v2Groups=()=>[{group_id:'body-literal',rule_id:'body-literal',name:'본문 / 실제 문자열 보존',waf_vendor:'Vendor A',case_ids:[id(651),id(652)]},{group_id:'body-tail',rule_id:'body-tail',name:'본문 / 확인할 끝 표시',waf_vendor:'Vendor A',case_ids:[id(653)]},{group_id:'http',rule_id:'http',name:'HTTP 전체 수집',waf_vendor:'Vendor A',case_ids:[id(654)]}].map(g=>({...g,format_confirmation:{scope:false,framing:false}}));
 function v2Error(code,status=409){const error=Error(code);error.status=status;throw error;}
 function v2Chosen(){const s=wb.session;return s.selected_group_ids==null?s.groups:s.groups.filter(g=>s.selected_group_ids.includes(g.group_id));}
+function v2AuthoringReview(s, chosen, prepared, active){
+ if(!v2AuthoringSaveScenario)return {};
+ const authoring_blockers=[];
+ for(const g of prepared){
+  const scope=g.rule.content_scope==='body_only';
+  if(scope&&!g.format_confirmation?.scope)authoring_blockers.push({code:'scope_unconfirmed',action:{kind:'confirm_scope',group_id:g.group_id}});
+  if(g.rule.framing.kind!=='none'&&!g.format_confirmation?.framing)authoring_blockers.push({code:'framing_unconfirmed',action:{kind:'confirm_framing',group_id:g.group_id}});
+  const required=scope?['body']:['method','uri'];
+  const reviewed=g.case_ids.some(caseId=>required.every(field=>s.expectations.find(row=>row.case_id===caseId)?.fields?.[field]?.state==='present'));
+  if(!reviewed)for(const field of required){
+   const target={group_id:g.group_id,case_id:g.case_ids[0],field};
+   authoring_blockers.push({code:'authoring_fields_unconfirmed',count:1,severity:'warning',...target,action:{kind:'review_expected',...target}});
+  }
+ }
+ const saved_authoring=s.saved_review_scope==='authoring'&&Boolean(s.candidate_version_id);
+ return {authoring_blockers,saved_authoring,independent_validation_available:saved_authoring&&!active,
+  can_save_authoring:!active&&s.groups_confirmed&&prepared.length>0&&(s.selected_group_ids==null||prepared.length===chosen.length)
+   &&!authoring_blockers.length&&!s.saved_review_scope,
+  authoring_selection_required:s.selected_group_ids==null&&Boolean(s.unclassified_case_ids?.length||prepared.length<chosen.length)};
+}
 function v2WorkflowSummary(s){
  const groups=s.groups||[],chosen=s.selected_group_ids==null?groups:groups.filter(g=>s.selected_group_ids.includes(g.group_id)),failed=chosen.filter(g=>g.generation_status==='failed'),prepared=chosen.filter(g=>g.rule&&g.generation_status!=='failed'),blockers=[];
  let state='groups_unconfirmed',stage='groups',next={kind:groups.length?'confirm_groups':'group_logs'};
  const add=(code,action,extra={})=>blockers.push({code,severity:'warning',count:1,action,...extra});
  const active=(s.jobs||[]).find(job=>['pending','running','processing'].includes(job.status));
+ const authoring=v2AuthoringReview(s,chosen,prepared,active);
  if(active){state='generation_running';stage='generation';next={kind:'wait'};}
+ else if(authoring.saved_authoring&&!s.rules_locked){state='saved_for_test';stage='saved';next={kind:'create_official_test'};}
  else if(s.groups_confirmed){
   if(failed.length){state=prepared.length?'generation_partial':'generation_failed';stage='generation';next={kind:'review_generation',group_id:failed[0].group_id};for(const g of failed)add('generation_failed',{kind:'review_generation',group_id:g.group_id},{group_id:g.group_id,failure_kinds:['matching']});}
   else if(prepared.length<chosen.length){state='generation_pending';stage='generation';next={kind:'generate_rules'};}
@@ -40,7 +63,7 @@ function v2WorkflowSummary(s){
    const missing=blockers.find(b=>b.code==='holdout_match_missing');state=missing?'holdout_match_missing':blockers.length?'expected_values_required':'extraction_mismatch';next=missing?.action||blockers[0]?.action||{kind:'review_mismatch'};
   }
  }
- return {version:'parser-workflow-v1',revision:s.revision,state,stage,next_action:next,can_save:state==='ready_to_save',rules_locked:s.rules_locked===true,production_applied:false,selection:{selected_count:chosen.length,excluded_count:groups.length-chosen.length,prepared_count:prepared.length,failed_count:failed.length},blockers,notices:[],counts:{},blockers_truncated:false,active_job_kind:active?.kind||null};
+ return {version:'parser-workflow-v1',revision:s.revision,state,stage,next_action:next,can_save:state==='ready_to_save',rules_locked:s.rules_locked===true,production_applied:false,selection:{selected_count:chosen.length,excluded_count:groups.length-chosen.length,prepared_count:prepared.length,failed_count:failed.length},blockers,notices:[],counts:{},blockers_truncated:false,active_job_kind:active?.kind||null,...authoring};
 }
 function v2Read(){
  const copy=JSON.parse(JSON.stringify(wb.session)),groups=copy.groups||[],prepared=groups.filter(g=>g.rule&&g.generation_status!=='failed').length,failed=groups.filter(g=>g.generation_status==='failed').length;
@@ -146,7 +169,22 @@ if(path.endsWith('/generate')){
 if(path.endsWith('/preview')){if(wb.session.rules_locked)v2Error('parser_holdout_rules_locked');const s=wb.session,previousRevision=s.revision;const progressJob=s.jobs.find(job=>['completed','failed','canceled'].includes(job.status)&&job.summary?.progress&&(job.summary.progress_revision===previousRevision||job.summary.applied_revision===previousRevision||job.session_revision===previousRevision));v2Preview();s.revision++;if(progressJob)progressJob.summary.progress_revision=s.revision;return v2Read();}
 if(path.endsWith('/expectations')){for(const item of payload.items){const c=wb.session.cases.find(c=>c.case_id===item.case_id);if(c?.role==='holdout'&&!wb.session.rules_locked)v2Error('parser_holdout_hidden',422);const at=wb.session.expectations.findIndex(row=>row.case_id===item.case_id);if(at<0)wb.session.expectations.push(item);else wb.session.expectations[at]=item;}wb.session.validation_summary=null;wb.session.revision++;return v2Read();}
 if(path.endsWith('/validate')){v2Validate();wb.session.revision++;return v2Read();}
-if(path.endsWith('/save-candidate')){if(!wb.session.validation_summary?.ready)v2Error('parser_workbench_validation_required');wb.session.candidate_version_id=id(670);wb.session.status='saved';wb.session.revision++;return v2Read();}
+if(path.endsWith('/save-candidate')){
+ const s=wb.session;
+ if(v2AuthoringSaveScenario&&payload.review_scope==='authoring'){
+  const review=v2WorkflowSummary(s);
+  if(!review.can_save_authoring||review.authoring_selection_required)v2Error('parser_workbench_authoring_review_required');
+  s.saved_review_scope='authoring';
+ }else{
+  if(!s.validation_summary?.ready)v2Error('parser_workbench_validation_required');
+  if(v2AuthoringSaveScenario&&s.saved_review_scope==='authoring'){
+   if(payload.name!==s.candidate_name)s.candidate_version_id=id(669);
+   s.saved_review_scope='independent';
+  }
+ }
+ s.candidate_version_id??=id(670);
+ s.candidate_name=payload.name;s.status='saved';s.revision++;return v2Read();
+}
 throw Error('unsupported v2 fixture path');}
 `;
 }

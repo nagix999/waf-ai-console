@@ -49,11 +49,14 @@ class Create(Closed):
     baseline_version_id: str | None = Field(default=None, min_length=1, max_length=36)
     max_cases: StrictInt = Field(default=100, ge=2, le=100)
     workbench_version: Literal[1, 2] = 1
+    allow_authoring_only: StrictBool = False
     improvement_from_session_id: str | None = Field(default=None, min_length=1, max_length=36)
     improvement_parent_revision: StrictInt | None = Field(default=None, ge=1)
 
     @model_validator(mode="after")
     def improvement_parent(self):
+        if self.allow_authoring_only and self.workbench_version != 2:
+            raise ValueError("parser_workbench_version_mismatch")
         if ((self.improvement_from_session_id is None) != (self.improvement_parent_revision is None)
                 or self.improvement_from_session_id is not None and self.workbench_version != 2):
             raise ValueError("parser_improvement_source_invalid")
@@ -159,6 +162,7 @@ class Expectations(Revision):
 class Save(Revision):
     name: str = Field(min_length=1, max_length=120)
     parent_id: str | None = Field(default=None, min_length=1, max_length=36)
+    review_scope: Literal["independent", "authoring"] = "independent"
 
 
 def _actor(principal):
@@ -311,6 +315,8 @@ def validate(identifier: str, payload: Revision, request: Request, db: DbSession
 def save(identifier: str, payload: Save, request: Request, db: DbSession, principal: Admin, view: SessionView = "full"):
     with errors(db):
         target = _service(db, request.app.state.crypto, identifier)
+        if target is service and payload.review_scope == "authoring":
+            raise service.ParserVersionError("parser_workbench_version_mismatch", 422)
         row = target.save_candidate(db, request.app.state.crypto, identifier, payload, _actor(principal))
         return _response(db, request, row, principal, view, target=target)
 
