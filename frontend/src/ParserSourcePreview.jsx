@@ -2,6 +2,7 @@ import { useEffect, useRef, useState } from "react";
 import { useConsolePreferences } from "./consolePreferences.jsx";
 import { parserWorkbenchApi } from "./parserWorkbenchApi.js";
 import { parserWorkbenchError } from "./parserWorkbench.js";
+import Pagination from "./Pagination.jsx";
 
 const PAGE_SIZE = 12;
 const MAX_OFFSET = 100000;
@@ -14,12 +15,17 @@ export default function ParserSourcePreview({ source, maximum, selected, onSelec
   const [read, setRead] = useState(null);
   const [failed, setFailed] = useState(null);
   const initialized = useRef(false);
+  const pages = useRef(new Map());
   const tableScroll = useRef(null);
   const key = offset + ":" + retry;
   const loading = read?.key !== key && failed?.key !== key;
   const error = failed?.key === key ? failed.error : null;
 
   useEffect(() => {
+    if (pages.current.has(offset)) {
+      setRead({ key, data: pages.current.get(offset) });
+      return;
+    }
     const controller = new AbortController();
     parserWorkbenchApi.sourcePreview({ source, max_cases: maximum, limit: PAGE_SIZE, offset }, { signal: controller.signal }).then(data => {
       if (controller.signal.aborted) return;
@@ -28,6 +34,9 @@ export default function ParserSourcePreview({ source, maximum, selected, onSelec
         onSelection(data.recommended_case_ids);
         onReady(true);
       }
+      const cache = pages.current;
+      if (cache.size >= 12) cache.delete(cache.keys().next().value);
+      cache.set(offset, data);
       setRead({ key, data });
     }).catch(requestError => {
       if (!controller.signal.aborted) setFailed({ key, error: requestError });
@@ -104,14 +113,9 @@ export default function ParserSourcePreview({ source, maximum, selected, onSelec
       <small>{data.scan_limited
         ? w(data.total.toLocaleString() + "건 중 " + data.scanned_count.toLocaleString() + "건에서 추천", "Recommendations from " + data.scanned_count.toLocaleString() + " of " + data.total.toLocaleString() + " logs")
         : w("최대 " + maximum + "건 선택", "Select up to " + maximum + " logs")}</small>
-      {data.total > PAGE_SIZE && <nav aria-label={w("로그 목록 페이지", "Log list pages")}>
-        <button type="button" className="secondary" disabled={disabled || loading || offset === 0}
-          onClick={() => setOffset(value => Math.max(0, value - PAGE_SIZE))} aria-label={w("이전 페이지", "Previous page")}>←</button>
-        <span>{Math.floor(offset / PAGE_SIZE) + 1} / {Math.ceil(data.total / PAGE_SIZE)}</span>
-        <button type="button" className="secondary"
-          disabled={disabled || loading || offset + PAGE_SIZE >= data.total || offset + PAGE_SIZE > MAX_OFFSET}
-          onClick={() => setOffset(value => value + PAGE_SIZE)} aria-label={w("다음 페이지", "Next page")}>→</button>
-      </nav>}
+      {data.total > PAGE_SIZE && <Pagination total={Math.min(data.total, Math.floor(MAX_OFFSET / PAGE_SIZE) * PAGE_SIZE + PAGE_SIZE)}
+        limit={PAGE_SIZE} offset={offset} onOffsetChange={setOffset} disabled={disabled || loading}
+        label={w("로그 목록 페이지", "Log list pages")} />}
     </footer>}
   </section>;
 }

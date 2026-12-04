@@ -12,7 +12,7 @@ import uuid
 from types import SimpleNamespace
 
 from sqlalchemy import case as sql_case, func, select
-from sqlalchemy.orm import load_only
+from sqlalchemy.orm import load_only, object_session
 
 from ..models import (AgentRun, AgentStep, Analysis, ParserVersion, ParserWorkbench, ParserWorkbenchJob,
                       TestRun, TestRunItem, ValidationDataset, ValidationDatasetItem,
@@ -33,6 +33,8 @@ MAX_METADATA_SCAN = 1000
 MAX_PREVIEW_CIPHERTEXT_BYTES = 2 * 1024 * 1024
 MAX_STATE_BYTES = 8 * 1024 * 1024
 SCHEMA = "parser-workbench-v1"
+DATASET_REFERENCE_STORAGE = "dataset-item-versions-v1"
+CASE_METADATA_FIELDS = ("case_id", "case_name", "waf_vendor", "role", "internal_only")
 
 
 def canonical(value):
@@ -53,8 +55,74 @@ def _decrypt(crypto, value):
         raise ParserVersionError("parser_workbench_data_unreadable") from None
 
 
-def documents(row, crypto):
-    return _decrypt(crypto, row.input_ciphertext), _decrypt(crypto, row.state_ciphertext)
+def _dataset_version(db, identifier, *, allow_deleted=False):
+    version = db.get(ValidationDatasetVersion, identifier)
+    parent = db.get(ValidationDataset, version.dataset_id) if version else None
+    if version is None or parent is None or (not allow_deleted and parent.deleted_at is not None):
+        raise ParserVersionError("parser_dataset_version_not_found", 404)
+    return version
+
+
+def _dataset_members(version, identifiers):
+    selected = set(identifiers)
+    if not selected <= set(version.item_version_ids):
+        raise ParserVersionError("parser_source_membership_changed")
+    condition = (ValidationDatasetItem.id.in_(selected), ValidationDatasetItem.dataset_id == version.dataset_id)
+    return selected, condition
+
+
+def freeze_dataset_cases(cases):
+    """Retain the immutable item revisions and the exact payload digest."""
+    return [{key: value for key, value in case.items() if key != "raw_payload"} |
+            {"payload_sha256": hashlib.sha256(case["raw_payload"].encode("utf-8")).hexdigest()} for case in cases]
+
+
+def recheck_dataset_source(db, summary, cases):
+    """Check the selected membership at commit without loading event ciphertext."""
+    version = _dataset_version(db, summary["dataset_version_id"])
+    selected, condition = _dataset_members(version, [case["source_ref"] for case in cases])
+    count = db.scalar(select(func.count()).select_from(ValidationDatasetItem).where(*condition))
+    if len(selected) != count:
+        raise ParserVersionError("parser_dataset_version_unavailable")
+
+
+def materialize_cases(row, crypto, frozen, cases):
+    if frozen.get("source_storage") != DATASET_REFERENCE_STORAGE or not cases:
+        return cases
+    db = object_session(row)
+    version_id = (frozen.get("source_summary") or {}).get("dataset_version_id")
+    if db is None or not version_id or row.dataset_version_id != version_id:
+        raise ParserVersionError("parser_dataset_version_unavailable")
+    # Soft deletion removes a dataset from new selections. Its immutable
+    # versions still back workbenches and jobs already created from it.
+    version = _dataset_version(db, version_id, allow_deleted=True)
+    selected, condition = _dataset_members(version, [case["source_ref"] for case in cases])
+    rows = {item.id: item for item in db.execute(select(ValidationDatasetItem.id,
+            ValidationDatasetItem.event_ciphertext, ValidationDatasetItem.internal_only).where(*condition))}
+    if len(rows) != len(selected):
+        raise ParserVersionError("parser_dataset_version_unavailable")
+    result = []
+    for case in cases:
+        item = rows[case["source_ref"]]
+        event = _decrypt(crypto, item.event_ciphertext)
+        raw = event.get("payload")
+        try:
+            payload_hash = hashlib.sha256(raw.encode("utf-8")).hexdigest() if isinstance(raw, str) else None
+        except UnicodeError:
+            payload_hash = None
+        if (not payload_hash or payload_hash != case.get("payload_sha256")
+                or event.get("waf_vendor") != case["waf_vendor"]
+                or bool(item.internal_only) != case["internal_only"]):
+            raise ParserVersionError("parser_dataset_version_unavailable")
+        result.append({**case, "raw_payload": raw})
+    return result
+
+
+def documents(row, crypto, *, load_payloads=True):
+    frozen = _decrypt(crypto, row.input_ciphertext)
+    if load_payloads and frozen.get("source_storage") == DATASET_REFERENCE_STORAGE:
+        frozen["cases"] = materialize_cases(row, crypto, frozen, frozen["cases"])
+    return frozen, _decrypt(crypto, row.state_ciphertext)
 
 
 def get_session(db, identifier):
@@ -64,8 +132,7 @@ def get_session(db, identifier):
     return row
 
 
-def edit_session(db, identifier, revision):
-    write_lock(db)
+def check_edit_session(db, identifier, revision):
     row = get_session(db, identifier)
     if row.revision != revision:
         raise ParserVersionError("parser_workbench_revision_conflict")
@@ -73,6 +140,11 @@ def edit_session(db, identifier, revision):
             ParserWorkbenchJob.status.in_(("pending", "running"))).limit(1)):
         raise ParserVersionError("parser_workbench_job_in_progress")
     return row
+
+
+def edit_session(db, identifier, revision):
+    write_lock(db)
+    return check_edit_session(db, identifier, revision)
 
 
 def store_state(row, crypto, state, *, status=None):
@@ -166,14 +238,11 @@ def _observed_parser_statuses(db, identifiers):
             for identifier, status in db.execute(select(Analysis.id, observed).where(Analysis.id.in_(identifiers)))}
 
 
-def _source_inventory(db, crypto, source, actor, *, offset=0, limit=MAX_METADATA_SCAN):
+def _source_inventory(db, crypto, source, actor, *, offset=0, limit=MAX_METADATA_SCAN, audit_access=True):
     """Small, bounded metadata projection; no payload/label/model result output."""
     dataset_id = source.get("dataset_version_id")
     if dataset_id:
-        version = db.get(ValidationDatasetVersion, dataset_id)
-        parent = db.get(ValidationDataset, version.dataset_id) if version else None
-        if version is None or parent is None or parent.deleted_at is not None:
-            raise ParserVersionError("parser_dataset_version_not_found", 404)
+        version = _dataset_version(db, dataset_id)
         identifiers = version.item_version_ids
         selected = identifiers[offset:offset + limit]
         rows = {row.id: row for row in db.execute(select(ValidationDatasetItem.id, ValidationDatasetItem.case_name,
@@ -189,7 +258,7 @@ def _source_inventory(db, crypto, source, actor, *, offset=0, limit=MAX_METADATA
                 used += size
         ciphertexts = dict(db.execute(select(ValidationDatasetItem.id, ValidationDatasetItem.event_ciphertext)
             .where(ValidationDatasetItem.id.in_(readable))).all())
-        if readable:
+        if readable and audit_access:
             audit(db, actor, "read_raw_for_parser_source_metadata", version.id, "validation_dataset_version")
         observations = _observed_parser_statuses(db, [row.original_analysis_id for row in rows.values() if row.original_analysis_id])
         items = []
@@ -220,7 +289,8 @@ def _source_inventory(db, crypto, source, actor, *, offset=0, limit=MAX_METADATA
         items = [{"case_id": identifier, "case_name": f"Sample {offset + index + 1}", "waf_vendor": rows[identifier].waf_vendor,
             "parser_status": observations.get(identifier, "unrecorded"), "parser_status_origin": "source_analysis"}
                  for index, identifier in enumerate(selected)]
-    audit(db, actor, "preview_parser_source_metadata", dataset_id or source.get("test_run_id") or "selection", "parser_workbench")
+    if audit_access:
+        audit(db, actor, "preview_parser_source_metadata", dataset_id or source.get("test_run_id") or "selection", "parser_workbench")
     return items, total
 
 
@@ -258,28 +328,23 @@ def source_preview(db, crypto, payload, actor):
             "dataset_vendor_decryption_byte_limit": MAX_PREVIEW_CIPHERTEXT_BYTES}}
 
 
-def _source_cases(db, crypto, source, maximum, actor):
+def _source_cases(db, crypto, source, maximum, actor, *, audit_access=True):
     chosen = source.get("case_ids")
     if chosen is None:
-        inventory, _ = _source_inventory(db, crypto, source, actor)
+        inventory, _ = _source_inventory(db, crypto, source, actor, audit_access=audit_access)
         chosen = _recommend(inventory, maximum)
     if not 2 <= len(chosen) <= maximum or len(set(chosen)) != len(chosen):
         raise ParserVersionError("parser_source_selection_invalid", 422)
     dataset_id = source.get("dataset_version_id")
     if dataset_id:
-        version = db.get(ValidationDatasetVersion, dataset_id)
-        parent = db.get(ValidationDataset, version.dataset_id) if version else None
-        if version is None or parent is None or parent.deleted_at is not None:
-            raise ParserVersionError("parser_dataset_version_not_found", 404)
-        members = set(version.item_version_ids)
-        if not set(chosen) <= members:
-            raise ParserVersionError("parser_source_membership_changed")
+        version = _dataset_version(db, dataset_id)
+        _, condition = _dataset_members(version, chosen)
         size = db.scalar(select(func.sum(func.length(ValidationDatasetItem.event_ciphertext)))
-            .where(ValidationDatasetItem.id.in_(chosen))) or 0
+            .where(*condition)) or 0
         if size > MAX_PREVIEW_CIPHERTEXT_BYTES:
             raise ParserVersionError("parser_source_size_limit", 413)
         rows = {item.id: item for item in db.execute(select(ValidationDatasetItem.id, ValidationDatasetItem.event_ciphertext,
-            ValidationDatasetItem.internal_only, ValidationDatasetItem.case_name).where(ValidationDatasetItem.id.in_(chosen)))}
+            ValidationDatasetItem.internal_only, ValidationDatasetItem.case_name).where(*condition))}
         if len(rows) != len(chosen):
             raise ParserVersionError("parser_dataset_version_unavailable")
         items = [rows[identifier] for identifier in chosen]
@@ -297,7 +362,8 @@ def _source_cases(db, crypto, source, maximum, actor):
             "dataset_revision": version.revision, "source_total": len(version.item_version_ids), "selected_count": len(sources),
             "selection_limited": len(version.item_version_ids) > len(sources)}
         kind = "dataset_version"
-        audit(db, actor, "read_dataset_for_parser", version.id, "validation_dataset_version")
+        if audit_access:
+            audit(db, actor, "read_dataset_for_parser", version.id, "validation_dataset_version")
     else:
         if source.get("test_run_id"):
             _, query = _test_source_query(db, source["test_run_id"])
@@ -476,7 +542,7 @@ def confirm_groups(db, crypto, identifier, payload, actor):
 
 def save_expectations(db, crypto, identifier, payload, actor):
     row = edit_session(db, identifier, payload.expected_revision)
-    frozen, state = documents(row, crypto)
+    frozen, state = documents(row, crypto, load_payloads=False)
     if len(canonical(payload.model_dump(mode="json")).encode("utf-8")) > MAX_PREVIEW_CIPHERTEXT_BYTES:
         raise ParserVersionError("parser_expectations_size_limit", 413)
     cases = {case["case_id"] for case in frozen["cases"]}

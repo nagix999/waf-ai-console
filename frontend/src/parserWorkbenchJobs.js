@@ -9,6 +9,7 @@ const ERROR_CODES = new Set([
   "parser_workbench_output_incomplete", "parser_workbench_json_invalid", "parser_workbench_invalid_response",
   "parser_workbench_schema_invalid", "parser_workbench_authoring_failed", "parser_workbench_invalid_rule",
   "parser_workbench_invalid_discovery", "parser_workbench_attempt_limit", "parser_workbench_context_limit",
+  "parser_discovery_queue_timeout", "parser_discovery_interrupted", "parser_discovery_model_input_limit", "parser_discovery_unclassified",
   "parser_workbench_response_limit", "parser_workbench_revision_conflict", "parser_workbench_frozen_request_mismatch",
   "parser_workbench_refusal", "parser_workbench_completion_not_finished", "parser_workbench_request_rejected",
   "parser_workbench_permission_denied", "parser_workbench_rate_limited", "parser_workbench_provider_unavailable",
@@ -66,7 +67,9 @@ export function parserJobTimeline(jobs = []) {
   const discovery = latest.get("format_discovery"), generation = latest.get("rule_generation");
   // Rediscovery resets the groups, so an older generation is historical even
   // when it remains the last recorded generation job.
-  if (discovery && generation && byAdmission(generation, discovery) < 0) latest.delete("rule_generation");
+  const grouping = discovery?.job.summary?.discovery_summary;
+  const keepsGeneration = grouping && (ACTIVE.has(discovery.job.status) || grouping.previous_groups_preserved);
+  if (discovery && generation && byAdmission(generation, discovery) < 0 && !keepsGeneration) latest.delete("rule_generation");
   // A new generation follows explicit group confirmation, including manual
   // confirmation after failed discovery. That failure is no longer current.
   if (discovery?.job.status === "failed" && generation && byAdmission(discovery, generation) < 0) latest.delete("format_discovery");
@@ -244,6 +247,12 @@ export function parserJobFailure(job, english = false) {
   } else if (value === "parser_suggestion_timeout") {
     message = w("모델 응답 대기 시간이 초과되었습니다.", "The model response timed out.");
     action = w("모델 상태와 처리 시간을 확인한 뒤 다시 요청하세요.", "Check model availability and processing time before requesting again.");
+  } else if (value === "parser_discovery_queue_timeout" || value === "parser_discovery_interrupted") {
+    message = w("로그 분류를 끝내지 못했습니다.", "Log grouping did not finish.");
+    action = w("다시 분류하거나 로그를 직접 그룹에 옮기세요.", "Retry grouping or move the logs into groups manually.");
+  } else if (value === "parser_discovery_model_input_limit" || value === "parser_discovery_unclassified") {
+    message = w("이 로그들의 형식을 자동으로 구분하지 못했습니다.", "The log formats could not be distinguished automatically.");
+    action = w("미분류 로그를 확인하고 형식이 비슷한 로그를 직접 옮기세요.", "Review the unclassified logs and group logs with similar formats.");
   } else if (value === "parser_suggestion_connection_failed") {
     message = w("모델 서버에 연결하지 못했습니다.", "The model server could not be reached.");
     action = w("서버 주소와 연결 상태를 확인한 뒤 다시 요청하세요.", "Check the server address and connectivity before requesting again.");

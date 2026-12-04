@@ -130,6 +130,27 @@ test("single analysis copies use only a normalized server UUID and canonical new
   }
 });
 
+test("a saved parser opens a new official Test with only the candidate UUID", () => {
+  const hash = `#evaluate/tests/new?candidate_parser_version_id=${id}`;
+  const state = applyAppRoute({ ...initial(), sourceAnalysisId: id, cloneRunId: id }, readAppHash(hash));
+  assert.equal(state.candidateParserVersionId, id);
+  assert.equal(state.sourceAnalysisId, null);
+  assert.equal(state.cloneRunId, null);
+  assert.equal(writeAppHash(state), hash);
+  assert.equal(applyAppRoute(state, readAppHash("#evaluate/tests/new")).candidateParserVersionId, null);
+  assert.equal(readAppHash(`${hash}&source_analysis_id=${id}`), null);
+  assert.equal(readAppHash("#evaluate/tests/new?candidate_parser_version_id=secret"), null);
+  assert.equal(readAppHash(`#configure/parsers?candidate_parser_version_id=${id}`), null);
+});
+
+test("saved parser details have a URL for reload and Back", () => {
+  const hash = `#configure/parsers/rules/${id}/vendor-http_1`;
+  const route = readAppHash(hash);
+  assert.deepEqual(route.parserRoute, { view: "rule", versionId: id, ruleId: "vendor-http_1" });
+  assert.equal(writeAppHash(applyAppRoute(initial(), route)), hash);
+  assert.equal(readAppHash(`#configure/parsers/rules/${id}/..%2Fraw`), null);
+});
+
 test("new-Test reload and Back/Forward restore only a source pointer, not previous input", () => {
   const originalDetail = applyAppRoute(initial(), readAppHash(`#operate/inference/${id}/result`));
   const copy = { ...originalDetail, page: "test", sourceAnalysisId: id };

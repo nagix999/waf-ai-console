@@ -6,7 +6,7 @@ import { runInNewContext } from "node:vm";
 import { buildSync } from "esbuild";
 import { createElement } from "react";
 import { renderToStaticMarkup } from "react-dom/server";
-import { safeParserAuthoringProgress, currentParserAuthoringProgress, mergeParserLiveJobs, parserJobsStillRunning,
+import { admitParserWorkbenchJob, safeParserAuthoringProgress, currentParserAuthoringProgress, mergeParserLiveJobs, parserJobsStillRunning,
   parserAuthoringPhaseLabel, parserGenerationFinished, PARSER_AUTO_REGROUP_LIMITS,
   parserAuthoringAttemptLabel, parserAuthoringCaseReasons, parserAutomaticStopLabel } from "./parserAuthoringProgress.js";
 
@@ -17,6 +17,18 @@ const record = (extra = {}) => ({ schema_version: "parser-authoring-progress-v1"
 const cases = [{ case_id: "case-a", role: "authoring", case_name: "첫 번째 로그" }, { case_id: "case-b", role: "authoring", case_name: "다른 구조의 로그" }, { case_id: "case-c", role: "authoring", case_name: "세 번째 로그" }, { case_id: "secret", role: "holdout", heldout_hidden: true }];
 const session = (progress = record()) => ({ id: "work-a", revision: 5, groups: [{ group_id: "group-a", name: "JSON 로그" }], cases,
   jobs: [{ id: "job-a", workbench_id: "work-a", session_revision: 5, kind: "rule_generation", status: "running", summary: { progress } }] });
+
+test("accepted parser jobs start polling without fetching another session first", () => {
+  const value = { ...session(), jobs: [] };
+  const job = { workbench_id: value.id, id: "job-next", session_revision: 6, kind: "format_discovery", status: "pending" };
+  const updated = admitParserWorkbenchJob(value, job);
+  assert.equal(updated.revision, 6);
+  assert.equal(updated.groups, value.groups);
+  assert.equal(updated.cases, value.cases);
+  assert.equal(parserJobsStillRunning(updated.jobs, value.id, updated.revision), true);
+  assert.equal(admitParserWorkbenchJob(value, { ...job, session_revision: 4 }), value);
+  assert.equal(admitParserWorkbenchJob(value, { ...job, status: "completed" }), value);
+});
 
 test("live inspection only returns known authoring IDs and fixed fields", () => {
   const value = record({ raw_payload: "PRIVATE_PAYLOAD", rule: "PRIVATE_REGEX", cases: [...record().cases,

@@ -76,6 +76,15 @@ test("starting format discovery retires an older generation failure", () => {
   assert.equal(value.failures.length, 0);
   assert.deepEqual(value.history.map(row => row.id), ["job-1"]);
 });
+test("code-first grouping keeps prior generation details until replacing the groups succeeds", () => {
+  const saved = job(1, "completed");
+  const discovery = (status, previous_groups_preserved) => job(2, status, { kind: "format_discovery",
+    summary: { discovery_summary: { previous_groups_preserved } } });
+  for (const next of [discovery("running", false), discovery("failed", true), discovery("completed", true)]) {
+    assert.deepEqual(parserJobTimeline([next, saved]).latest.map(row => row.id), ["job-1", "job-2"]);
+  }
+  assert.deepEqual(parserJobTimeline([discovery("completed", false), saved]).latest.map(row => row.id), ["job-2"]);
+});
 for (const status of ["pending", "running", "completed", "failed"]) {
   test(`new ${status} generation retires a failed discovery after manual confirmation`, () => {
     const value = parserJobTimeline([job(2, status), job(1, "failed", { kind: "format_discovery" })]);

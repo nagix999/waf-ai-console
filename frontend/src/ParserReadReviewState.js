@@ -26,6 +26,34 @@ export function parserCaseMatchesResult(progress, caseId, filter) {
     : Boolean(row && row.status === filter);
 }
 
+export function parserCaseMatchesValidation(item, filter, blockedCases) {
+  if (filter === "attention") return blockedCases.has(item.case_id);
+  if (filter === "selected") return item.validation_scope === "selected";
+  if (filter === "baseline") return item.validation_scope === "baseline_preserved";
+  return true;
+}
+
+export function parserReviewIssues(workflow, groups, cases) {
+  const blockers = workflow.blockers || [];
+  const groupIdsByCase = new Map((cases || []).map(item => [item.case_id, item.group_ids || []]));
+  for (const group of groups) {
+    for (const caseId of group.case_ids || []) groupIdsByCase.set(caseId, [group.group_id]);
+  }
+  const blockedCases = new Set(), blockedGroups = new Set();
+  for (const row of blockers) {
+    const caseId = row.case_id || row.action?.case_id;
+    const groupId = row.group_id || row.action?.group_id;
+    if (caseId) blockedCases.add(caseId);
+    if (groupId) blockedGroups.add(groupId);
+    else for (const id of groupIdsByCase.get(caseId) || []) blockedGroups.add(id);
+  }
+  const count = key => workflow.counts?.[key]
+    ?? blockers.filter(row => row.code === key).reduce((total, row) => total + (row.count || 0), 0);
+  return { blockedCases, blockedGroups, unconfirmedFields: count("expected_values_unconfirmed"),
+    mismatchedFields: count("extraction_mismatch"), automaticDifferences: count("independent_field_mismatch"),
+    isPartial: workflow.blockers_truncated === true };
+}
+
 export function parserGroupAfterRegroup(groups, selectedId, filter, previous) {
   const next = groups.find(group => group.case_ids?.includes(selectedId))?.group_id;
   if (filter && previous?.caseId === selectedId && previous.groupId === filter && next && next !== filter) return next;

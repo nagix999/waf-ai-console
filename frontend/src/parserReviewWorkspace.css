@@ -23,18 +23,23 @@
   align-items: center;
   justify-content: space-between;
   gap: 10px 18px;
-  padding: 11px 14px;
-  background: color-mix(in srgb, var(--pws-state) 7%, var(--panel));
-  border-left: 3px solid var(--pws-state);
+  padding: 13px 16px;
+  background: color-mix(in srgb, var(--pws-state) 6%, var(--panel));
+  border-inline-start: 3px solid var(--pws-state);
 }
-.pws-review-next[data-tone="success"] { --pws-state: var(--teal); }
-.pws-review-next[data-tone="review"] { --pws-state: var(--amber); }
-.pws-review-next[data-tone="error"] { --pws-state: var(--red); }
+.pws-review .pws-review-next[data-tone="success"] { --pws-state: var(--teal); }
+.pws-review .pws-review-next[data-tone="review"] { --pws-state: var(--amber); }
+.pws-review .pws-review-next[data-tone="error"] { --pws-state: var(--red); }
 .pws-review-next > div { display: grid; gap: 4px; min-width: 0; }
-.pws-review-next strong { font-size: 14px; line-height: 1.35; }
-.pws-review-next span, .pws-review-action p { color: var(--muted); font-size: 12px; line-height: 1.45; }
-.pws-review-next :is(button, a) { flex-shrink: 0; }
-.pws-review-direction { padding: 8px 12px; color: var(--accent); font-weight: 700; }
+.pws-review-next strong { font-size: 15px; line-height: 1.35; }
+.pws-review-next > div span, .pws-review-action p { color: var(--muted); font-size: 12px; line-height: 1.45; }
+.pws-review-next > :is(button, a) { flex-shrink: 0; max-width: 100%; }
+.pws-review-next .pws-review-stage-label { color: var(--pws-state); font-weight: 700; }
+.pws-review-counts { display: flex; flex-wrap: wrap; gap: 3px 12px; }
+.pws-review-counts span { white-space: nowrap; }
+.pws-review-counts b, .pws-review-issue-target b { color: var(--text); font-weight: 650; }
+.pws-review-issue-target { min-width: 0; overflow-wrap: anywhere; }
+.pws-review-issue-target b { margin-inline-start: 4px; }
 .pws-review-toolbar, .pws-review-action-head, .pws-review-controls, .pws-review-save {
   display: flex;
   align-items: flex-end;
@@ -50,7 +55,10 @@
   font-size: 12px;
 }
 .pws-review-toolbar label { max-width: min(220px, 26%); }
-.pws-review-toolbar .pws-review-log-select { flex: 1 1 210px; max-width: unset; }
+.pws-review-toolbar .pws-review-log-select { flex: 1 1 210px; max-width: unset; grid-template-columns: 1fr auto; }
+.pws-review-log-select small { grid-column: 2; align-self: center; font-variant-numeric: tabular-nums; }
+.pws-review-log-select select { grid-column: 1 / -1; }
+.pws-review-toolbar label select { min-height: 36px; }
 .pws-review-toolbar select { text-overflow: ellipsis; }
 .pws-review-log-nav { display: flex; flex: 0 0 auto; gap: 6px; }
 .pws-review-log-nav button.secondary {
@@ -130,8 +138,8 @@
 .pws-review-compare {
   flex: 1 1 auto;
   display: grid;
-  grid-template-columns: minmax(0, 1fr) minmax(0, 1fr);
-  gap: var(--pws-gap, 12px);
+  grid-template-columns: minmax(0, 46fr) minmax(0, 54fr);
+  gap: max(12px, var(--pws-gap, 12px));
   min-height: 245px;
 }
 .pws-review:has(.pws-review-action) .pws-review-compare { min-height: 175px; }
@@ -148,19 +156,22 @@
   flex-wrap: wrap;
   justify-content: space-between;
   align-items: center;
-  gap: 5px 10px;
-  padding: 10px 12px;
+  gap: 6px 12px;
+  min-height: 46px;
+  padding: 9px 14px;
+  background: color-mix(in srgb, var(--accent) 4%, var(--panel));
   border-bottom: 1px solid var(--line);
 }
 .pws-review-pane-head h3 { font-size: 14px; }
-.pws-review-pane-head span { color: var(--muted); font-size: 12px; }
-.pws-review-source > .pw-source-viewer { padding: 10px 10px 8px; }
+.pws-review-pane-head span { color: var(--muted); font-size: 12px; overflow-wrap: anywhere; }
+.pws-review .pws-review-pane-head select { width: min(100%, 165px); min-height: 30px; padding-block: 3px; font-size: 12px; }
+.pws-review-source > .pw-source-viewer { padding: 10px 12px 12px; }
 .pws-review-source .pw-raw-source { overflow-wrap: anywhere; word-break: normal; }
 .pws-review-result-scroll {
   flex: 1 1 0;
   min-height: 0;
   min-width: 0;
-  padding: 4px 12px 12px;
+  padding: 5px 14px 12px;
   overflow: auto;
   overscroll-behavior: contain;
   scrollbar-gutter: stable;
@@ -174,7 +185,7 @@
 }
 .pws-review .pws-review-field-table :is(th, td) {
   height: auto;
-  padding: 3px 5px;
+  padding: 5px 6px;
   border-bottom: 1px solid var(--line);
   min-width: 0;
   text-align: start;
@@ -186,7 +197,7 @@
 .pws-review .pws-review-field-table tbody th { background: transparent; }
 .pws-review-field-table :is(th:first-child, td:first-child) { width: 24%; }
 .pws-review-field-table :is(th:last-child, td:last-child) { width: 25%; }
-.pws-review-field-table button { text-align: start; font-weight: 650; min-height: 24px; padding: 0; white-space: normal; }
+.pws-review-field-table button { text-align: start; font-weight: 650; min-height: 28px; padding: 0; white-space: normal; }
 .pws-review-value {
   display: block;
   white-space: nowrap;
@@ -197,9 +208,17 @@
 .pws-review-field-state { color: var(--muted); font-size: 11px; overflow-wrap: anywhere; }
 .pws-review-field-state[data-tone="good"] { color: var(--teal); }
 .pws-review-field-state[data-tone="bad"] { color: var(--red); font-weight: 700; }
+.pws-review-field-state[data-tone="review"] { color: var(--amber); }
+.pws-review-field-state[data-tone="info"] { color: var(--accent); }
 .pws-review-field-detail { display: grid; gap: 8px; margin-top: 12px; }
-.pws-review-detail-head { display: flex; justify-content: space-between; align-items: center; gap: 8px; }
-.pws-review-detail-head h4 { font-size: 13px; }
+.pws-review-field-detail h4 { font-size: 13px; }
+.pws-review-field-note {
+  padding: 6px 8px;
+  border-radius: 6px;
+  background: var(--amber-soft);
+  color: var(--amber);
+  font-size: 12px;
+}
 .pws-review-field-full, .pws-review-pairs {
   margin: 0;
   padding: 9px;
@@ -241,6 +260,7 @@
 }
 .pws-review-collection button + button { margin-left: 6px; }
 .pws-review :is(.pws-review-empty, .pws-review-note) { padding: 9px 0; color: var(--muted); font-size: 12px; }
+.pws-review-empty button { margin-inline-start: 8px; }
 .pws-review-issues { display: grid; gap: 0; padding: 0; list-style: none; margin: 0; }
 .pws-review-issues li { display: flex; justify-content: space-between; align-items: center; gap: 8px; padding: 10px 2px; border-bottom: 1px solid var(--line); font-size: 12px; }
 .pws-review-issues span { display: block; color: var(--muted); }

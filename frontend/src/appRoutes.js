@@ -3,6 +3,7 @@ import { feedbackUrlState, initialFeedbackState, validFeedbackDate } from "./fee
 // Only screen names, safe date/enum filters and server-generated UUIDs belong in URLs.
 // Search terms, form drafts, API responses and secrets stay out of this module.
 const uuid = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
+const parserRuleId = /^[a-z0-9_-]{1,80}$/i;
 const settingsTabs = new Set(["models", "agents", "instructions", "concurrency", "schema", "parsers", "signature-explanations", "egress", "keys"]);
 const runtimePages = new Set(["quality", "diagnostics", "deployment", "changes"]);
 const detailTabs = new Set(["result", "agent", "raw", "json", "report"]);
@@ -27,11 +28,13 @@ export function readAppHash(hash) {
   if (route.page === "test") {
     if (hash.indexOf("?", hash.indexOf("?") + 1) !== -1) return null;
     if (!params.size) return route;
-    const sources = params.getAll("source_analysis_id");
-    if (sources.length !== 1 || [...params.keys()].some(key => key !== "source_analysis_id") || !uuid.test(sources[0])) return null;
-    return { ...route, sourceAnalysisId: sources[0].toLowerCase() };
+    const [[key, id]] = params;
+    if (params.size !== 1 || !uuid.test(id)) return null;
+    if (key === "source_analysis_id") return { ...route, sourceAnalysisId: id.toLowerCase() };
+    if (key === "candidate_parser_version_id") return { ...route, candidateParserVersionId: id.toLowerCase() };
+    return null;
   }
-  if (params.has("source_analysis_id")) return null;
+  if (params.has("source_analysis_id") || params.has("candidate_parser_version_id")) return null;
   if (route.page === "feedback") {
     const defaults = initialFeedbackState();
     const state = feedbackUrlState({ ...defaults,
@@ -58,6 +61,8 @@ function readRoutePath(hash) {
   if (hash === "#configure/parsers/new/data") return { page: "settings", tab: "parsers", parserRoute: { view: "new", step: "data" } };
   if (hash === "#configure/parsers/legacy") return { page: "settings", tab: "parsers", parserRoute: { view: "legacy" } };
   if (hash === "#configure/parsers/normalization") return { page: "settings", tab: "parsers", parserRoute: { view: "normalization" } };
+  const parserRule = typeof hash === "string" && hash.match(/^#configure\/parsers\/rules\/([^/]+)\/([^/]+)$/);
+  if (parserRule && uuid.test(parserRule[1]) && parserRuleId.test(parserRule[2])) return { page: "settings", tab: "parsers", parserRoute: { view: "rule", versionId: parserRule[1].toLowerCase(), ruleId: parserRule[2] } };
   const parserSession = typeof hash === "string" && hash.match(/^#configure\/parsers\/sessions\/([^/]+)\/(data|groups|formats|verify)$/);
   if (parserSession && uuid.test(parserSession[1])) return { page: "settings", tab: "parsers", parserRoute: { view: "session", sessionId: parserSession[1].toLowerCase(), step: parserSession[2] } };
   const testView = typeof hash === "string" && hash.match(/^#evaluate\/tests\/([^/]+)\/(metrics|statistics)$/);
@@ -111,6 +116,7 @@ export function writeAppHash(state) {
   const path = state.page === "feedback" ? "#operate/feedback" : writeRoutePath(state);
   const params = new URLSearchParams();
   if (state.page === "test" && typeof state.sourceAnalysisId === "string" && uuid.test(state.sourceAnalysisId)) params.set("source_analysis_id", state.sourceAnalysisId.toLowerCase());
+  if (state.page === "test" && !params.size && typeof state.candidateParserVersionId === "string" && uuid.test(state.candidateParserVersionId)) params.set("candidate_parser_version_id", state.candidateParserVersionId.toLowerCase());
   if (state.page === "feedback" && state.feedbackState) {
     const safe = feedbackUrlState(state.feedbackState);
     for (const key of ["start", "end", "purpose", "version", "category", "analysis", "limit", "offset"]) {
@@ -134,6 +140,7 @@ function writeRoutePath(state) {
     if (route?.view === "legacy") return "#configure/parsers/legacy";
     if (route?.view === "normalization") return "#configure/parsers/normalization";
     if (route?.view === "new") return "#configure/parsers/new/data";
+    if (route?.view === "rule" && uuid.test(route.versionId || "") && parserRuleId.test(route.ruleId || "")) return `#configure/parsers/rules/${route.versionId.toLowerCase()}/${route.ruleId}`;
     if (route?.view === "session" && uuid.test(route.sessionId || "") && ["data", "groups", "formats", "verify"].includes(route.step)) return `#configure/parsers/sessions/${route.sessionId.toLowerCase()}/${route.step}`;
     return "#configure/parsers";
   }
@@ -176,7 +183,11 @@ function writeLegacyHash(state) {
 export function applyAppRoute(state, route) {
   if (!route) return state;
   const next = { ...state, page: route.page };
-  if (route.page === "test") next.sourceAnalysisId = typeof route.sourceAnalysisId === "string" && uuid.test(route.sourceAnalysisId) ? route.sourceAnalysisId.toLowerCase() : null;
+  if (route.page === "test") {
+    next.sourceAnalysisId = typeof route.sourceAnalysisId === "string" && uuid.test(route.sourceAnalysisId) ? route.sourceAnalysisId.toLowerCase() : null;
+    next.candidateParserVersionId = !next.sourceAnalysisId && typeof route.candidateParserVersionId === "string" && uuid.test(route.candidateParserVersionId) ? route.candidateParserVersionId.toLowerCase() : null;
+    next.cloneRunId = null;
+  }
   if (route.page === "feedback") next.feedbackState = route.feedbackState || state.feedbackState || initialFeedbackState();
   if (route.page === "promote") next.promoteRunId = route.promoteRunId;
   if (route.page === "datasets") next.datasetId = route.datasetId;

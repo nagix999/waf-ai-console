@@ -97,8 +97,8 @@ export default function ParserWorkbenchInput({ catalog, busy, onSubmit, improvem
   return <form className="pws-intake pws-panel" aria-label={w("파서 생성 로그 선택", "Choose logs for the parser")}
     onSubmit={submit} aria-busy={busy}>
     <div className="pws-intake-workspace">
-      <fieldset className="pws-intake-source" disabled={busy || !catalog} aria-label={w("로그 출처", "Log source")} tabIndex={0}>
-        <h3>{w("로그 출처", "Log source")}</h3>
+      <fieldset className="pws-intake-source" disabled={busy || !catalog} aria-label={w("로그 출처", "Log source")}>
+        <div className="pws-intake-controls">
         <label>{w("출처 종류", "Source type")}
           <select value={sourceType} onChange={event => {
             setSourceType(event.target.value);
@@ -110,9 +110,6 @@ export default function ParserWorkbenchInput({ catalog, busy, onSubmit, improvem
             <option value="test">{w("테스트 실행", "Test run")}</option>
           </select>
         </label>
-        {sources.length > 12 && <label>{w("이름 검색", "Search by name")}
-          <input type="search" maxLength={120} value={query} onChange={event => setQuery(event.target.value)} />
-        </label>}
         <label>{fromDataset ? w("데이터셋 버전", "Dataset version") : w("테스트", "Test")}
           <select value={sourceId} disabled={!sources.length} onChange={event => {
             setSourceId(event.target.value);
@@ -126,12 +123,23 @@ export default function ParserWorkbenchInput({ catalog, busy, onSubmit, improvem
             </optgroup>) : shownTests.map(test => <option key={test.id} value={test.id}>{test.name} / {test.item_count}{w("건", " logs")}</option>)}
           </select>
         </label>
+        <label>{w("최대 선택 수", "Selection limit")}
+          <input type="number" min={2} max={maximum} step={1} value={limit} onChange={event => {
+            setLimit(event.target.value);
+            if (Number(event.target.value) !== countLimit) resetSelection();
+          }} />
+        </label>
+        {sources.length > 12 && <label>{w("출처 이름 검색", "Find a source by name")}
+          <input type="search" maxLength={120} value={query} onChange={event => setQuery(event.target.value)} />
+        </label>}
+        </div>
         {catalog && !sources.length && <p className="pws-intake-hint">{fromDataset
           ? w("선택할 데이터셋 버전이 없습니다. 평가 데이터셋에서 먼저 버전을 저장하세요.", "Save a version of an evaluation dataset first.")
           : w("선택할 테스트가 없습니다. 평가에서 테스트를 실행하세요.", "Run a test in Evaluation first.")}</p>}
         {filterText && !(fromDataset ? shownDatasets.length : shownTests.length) && <p className="pws-intake-hint">{w("일치하는 출처가 없습니다.", "No matching sources.")}</p>}
         <details className="pws-intake-options">
           <summary>{w("작업 설정", "Work settings")}</summary>
+          <div className="pws-intake-controls pws-intake-advanced">
           <label>{w("작업 이름", "Work name")}
             <input value={name} maxLength={120} onChange={event => setName(event.target.value)}
               placeholder={w("비워두면 자동으로 지정", "Automatically named if left blank")} />
@@ -154,12 +162,7 @@ export default function ParserWorkbenchInput({ catalog, busy, onSubmit, improvem
             "새 벤더 규칙에 공통 파서 v4가 적용됩니다. 기존 규칙을 유지하려면 저장된 벤더 파서를 선택하세요.",
             "New vendor rules will use common parser v4. Choose a saved vendor parser to carry its rules forward."
           )}</p>}
-          <label>{w("최대 선택 수", "Selection limit")}
-            <input type="number" min={2} max={maximum} step={1} value={limit} onChange={event => {
-              setLimit(event.target.value);
-              if (Number(event.target.value) !== countLimit) resetSelection();
-            }} />
-          </label>
+          </div>
         </details>
         {!improvement && activeUnavailable && <p className="pws-intake-hint">{w(
           "현재 운영 파서는 이 작업의 비교 기준으로 지원되지 않습니다. 작업 설정에서 기준 파서를 확인하세요.",
@@ -176,7 +179,7 @@ export default function ParserWorkbenchInput({ catalog, busy, onSubmit, improvem
         : <div className="pws-intake-empty">
           <h3>{w("사용할 로그", "Logs to use")}</h3>
           <p>{!catalog ? w("출처 목록을 불러오는 중입니다.", "Loading sources.")
-            : previewSource ? w("설정에서 최대 선택 수를 확인하세요.", "Check the selection limit in Work settings.")
+            : previewSource ? w(`최대 선택 수는 2~${maximum}건으로 입력하세요.`, `Enter a selection limit between 2 and ${maximum}.`)
               : w("출처를 선택하면 추천 로그가 표시됩니다.", "Choose a source to see recommended logs.")}</p>
           <small>{w("payload는 JSON이 아니어도 됩니다. 일반 텍스트와 multipart 본문도 사용할 수 있습니다.", "The payload can be JSON, plain text, or a multipart body.")}</small>
         </div>}
@@ -185,10 +188,11 @@ export default function ParserWorkbenchInput({ catalog, busy, onSubmit, improvem
       <div>
         <strong role="status">{selection.length >= 2 ? w(selection.length + "건 선택", selection.length + " selected")
           : w("로그를 2건 이상 선택하세요.", "Select at least 2 logs.")}</strong>
-        <p>{w("선택한 로그를 생성용과 검증용으로 나눠 암호화해 저장합니다.", "Selected logs are encrypted and split into authoring and validation sets.")}</p>
+        <p>{w("선택한 로그를 생성용과 별도 검증용으로 나눕니다.", "Selected logs are split into authoring and separate validation sets.")}</p>
         <details className="pws-intake-retention">
           <summary>{w("로그 사용과 보관", "Log use and retention")}</summary>
-          <p>{w("다음 화면에서 내부 모델을 선택해 생성용 로그를 묶습니다.", "Choose an internal model on the next screen to group authoring logs.")}</p>
+          <p>{fromDataset ? w("데이터셋 버전에서 선택한 원문을 참조합니다.", "Source logs are read from the selected dataset version.") : w("선택한 테스트 로그는 작업 중 암호화해 보관합니다.", "Selected test logs are encrypted during the work.")}</p>
+          <p>{w("다음 화면에서 생성용 로그를 묶고 결과를 확인합니다.", "Next, group authoring logs and review their grouping.")}</p>
           <ParserRetentionNotice />
         </details>
       </div>

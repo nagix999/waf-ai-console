@@ -6,11 +6,47 @@ import { runInNewContext } from "node:vm";
 import { buildSync } from "esbuild";
 import { createElement } from "react";
 import { renderToStaticMarkup } from "react-dom/server";
-import { codepointSegments, expectationDraft, expectationPayload, parserSessionBusy, casePriority, parserWorkbenchError, parserFieldValue, verifiedParserSpans, parserValueText } from "./parserWorkbench.js";
+import { codepointSegments, expectationDraft, expectationPayload, parserSessionBusy, casePriority, parserWorkbenchError, parserWorkbenchModel, parserFieldValue, verifiedParserSpans, parserValueText } from "./parserWorkbench.js";
 import { parserWorkbenchApi } from "./parserWorkbenchApi.js";
+
+test("parser summary and single-log requests never put original text in URLs", async () => {
+  const previousFetch = globalThis.fetch;
+  const calls = [];
+  globalThis.fetch = async (path, options) => {
+    calls.push({ path, options });
+    return new Response("{}", { headers: { "Content-Type": "application/json" } });
+  };
+  try {
+    await parserWorkbenchApi.createSession({ workbench_version: 2 }, { summary: true });
+    await parserWorkbenchApi.session("work", { summary: true });
+    const { signal } = new AbortController();
+    await parserWorkbenchApi.caseDetail({ workbenchId: "work", caseId: "log", revision: 12, signal });
+    assert.deepEqual(calls.map(call => call.path), ["/api/v1/admin/parser-workbench/sessions?view=summary",
+      "/api/v1/admin/parser-workbench/sessions/work?view=summary", "/api/v1/admin/parser-workbench/sessions/work/cases/log?expected_revision=12"]);
+    assert.equal(calls[2].options.signal, signal);
+    assert.equal(calls[2].options.cache, "no-store");
+  } finally {
+    globalThis.fetch = previousFetch;
+  }
+});
 import { applyAppRoute, readAppHash, writeAppHash } from "./appRoutes.js";
 
 const id = "11111111-1111-4111-8111-111111111111";
+
+test("a parser work restores only its own latest eligible model, with explicit selection taking precedence", () => {
+  const first = { id: "profile-a" }, second = { id: "profile-b" };
+  const work = { id, jobs: [
+    { workbench_id: id, profile_id: first.id, session_revision: 2 },
+    { workbench_id: "different-work", profile_id: first.id, session_revision: 10 },
+    { workbench_id: id, profile_id: second.id, session_revision: 4 },
+  ] };
+  assert.equal(parserWorkbenchModel(work, [first, second]), second);
+  assert.equal(parserWorkbenchModel(work, [first, second], first.id), first);
+  assert.equal(parserWorkbenchModel(work, [first]), null);
+  assert.equal(parserWorkbenchModel(work, [first, second], "unavailable"), null);
+  assert.equal(parserWorkbenchModel({ id: "new-work", jobs: [] }, [first, second]), null);
+});
+
 function load(file, name = "default") {
   const source = buildSync({ entryPoints: [fileURLToPath(new URL(file, import.meta.url))], bundle: true, write: false, platform: "node", format: "cjs", packages: "external", jsx: "automatic", loader: { ".css": "empty" }, logLevel: "silent" }).outputFiles[0].text;
   const module = { exports: {} }; runInNewContext(source, { module, exports: module.exports, require: createRequire(import.meta.url), console, URL, setTimeout, clearTimeout, AbortController }); return module.exports[name];

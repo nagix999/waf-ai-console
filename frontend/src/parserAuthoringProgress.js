@@ -173,6 +173,12 @@ export function parserJobsStillRunning(jobs, sessionId, revision) {
     && job.session_revision === revision && (!job.workbench_id || job.workbench_id === sessionId));
 }
 
+export function admitParserWorkbenchJob(session, job) {
+  if (!session || job?.workbench_id !== session.id || !identifier(job.id) || !ACTIVE.has(job.status)
+      || !Number.isSafeInteger(job.session_revision) || job.session_revision < session.revision) return session;
+  return mergeParserLiveJobs({ ...session, revision: job.session_revision }, [job]);
+}
+
 export function parserAuthoringPhaseLabel(phase, english = false, proposalSource) {
   if (proposalSource === "code" && ["generating", "checking", "rechecking"].includes(phase)) {
     return english ? "Checking a code-generated parser" : "코드로 만든 파서 검사 중";

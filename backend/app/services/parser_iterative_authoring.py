@@ -602,10 +602,11 @@ async def run(engine, crypto, identifier, owner, profile, key, document, check):
     return await IterativeAuthoring(engine, crypto, identifier, owner, profile, key, document, check).run()
 
 
-def prepare_application(session, state, result, job, crypto):
+def prepare_application(session, state, result, job, crypto, *, frozen=None):
     from .parser_iterative_contract import validate_request
     request = common._decrypt(crypto, job.request_ciphertext)
-    frozen, _ = common.documents(session, crypto)
+    if frozen is None:
+        frozen, _ = common.documents(session, crypto)
     validate_request(request, frozen, state, job.kind)
     if (state.get("rules_locked") or request.get("workbench_id") != session.id
             or result.get("request_hash") != common.digest(request) or result.get("kind") != "rule_generation"

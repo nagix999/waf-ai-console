@@ -98,10 +98,34 @@ def _bundle_runtime(baseline):
 def create_session(db, crypto, payload, actor):
     from ..models import ParserWorkbench
     from .parser_versions import ensure_parser_state
-    from .test_runs import write_lock
+    from .test_runs import read_snapshot, write_lock
+
+    source = payload.source.model_dump(exclude_none=True)
+    dataset_version_id = source.get("dataset_version_id")
+    if dataset_version_id:
+        # Item revisions are immutable. Work on a consistent read snapshot
+        # without blocking unrelated writers while decrypting or grouping logs.
+        read_snapshot(db)
+        improvement = _improvement_context(db, crypto, payload, actor, read_only=True)
+        kind, cases, summary = old._source_cases(db, crypto, source, payload.max_cases, actor, audit_access=False)
+        split = split_cases(cases, excluded_holdout_family_ids=(
+            improvement["excluded_holdout_family_ids"] if improvement is not None else None))
+        cases = old.freeze_dataset_cases(cases)
+        db.rollback()
+
     write_lock(db)
     configuration = ensure_parser_state(db)
-    improvement = _improvement_context(db, crypto, payload, actor)
+    if dataset_version_id:
+        old.recheck_dataset_source(db, summary, cases)
+        audit(db, actor, "read_dataset_for_parser", dataset_version_id, "validation_dataset_version")
+        if improvement is not None:
+            parent = old.check_edit_session(db, improvement["parent_session_id"], improvement["parent_revision"])
+            audit(db, actor, "read_parser_improvement_source", parent.id, "parser_workbench")
+    else:
+        improvement = _improvement_context(db, crypto, payload, actor)
+        kind, cases, summary = old._source_cases(db, crypto, source, payload.max_cases, actor)
+        split = split_cases(cases, excluded_holdout_family_ids=(
+            improvement["excluded_holdout_family_ids"] if improvement is not None else None))
     baseline_id = payload.baseline_version_id or configuration.active_version_id
     if improvement is not None:
         parent_baseline = improvement["baseline_version_id"]
@@ -109,12 +133,11 @@ def create_session(db, crypto, payload, actor):
             raise ParserVersionError("parser_improvement_baseline_mismatch")
         baseline_id = parent_baseline
     baseline = get_version(db, baseline_id)
-    source = payload.source.model_dump(exclude_none=True)
-    kind, cases, summary = old._source_cases(db, crypto, source, payload.max_cases, actor)
-    split = split_cases(cases, excluded_holdout_family_ids=(
-        improvement["excluded_holdout_family_ids"] if improvement is not None else None))
     frozen = {"schema_version": SCHEMA, "cases": cases, "source_summary": summary,
-              "split_summary": split, "baseline_content_hash": baseline.content_hash}
+              "split_summary": split, "baseline_content_hash": baseline.content_hash,
+              "independent_validation": "observed-http-v1"}
+    if dataset_version_id:
+        frozen["source_storage"] = old.DATASET_REFERENCE_STORAGE
     if improvement is not None:
         improvement["fresh_holdout_count"] = split["holdout_count"]
         improvement["fresh_holdout_family_count"] = len({case["family_id"] for case in cases if case["role"] == "holdout"})
@@ -122,7 +145,7 @@ def create_session(db, crypto, payload, actor):
     state = {"groups": [], "groups_confirmed": False, "expectations": [], "validation": None,
              "unclassified_case_ids": [], "group_attempts": [], "preview": None}
     row = ParserWorkbench(name=payload.name or f"Parser {utcnow().strftime('%Y-%m-%d %H:%M')}",
-        status="draft", revision=1, source_kind=kind, dataset_version_id=source.get("dataset_version_id"),
+        status="draft", revision=1, source_kind=kind, dataset_version_id=dataset_version_id,
         baseline_version_id=baseline.id, input_ciphertext=crypto.encrypt_text(canonical(frozen)),
         state_ciphertext=crypto.encrypt_text(canonical(state)), encryption_key_version=crypto.key_version,
         metadata_json={"selected_count": len(cases), **split, "workbench_version": 2,
@@ -135,15 +158,15 @@ def create_session(db, crypto, payload, actor):
     return row
 
 
-def _improvement_context(db, crypto, payload, actor):
+def _improvement_context(db, crypto, payload, actor, *, read_only=False):
     identifier = getattr(payload, "improvement_from_session_id", None)
     revision = getattr(payload, "improvement_parent_revision", None)
     if identifier is None and revision is None:
         return None
     if identifier is None or revision is None:
         raise ParserVersionError("parser_improvement_source_invalid", 422)
-    parent = old.edit_session(db, identifier, revision)
-    frozen, _ = old.documents(parent, crypto)
+    parent = (old.check_edit_session if read_only else old.edit_session)(db, identifier, revision)
+    frozen, _ = old.documents(parent, crypto, load_payloads=False)
     if frozen.get("schema_version") != SCHEMA:
         raise ParserVersionError("parser_workbench_version_mismatch", 422)
     ancestors = (frozen.get("improvement_context") or {}).get("excluded_holdout_family_ids", [])
@@ -156,7 +179,8 @@ def _improvement_context(db, crypto, payload, actor):
     # independent validation data in a later improvement descendant.
     if len(reserved) > old.MAX_CASES * 100:
         raise ParserVersionError("parser_improvement_history_limit", 422)
-    audit(db, actor, "read_parser_improvement_source", parent.id, "parser_workbench")
+    if not read_only:
+        audit(db, actor, "read_parser_improvement_source", parent.id, "parser_workbench")
     return {"parent_session_id": parent.id, "parent_revision": parent.revision, "parent_name": parent.name,
             "baseline_version_id": parent.candidate_version_id or parent.baseline_version_id,
             "excluded_holdout_family_ids": sorted(reserved), "excluded_family_count": len(reserved)}
@@ -319,7 +343,7 @@ def _selection_hash(state):
 
 def select_rules(db, crypto, identifier, payload, actor):
     row = old.edit_session(db, identifier, payload.expected_revision)
-    _, state = old.documents(row, crypto)
+    _, state = old.documents(row, crypto, load_payloads=False)
     if state.get("rules_locked"):
         raise ParserVersionError("parser_holdout_rules_locked")
     proposed = {**state, "selected_group_ids": list(payload.selected_group_ids)}
@@ -364,7 +388,7 @@ def _preserve_group_generation(group, prior):
 
 def confirm_groups(db, crypto, identifier, payload, actor):
     row = old.edit_session(db, identifier, payload.expected_revision)
-    frozen, state = old.documents(row, crypto)
+    frozen, state = old.documents(row, crypto, load_payloads=False)
     if state.get("rules_locked"):
         raise ParserVersionError("parser_holdout_rules_locked")
     # A user can create a format manually; no model call is required.
@@ -411,7 +435,7 @@ def confirm_group(db, crypto, identifier, group_id, payload, actor):
     answer. Rule edits and membership changes still use their existing paths.
     """
     row = old.edit_session(db, identifier, payload.expected_revision)
-    _, state = old.documents(row, crypto)
+    _, state = old.documents(row, crypto, load_payloads=False)
     if state.get("rules_locked"):
         raise ParserVersionError("parser_holdout_rules_locked")
     group = next((item for item in state.get("groups", []) if item["group_id"] == group_id), None)
@@ -493,7 +517,7 @@ def _compare_fields(parsed, expectations):
 
 def save_expectations(db, crypto, identifier, payload, actor):
     row = old.edit_session(db, identifier, payload.expected_revision)
-    frozen, state = old.documents(row, crypto)
+    frozen, state = old.documents(row, crypto, load_payloads=False)
     cached_items = deepcopy((state.get("validation") or {}).get("items") or
                             (state.get("preview") or {}).get("items") or state.get("inspection_cache") or [])
     visible = {c["case_id"] for c in frozen["cases"] if c["role"] == "authoring" or state.get("rules_locked")}
@@ -515,7 +539,7 @@ def save_expectations(db, crypto, identifier, payload, actor):
                 if not permitted:
                     raise ParserVersionError("parser_uncollected_not_confirmed", 422)
     result = old.save_expectations(db, crypto, identifier, payload, actor)
-    _, updated = old.documents(result, crypto)
+    updated = old._decrypt(crypto, result.state_ciphertext)
     updated["preview"] = None
     expected = {i["case_id"]: i["fields"] for i in updated.get("expectations", [])}
     for item in cached_items:
@@ -566,7 +590,7 @@ def preview_session(db, crypto, identifier, payload, actor):
     from .parser_workbench_progress import progress_for_job
 
     row = old.edit_session(db, identifier, payload.expected_revision)
-    frozen, state = old.documents(row, crypto)
+    frozen, state = old.documents(row, crypto, load_payloads=False)
     if state.get("rules_locked"):
         raise ParserVersionError("parser_holdout_rules_locked")
     groups = [g for g in _selected_groups(state) if g.get("rule")]
@@ -585,8 +609,8 @@ def preview_session(db, crypto, identifier, payload, actor):
     baseline = get_version(db, row.baseline_version_id)
     bundle = candidate_bundle({**state, "groups": groups}, baseline, crypto)
     expectations = {i["case_id"]: i["fields"] for i in state.get("expectations", [])}
-    items = [_case_preview(c, bundle, baseline, crypto, expectations.get(c["case_id"], {}), groups)
-             for c in frozen["cases"] if c["role"] == "authoring"]
+    samples = old.materialize_cases(row, crypto, frozen, [c for c in frozen["cases"] if c["role"] == "authoring"])
+    items = [_case_preview(c, bundle, baseline, crypto, expectations.get(c["case_id"], {}), groups) for c in samples]
     state["preview"] = {"items": items, "authoring_only": True, "bundle_hash": digest(bundle),
         "created_by": actor, "created_at": utcnow().isoformat()}
     state["inspection_cache"] = None
@@ -607,8 +631,10 @@ def _ready_rules(state):
 
 
 def validate_session(db, crypto, identifier, payload, actor):
+    from .parser_independent_validation import check_observed_http
+
     row = old.edit_session(db, identifier, payload.expected_revision)
-    frozen, state = old.documents(row, crypto)
+    frozen, state = old.documents(row, crypto, load_payloads=False)
     if not _ready_rules(state):
         raise ParserVersionError("parser_generated_rules_required")
     baseline = get_version(db, row.baseline_version_id)
@@ -626,8 +652,10 @@ def validate_session(db, crypto, identifier, payload, actor):
     selected_fields, selected_roles = [], {"authoring": [], "holdout": []}
     excluded_cases = unimproved_cases = unexpected_matches = 0
     regressions = source_errors = authoring_unqualified = cross_checks = cross_matches = 0
+    independent_checked = independent_mismatches = independent_unreviewed = 0
+    independent_validation = frozen.get("independent_validation") == "observed-http-v1"
     required = {g["rule_id"]: g["rule"] for g in groups}
-    for case in frozen["cases"]:
+    for case in old.materialize_cases(row, crypto, frozen, frozen["cases"]):
         fields_expected = expectations.get(case["case_id"], {})
         item = _case_preview(case, bundle, baseline, crypto, fields_expected, groups)
         items.append(item)
@@ -644,6 +672,16 @@ def validate_session(db, crypto, identifier, payload, actor):
         if selected_scope:
             selected_fields.extend(fields)
             selected_roles[case["role"]].extend(fields)
+            if independent_validation:
+                reviewed_fields = {field["field"] for field in fields
+                    if field["status"] == "match" and field["expected"]["state"] == "present"}
+                checks = check_observed_http(case["raw_payload"], item["candidate"], old.field_value)
+                item["independent_checks"] = [{**check, "reviewed": check["field"] in reviewed_fields} for check in checks]
+                for check in item["independent_checks"]:
+                    independent_checked += 1
+                    if check["status"] == "mismatch":
+                        independent_mismatches += 1
+                        independent_unreviewed += not check["reviewed"]
         else:
             excluded_cases += 1
             unchanged = all(old.field_value(item["baseline"], field) == old.field_value(item["candidate"], field)
@@ -703,10 +741,13 @@ def validate_session(db, crypto, identifier, payload, actor):
         selected_group_ids=state.get("selected_group_ids"), selection_hash=_selection_hash(state),
         excluded_case_count=excluded_cases, unimproved_case_count=unimproved_cases,
         unexpected_selected_match_count=unexpected_matches)
+    if independent_validation:
+        summary.update(independent_checked_count=independent_checked, independent_mismatches=independent_mismatches,
+            independent_unreviewed_mismatches=independent_unreviewed)
     summary["ready"] = bool(selected_counts["field_total"] and summary["selected_holdout"]["field_total"] and confirmations
         and summary["minimum_holdout_fields_confirmed"] and not selected_counts["field_mismatches"]
         and not regressions and not source_errors and not edge_failures and not authoring_unqualified
-        and not unexpected_matches)
+        and not unexpected_matches and not independent_unreviewed)
     state["validation"] = {"summary": summary, "items": items, "bundle": bundle,
         "expectations_hash": digest(state.get("expectations", [])), "selection_hash": _selection_hash(state),
         "validated_by": actor, "validated_at": utcnow().isoformat()}
@@ -721,11 +762,13 @@ def validate_session(db, crypto, identifier, payload, actor):
 
 def save_candidate(db, crypto, identifier, payload, actor):
     row = old.edit_session(db, identifier, payload.expected_revision)
-    frozen, state = old.documents(row, crypto)
+    frozen, state = old.documents(row, crypto, load_payloads=False)
     validation = state.get("validation") or {}
     summary = validation.get("summary") or {}
     baseline = get_version(db, row.baseline_version_id)
     if (not summary.get("ready") or not _ready_rules(state)
+            or (frozen.get("independent_validation") == "observed-http-v1"
+                and summary.get("independent_unreviewed_mismatches") != 0)
             or frozen.get("baseline_content_hash") != baseline.content_hash
             or summary.get("baseline_content_hash") != baseline.content_hash
             or validation.get("expectations_hash") != digest(state.get("expectations", []))
@@ -748,31 +791,85 @@ def save_candidate(db, crypto, identifier, payload, actor):
     return row
 
 
-def session_detail(db, crypto, identifier, actor):
+def _case_comparisons(state):
+    return {item["case_id"]: item for items in (state.get("inspection_cache") or [],
+            (state.get("preview") or {}).get("items", []), (state.get("validation") or {}).get("items", []))
+            for item in items}
+
+
+def _holds_case(case, state):
+    return case["role"] == "holdout" and not state.get("rules_locked")
+
+
+def _full_case(case, comparison, baseline, crypto):
+    item = {key: case[key] for key in (*old.CASE_METADATA_FIELDS, "raw_payload")}
+    item.update(comparison)
+    if "baseline" not in item:
+        item["baseline"] = parse_version_payload(case["raw_payload"], baseline, crypto, waf_vendor=case["waf_vendor"])
+    return item
+
+
+def _summary_case(case, state, comparison, memberships):
+    item = {key: case[key] for key in old.CASE_METADATA_FIELDS}
+    if _holds_case(case, state):
+        return {**item, "heldout_hidden": True, "group_ids": [], "validation_scope": None}
+    candidate = comparison.get("candidate", {})
+    item.update({key: comparison[key] for key in ("selected_rule_id", "proposed_rule_ids",
+        "changed_fields", "valid_source_spans") if key in comparison})
+    return {**item, "heldout_hidden": False,
+        "group_ids": comparison.get("group_ids", memberships.get(case["case_id"], [])),
+        "validation_scope": comparison.get("validation_scope"),
+        "parse_status": candidate.get("parse_status"),
+        "selection_status": (candidate.get("capture_selection") or {}).get("status")}
+
+
+def case_detail(db, crypto, row, case_id, expected_revision, actor):
+    if row.revision != expected_revision:
+        raise ParserVersionError("parser_workbench_revision_conflict")
+    frozen, state = old.documents(row, crypto, load_payloads=False)
+    case = next((case for case in frozen["cases"] if case["case_id"] == case_id), None)
+    if case is None:
+        raise ParserVersionError("parser_workbench_case_not_found", 404)
+    if _holds_case(case, state):
+        raise ParserVersionError("parser_holdout_hidden", 422)
+    materialized, = old.materialize_cases(row, crypto, frozen, [case])
+    baseline = get_version(db, row.baseline_version_id, ensure_state=False)
+    comparison = _case_comparisons(state).get(case_id, {})
+    expectation = next((item for item in state.get("expectations", []) if item["case_id"] == case_id), None)
+    audit(db, actor, "view_parser_workbench_case_raw", case_id, "parser_workbench_case")
+    return {"revision": row.revision, "case": _full_case(materialized, comparison, baseline, crypto),
+        "expectation": expectation}
+
+
+def session_detail(db, crypto, identifier, actor, *, view="full"):
     from ..models import ParserConfiguration
     from .parser_workflow import build_workflow_summary, validation_is_current
     from .parser_workbench_progress import project_automatic_regrouping
     from .parser_iterative_progress import project_history
 
     row = old.get_session(db, identifier)
-    frozen, state = old.documents(row, crypto)
-    baseline = get_version(db, row.baseline_version_id)
+    frozen, state = old.documents(row, crypto, load_payloads=False)
+    baseline = get_version(db, row.baseline_version_id, ensure_state=False)
     previous = _reader()(baseline, crypto)
     validation = state.get("validation") or {}
-    comparisons = {i["case_id"]: i for i in validation.get("items", [])}
-    previews = {i["case_id"]: i for i in (state.get("preview") or {}).get("items", [])}
-    cached = {i["case_id"]: i for i in state.get("inspection_cache") or []}
-    cases = []
-    for case in frozen["cases"]:
-        if case["role"] == "holdout" and not state.get("rules_locked"):
-            cases.append({k: case[k] for k in ("case_id", "case_name", "waf_vendor", "role", "internal_only")}
-                         | {"heldout_hidden": True})
-            continue
-        item = {k: v for k, v in case.items() if k not in {"source_ref", "family_id"}}
-        item.update(comparisons.get(case["case_id"], previews.get(case["case_id"], cached.get(case["case_id"], {}))))
-        if "baseline" not in item:
-            item["baseline"] = parse_version_payload(case["raw_payload"], baseline, crypto, waf_vendor=case["waf_vendor"])
-        cases.append(item)
+    comparisons = _case_comparisons(state)
+    preview = state.get("preview")
+    expectations = state.get("expectations", [])
+    if view == "summary":
+        memberships = {case_id: [group["group_id"]] for group in state.get("groups", []) for case_id in group["case_ids"]}
+        cases = [_summary_case(case, state, comparisons.get(case["case_id"], {}), memberships) for case in frozen["cases"]]
+        if preview is not None:
+            preview = {key: value for key, value in preview.items() if key != "items"} | {"case_count": len(preview["items"])}
+        visible_ids = {case["case_id"] for case in cases if not case["heldout_hidden"]}
+        expectations = [{"case_id": item["case_id"], "fields": {field: {"state": expected["state"]}
+                for field, expected in item["fields"].items()}}
+            for item in expectations if item["case_id"] in visible_ids]
+    else:
+        visible = {case["case_id"]: case for case in old.materialize_cases(row, crypto, frozen,
+            [case for case in frozen["cases"] if not _holds_case(case, state)])}
+        cases = [_full_case(visible[case["case_id"]], comparisons.get(case["case_id"], {}), baseline, crypto)
+            if case["case_id"] in visible else {key: case[key] for key in old.CASE_METADATA_FIELDS} | {"heldout_hidden": True}
+            for case in frozen["cases"]]
     jobs = list(db.scalars(select(ParserWorkbenchJob).where(ParserWorkbenchJob.workbench_id == row.id)
         .order_by(ParserWorkbenchJob.created_at.desc(), ParserWorkbenchJob.id.desc()).limit(20)))
     group_attempts = state.get("group_attempts", [])
@@ -805,8 +902,9 @@ def session_detail(db, crypto, identifier, actor):
                             else False if not candidate else None),
         compare_fields=_compare_fields, group_attempts=group_attempts)
     authoring_ids = {case["case_id"] for case in frozen["cases"] if case["role"] == "authoring"}
-    audit(db, actor, "view_parser_workbench_raw", row.id, "parser_workbench")
-    return {"id": row.id, "name": row.name, "status": row.status, "revision": row.revision, "workbench_version": 2,
+    audit(db, actor, "view_parser_workbench_summary" if view == "summary" else "view_parser_workbench_raw", row.id, "parser_workbench")
+    return {**({"view": "summary"} if view == "summary" else {}),
+        "id": row.id, "name": row.name, "status": row.status, "revision": row.revision, "workbench_version": 2,
         "normalization_contract": deepcopy(NORMALIZATION_CONTRACT), "baseline_version_id": row.baseline_version_id,
         "candidate_version_id": row.candidate_version_id, "baseline_rules": [{k: r.get(k) for k in (
             "rule_id", "name", "waf_vendor", "rule_version")} for r in (previous or {}).get("rules", [])],
@@ -823,8 +921,8 @@ def session_detail(db, crypto, identifier, actor):
                                 if frozen.get("improvement_context") else None),
         "unclassified_case_ids": state.get("unclassified_case_ids", []), "group_attempts": group_attempts,
         "job_progress": progress,
-        "preview": state.get("preview"), "rules_locked": bool(state.get("rules_locked")),
-        "holdout_revealed": bool(state.get("rules_locked")), "expectations": state.get("expectations", []),
+        "preview": preview, "rules_locked": bool(state.get("rules_locked")),
+        "holdout_revealed": bool(state.get("rules_locked")), "expectations": expectations,
         "validation_summary": validation.get("summary"), "cases": cases,
         "jobs": [old.job_summary(j, crypto=crypto if j is latest else None,
             current_revision=row.revision,

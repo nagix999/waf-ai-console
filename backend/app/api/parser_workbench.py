@@ -1,7 +1,7 @@
 """Admin-only encrypted parser authoring. No direct Production activation."""
 from typing import Annotated, Literal
 
-from fastapi import APIRouter, Depends, Request
+from fastapi import APIRouter, Depends, Query, Request
 from pydantic import BaseModel, ConfigDict, Field, StrictBool, StrictInt, model_validator
 from sqlalchemy import select
 from sqlalchemy.orm import Session
@@ -19,6 +19,7 @@ from .parsers import errors
 router = APIRouter(prefix="/admin/parser-workbench", tags=["parser-workbench"])
 DbSession = Annotated[Session, Depends(get_db)]
 Admin = Annotated[Principal, Depends(require_scope("admin"))]
+SessionView = Literal["full", "summary"]
 
 
 class Closed(BaseModel):
@@ -166,16 +167,19 @@ def _actor(principal):
 
 def _service(db, crypto, identifier):
     row = service.get_session(db, identifier)
-    frozen, _ = service.documents(row, crypto)
-    if frozen.get("schema_version") == "parser-workbench-v2":
+    if row.metadata_json.get("workbench_version") == 2 or (
+            service._decrypt(crypto, row.input_ciphertext).get("schema_version") == "parser-workbench-v2"):
         from ..services import parser_workbench_v2
         return parser_workbench_v2
     return service
 
 
-def _response(db, request, row, principal):
+def _response(db, request, row, principal, view, *, target=None):
     db.flush()
-    result = _service(db, request.app.state.crypto, row.id).session_detail(db, request.app.state.crypto, row.id, _actor(principal))
+    crypto = request.app.state.crypto
+    target = target or _service(db, crypto, row.id)
+    options = {} if target is service else {"view": view}
+    result = target.session_detail(db, crypto, row.id, _actor(principal), **options)
     db.commit()
     return result
 
@@ -190,14 +194,14 @@ def catalog(request: Request, db: DbSession, principal: Admin):
 
 
 @router.post("/sessions", status_code=201)
-def create(payload: Create, request: Request, db: DbSession, principal: Admin):
+def create(payload: Create, request: Request, db: DbSession, principal: Admin, view: SessionView = "full"):
     with errors(db):
         if payload.workbench_version == 2:
             from ..services import parser_workbench_v2 as target
         else:
             target = service
         row = target.create_session(db, request.app.state.crypto, payload, _actor(principal))
-        return _response(db, request, row, principal)
+        return _response(db, request, row, principal, view, target=target)
 
 
 @router.post("/source-preview")
@@ -209,10 +213,24 @@ def preview(payload: Preview, request: Request, db: DbSession, principal: Admin)
 
 
 @router.get("/sessions/{identifier}")
-def detail(identifier: str, request: Request, db: DbSession, principal: Admin):
+def detail(identifier: str, request: Request, db: DbSession, principal: Admin, view: SessionView = "full"):
     with errors(db):
         row = service.get_session(db, identifier)
-        return _response(db, request, row, principal)
+        return _response(db, request, row, principal, view)
+
+
+@router.get("/sessions/{identifier}/cases/{case_id}")
+def case_detail(identifier: str, case_id: str, request: Request, db: DbSession, principal: Admin,
+                expected_revision: int = Query(ge=1)):
+    with errors(db):
+        from ..services import parser_workbench_v2
+        crypto = request.app.state.crypto
+        if _service(db, crypto, identifier) is not parser_workbench_v2:
+            raise service.ParserVersionError("parser_workbench_version_mismatch", 422)
+        row = service.get_session(db, identifier)
+        result = parser_workbench_v2.case_detail(db, crypto, row, case_id, expected_revision, _actor(principal))
+        db.commit()
+        return result
 
 
 @router.post("/sessions/{identifier}/discover", status_code=202)
@@ -227,7 +245,7 @@ def discover(identifier: str, payload: JobCreate, request: Request, db: DbSessio
 
 
 @router.post("/sessions/{identifier}/groups")
-def groups(identifier: str, payload: Groups, request: Request, db: DbSession, principal: Admin):
+def groups(identifier: str, payload: Groups, request: Request, db: DbSession, principal: Admin, view: SessionView = "full"):
     with errors(db):
         target = _service(db, request.app.state.crypto, identifier)
         if target is service and (not payload.groups or payload.unclassified_case_ids or any(
@@ -235,19 +253,19 @@ def groups(identifier: str, payload: Groups, request: Request, db: DbSession, pr
                 or isinstance(g.rule, (RuleProposalV2, RuleProposalV3)) for g in payload.groups)):
             raise service.ParserVersionError("parser_workbench_version_mismatch", 422)
         row = target.confirm_groups(db, request.app.state.crypto, identifier, payload, _actor(principal))
-        return _response(db, request, row, principal)
+        return _response(db, request, row, principal, view, target=target)
 
 
 @router.post("/sessions/{identifier}/groups/{group_id}/confirmation")
 def group_confirmation(identifier: str, group_id: str, payload: GroupConfirmation,
-                       request: Request, db: DbSession, principal: Admin):
+                       request: Request, db: DbSession, principal: Admin, view: SessionView = "full"):
     with errors(db):
         from ..services import parser_workbench_v2
         if _service(db, request.app.state.crypto, identifier) is not parser_workbench_v2:
             raise service.ParserVersionError("parser_workbench_version_mismatch", 422)
         row = parser_workbench_v2.confirm_group(db, request.app.state.crypto, identifier,
             group_id, payload, _actor(principal))
-        return _response(db, request, row, principal)
+        return _response(db, request, row, principal, view, target=parser_workbench_v2)
 
 
 @router.post("/sessions/{identifier}/generate", status_code=202)
@@ -262,47 +280,49 @@ def generate(identifier: str, payload: JobCreate, request: Request, db: DbSessio
 
 
 @router.post("/sessions/{identifier}/selection")
-def selection(identifier: str, payload: Selection, request: Request, db: DbSession, principal: Admin):
+def selection(identifier: str, payload: Selection, request: Request, db: DbSession, principal: Admin, view: SessionView = "full"):
     with errors(db):
         from ..services import parser_workbench_v2
         if _service(db, request.app.state.crypto, identifier) is not parser_workbench_v2:
             raise service.ParserVersionError("parser_workbench_version_mismatch", 422)
         row = parser_workbench_v2.select_rules(db, request.app.state.crypto, identifier, payload, _actor(principal))
-        return _response(db, request, row, principal)
+        return _response(db, request, row, principal, view, target=parser_workbench_v2)
 
 
 @router.put("/sessions/{identifier}/expectations")
-def expectations(identifier: str, payload: Expectations, request: Request, db: DbSession, principal: Admin):
+def expectations(identifier: str, payload: Expectations, request: Request, db: DbSession, principal: Admin, view: SessionView = "full"):
     with errors(db):
         target = _service(db, request.app.state.crypto, identifier)
         if target is service and any(e.state == "uncollected" for item in payload.items for e in item.fields.values()):
             raise service.ParserVersionError("parser_workbench_version_mismatch", 422)
         row = target.save_expectations(db, request.app.state.crypto, identifier, payload, _actor(principal))
-        return _response(db, request, row, principal)
+        return _response(db, request, row, principal, view, target=target)
 
 
 @router.post("/sessions/{identifier}/validate")
-def validate(identifier: str, payload: Revision, request: Request, db: DbSession, principal: Admin):
+def validate(identifier: str, payload: Revision, request: Request, db: DbSession, principal: Admin, view: SessionView = "full"):
     with errors(db):
-        row = _service(db, request.app.state.crypto, identifier).validate_session(db, request.app.state.crypto, identifier, payload, _actor(principal))
-        return _response(db, request, row, principal)
+        target = _service(db, request.app.state.crypto, identifier)
+        row = target.validate_session(db, request.app.state.crypto, identifier, payload, _actor(principal))
+        return _response(db, request, row, principal, view, target=target)
 
 
 @router.post("/sessions/{identifier}/save-candidate", status_code=201)
-def save(identifier: str, payload: Save, request: Request, db: DbSession, principal: Admin):
+def save(identifier: str, payload: Save, request: Request, db: DbSession, principal: Admin, view: SessionView = "full"):
     with errors(db):
-        row = _service(db, request.app.state.crypto, identifier).save_candidate(db, request.app.state.crypto, identifier, payload, _actor(principal))
-        return _response(db, request, row, principal)
+        target = _service(db, request.app.state.crypto, identifier)
+        row = target.save_candidate(db, request.app.state.crypto, identifier, payload, _actor(principal))
+        return _response(db, request, row, principal, view, target=target)
 
 
 @router.post("/sessions/{identifier}/preview")
-def authoring_preview(identifier: str, payload: Revision, request: Request, db: DbSession, principal: Admin):
+def authoring_preview(identifier: str, payload: Revision, request: Request, db: DbSession, principal: Admin, view: SessionView = "full"):
     with errors(db):
         from ..services import parser_workbench_v2
         if _service(db, request.app.state.crypto, identifier) is not parser_workbench_v2:
             raise service.ParserVersionError("parser_workbench_version_mismatch", 422)
         row = parser_workbench_v2.preview_session(db, request.app.state.crypto, identifier, payload, _actor(principal))
-        return _response(db, request, row, principal)
+        return _response(db, request, row, principal, view, target=parser_workbench_v2)
 
 
 @router.get("/rules/{version_id}/{rule_id}")

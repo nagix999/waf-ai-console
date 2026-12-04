@@ -5,6 +5,7 @@ import Pagination from "./Pagination.jsx";
 import Dialog from "./Dialog.jsx";
 import ParserJsonInspector from "./ParserJsonInspector.jsx";
 import { Icon } from "./Icon.jsx";
+import { SettingsPageActions } from "./SettingsWorkspace.jsx";
 import LegacyParserManagement from "./LegacyParserManagement.jsx";
 import ParserWorkbenchInput from "./ParserWorkbenchInput.jsx";
 import ParserWorkbenchGroups from "./ParserWorkbenchGroups.jsx";
@@ -21,8 +22,8 @@ import { BASELINE_PARSER_ID, PROTOCOL_PARSER_ENGINE, defaultParserOptions } from
 import { parserWorkflowText } from "./parserWorkflow.js";
 import { SCOPE_WORDS } from "./parserWorkbenchV2.js";
 import { parserWorkbenchApi as api } from "./parserWorkbenchApi.js";
-import { parserSessionBusy, parserWorkbenchError } from "./parserWorkbench.js";
-import { mergeParserLiveJobs, parserJobsStillRunning, parserGenerationFinished } from "./parserAuthoringProgress.js";
+import { parserSessionBusy, parserWorkbenchError, parserWorkbenchModel } from "./parserWorkbench.js";
+import { admitParserWorkbenchJob, mergeParserLiveJobs, parserJobsStillRunning, parserGenerationFinished } from "./parserAuthoringProgress.js";
 import { startVisiblePolling } from "./visiblePolling.js";
 import "./parserManagement.css";
 import "./parserWorkspace.css";
@@ -30,16 +31,21 @@ import "./parserWorkspace.css";
 const stepNames = { data: ["입력 선택", "Choose inputs"], formats: ["형식 확인 / 규칙 생성", "Formats / rules"], verify: ["원문 대조 / 파싱 검증", "Review / validate"] };
 
 const phases = [["로그 선택", "Choose logs"], ["그룹 확인", "Review groups"], ["추출 결과", "Review extraction"], ["검증 및 저장", "Validate and save"]];
+const summaryView = { summary: true };
+const unavailableModelCodes = new Set(["parser_internal_vllm_required", "parser_verified_profile_required", "parser_vllm_target_blocked", "parser_profile_changed"]);
 
-export function ParserRuleCatalog({ catalog, loading, error, onRetry }) {
+export function ParserRuleCatalog({ catalog, loading, error, onRetry, ruleRoute, onOpen, onClose }) {
   const { locale } = useConsolePreferences(), w = (ko, en) => locale === "en" ? en : ko;
   const [vendor, setVendor] = useState(""), [query, setQuery] = useState(""), [offset, setOffset] = useState(0);
-  const [selected, setSelected] = useState(null), [definition, setDefinition] = useState(null);
+  const [localSelection, setSelected] = useState(null), [definition, setDefinition] = useState(null);
   const [detailError, setDetailError] = useState(""), [detailLoading, setDetailLoading] = useState(false);
   const detailTitle = useRef(null), listTitle = useRef(null), returning = useRef(false);
+  const versionId = ruleRoute?.versionId || localSelection?.version_id;
+  const ruleId = ruleRoute?.ruleId || localSelection?.rule_id;
+  const selected = (catalog?.rules || []).find(rule => rule.version_id === versionId && rule.rule_id === ruleId) || definition?.rule || localSelection;
   useEffect(() => {
     setDefinition(null); setDetailError("");
-    if (!selected) {
+    if (!versionId || !ruleId) {
       if (returning.current) listTitle.current?.focus({ preventScroll: true });
       returning.current = false;
       return;
@@ -47,34 +53,38 @@ export function ParserRuleCatalog({ catalog, loading, error, onRetry }) {
     detailTitle.current?.focus();
     const controller = new AbortController();
     setDetailLoading(true);
-    api.rule(selected.version_id, selected.rule_id, { signal: controller.signal })
+    api.rule(versionId, ruleId, { signal: controller.signal })
       .then(value => { if (!controller.signal.aborted) setDefinition(value); })
       .catch(err => { if (!controller.signal.aborted) setDetailError(parserWorkbenchError(err, locale === "en")); })
       .finally(() => { if (!controller.signal.aborted) setDetailLoading(false); });
     return () => controller.abort();
-  }, [selected, locale]);
+  }, [versionId, ruleId, locale]);
   const rules = catalog?.rules || [];
   const vendors = [...new Set(rules.map(rule => rule.waf_vendor).filter(Boolean))].sort((a, b) => a.localeCompare(b, locale));
   const rows = rules.filter(rule => (!vendor || rule.waf_vendor === vendor) && `${rule.name} ${rule.waf_vendor}`.toLocaleLowerCase().includes(query.trim().toLocaleLowerCase()));
   const page = Math.min(offset, Math.max(0, Math.ceil(rows.length / 6) - 1) * 6);
   const methods = { raw_payload: w("원문 전체", "Whole payload"), between_markers: w("표식 사이", "Between markers"), json_string: w("JSON 키", "JSON key"), regex_capture: w("정규식", "Regex") };
-  function closeDetail() { returning.current = true; setSelected(null); }
+  function closeDetail() { returning.current = true; if (onClose) onClose(); else setSelected(null); }
   return <section className="pws-panel pws-catalog" aria-busy={loading}>
-    <div hidden={Boolean(selected)}>
+    <div hidden={Boolean(ruleId)}>
       <div className="pws-section-title"><Icon name="layers" size={19} /><h2 ref={listTitle} tabIndex={-1}>{w("벤더별 파서", "Parsers by vendor")}</h2>{catalog && <span>{rules.length}</span>}</div>
       {error ? <div className="pws-empty" role="alert"><p>{error}</p><button type="button" className="secondary" onClick={onRetry}>{w("다시 불러오기", "Reload")}</button></div> : <>
         {rules.length > 0 && <div className="pws-catalog-filters"><label>{w("벤더", "Vendor")}<select value={vendor} onChange={event => { setVendor(event.target.value); setOffset(0); }}><option value="">{w("모든 벤더", "All vendors")}</option>{vendors.map(value => <option key={value} value={value}>{value}</option>)}</select></label><label>{w("검색", "Search")}<input type="search" maxLength={120} value={query} onChange={event => { setQuery(event.target.value); setOffset(0); }} placeholder={w("파서 이름", "Parser name")} /></label></div>}
         <DataTable label={w("파서 목록", "Parser list")} data={rows.slice(page, page + 6)} getRowId={row => `${row.version_id}:${row.rule_id}`} columns={[
-          { id: "name", header: w("파서", "Parser"), render: row => <div className="pws-row-title"><button type="button" className="text-button" onClick={() => setSelected(row)}>{row.name}</button><small>{row.waf_vendor || w("벤더 미기록", "Vendor unrecorded")}</small></div> },
+          { id: "name", header: w("파서", "Parser"), render: row => <div className="pws-row-title"><button type="button" className="text-button" onClick={() => onOpen ? onOpen(row) : setSelected(row)}>{row.name}</button><small>{row.waf_vendor || w("벤더 미기록", "Vendor unrecorded")}</small></div> },
           { id: "scope", header: w("읽는 내용", "Reads"), render: row => <div className="pws-row-title">{SCOPE_WORDS[row.content_scope] ? w(...SCOPE_WORDS[row.content_scope]) : w("HTTP 요청", "HTTP request")}<small>{methods[row.method] || "—"}</small></div> },
           { id: "use", header: w("상태", "Status"), render: row => <div className="pws-row-title">{row.in_production === true ? <span className="pws-label" data-tone="ok">{w("운영 사용 중", "In Production")}</span> : row.in_production === false ? w("저장됨", "Saved") : "—"}<small>{row.version_name}</small></div> },
         ]} empty={loading ? w("파서를 불러오는 중…", "Loading parsers…") : vendor || query ? w("검색 조건에 맞는 파서가 없습니다.", "No matching parsers.") : w("저장된 파서가 없습니다.", "No saved parsers.")} />
         {rows.length > 6 && <Pagination total={rows.length} limit={6} offset={page} onOffsetChange={setOffset} label={w("파서 목록 페이지", "Parser list pages")} />}
       </>}
     </div>
-    {selected && <section className="pws-rule-detail"><button type="button" className="text-button" onClick={closeDetail}>← {w("목록", "Back to list")}</button><h2 ref={detailTitle} tabIndex={-1}>{selected.name}</h2>
-      <p>{[selected.waf_vendor, selected.version_name].filter(Boolean).join(" / ")}</p>
-      {detailLoading ? <p role="status">{w("저장한 파서를 불러오는 중…", "Loading saved parser…")}</p> : detailError ? <p className="error" role="alert">{detailError}</p> : definition && <ParserJsonInspector value={definition} label={w("저장한 규칙", "Saved rule")} />}
+    {ruleId && <section className="pws-rule-detail"><button type="button" className="text-button" onClick={closeDetail}>← {w("목록", "Back to list")}</button><h2 ref={detailTitle} tabIndex={-1}>{selected?.name || w("파서 상세", "Parser details")}</h2>
+      {selected && <dl className="pws-rule-meta">
+        <div><dt>{w("벤더", "Vendor")}</dt><dd>{selected.waf_vendor || "—"}</dd></div>
+        <div><dt>{w("버전", "Version")}</dt><dd>{selected.version_name || definition?.version_name || "—"}</dd></div>
+        <div><dt>{w("읽는 내용", "Reads")}</dt><dd>{w(...(SCOPE_WORDS[selected.content_scope || selected.definition?.content_scope] || ["HTTP 요청", "HTTP request"]))}</dd></div>
+      </dl>}
+      {detailLoading ? <p role="status">{w("저장한 파서를 불러오는 중…", "Loading saved parser…")}</p> : detailError ? <p className="error" role="alert">{detailError}</p> : definition && <details><summary>{w("규칙 설정", "Rule definition")}</summary><ParserJsonInspector value={definition} label={w("저장한 규칙", "Saved rule")} /></details>}
     </section>}
   </section>;
 }
@@ -97,15 +107,15 @@ export function ParserRecentWork({ sessions = [], onOpen, loading }) {
 export default function ParserWorkbench({ route: controlledRoute, onNavigate, onInlineEditingChange }) {
   const { locale } = useConsolePreferences(), w = (ko, en) => locale === "en" ? en : ko;
   const mounted = useRef(true), mutation = useRef(false), title = useRef(null);
+  const newSession = useRef(null);
   const [localRoute, setRoute] = useState({ view: "list" }), [catalog, setCatalog] = useState(null), [catalogError, setCatalogError] = useState(""), [catalogLoading, setCatalogLoading] = useState(true), [revision, reload] = useState(0);
   const [sessionRecord, setSession] = useState(null), [sessionLoading, setSessionLoading] = useState(false), [busy, setBusy] = useState(false), [error, setError] = useState("");
-  const [modelAction, setModelAction] = useState(null), [profileId, setProfileId] = useState(""), [consent, setConsent] = useState(false), [pollStopped, setPollStopped] = useState(false);
-  const [modelGroups, setModelGroups] = useState(null);
-  const [autoRegroup, setAutoRegroup] = useState(true);
+  const [modelRequest, setModelRequest] = useState(null), [pollStopped, setPollStopped] = useState(false);
+  const [modelPreferences, setModelPreferences] = useState(() => new Map());
   const [progressDialogOpen, setProgressDialogOpen] = useState(false);
   const [advancedGroupId, setAdvancedGroupId] = useState("");
   const [quickEdit, setQuickEdit] = useState(null);
-  const returnToExtraction = useRef(null), modelTarget = useRef(null), currentRoute = useRef(null), groupDrafts = useRef(new Map()), sourceSelections = useRef(new Map());
+  const returnToExtraction = useRef(null), currentRoute = useRef(null), groupDrafts = useRef(new Map()), sourceSelections = useRef(new Map());
   const [groupsDirty, setGroupsDirty] = useState(false), [discardRoute, setDiscardRoute] = useState(null);
   const [inlineEditing, setInlineEditing] = useState(false);
   useEffect(() => { onInlineEditingChange?.(inlineEditing || groupsDirty); return () => onInlineEditingChange?.(false); }, [inlineEditing, groupsDirty, onInlineEditingChange]);
@@ -126,19 +136,22 @@ export default function ParserWorkbench({ route: controlledRoute, onNavigate, on
   useEffect(() => {
     setError(""); title.current?.focus({ preventScroll: true });
     if (route.view !== "session" || !route.sessionId) { setSession(null); return; }
+    if (newSession.current === route.sessionId) {
+      newSession.current = null;
+      setSessionLoading(false);
+      return;
+    }
     const controller = new AbortController();
     const changingSession = session?.id !== route.sessionId;
     setSessionLoading(changingSession); if (changingSession) setSession(null);
-    api.session(route.sessionId, { signal: controller.signal }).then(value => { if (!controller.signal.aborted) setSession(value); }).catch(err => { if (!controller.signal.aborted) setError(parserWorkbenchError(err, locale === "en")); }).finally(() => { if (!controller.signal.aborted) setSessionLoading(false); });
+    api.session(route.sessionId, { ...summaryView, signal: controller.signal }).then(value => { if (!controller.signal.aborted) setSession(value); }).catch(err => { if (!controller.signal.aborted) setError(parserWorkbenchError(err, locale === "en")); }).finally(() => { if (!controller.signal.aborted) setSessionLoading(false); });
     return () => controller.abort();
   }, [route.view, route.sessionId, revision]);
   useEffect(() => { title.current?.focus({ preventScroll: true }); }, [step]);
   useEffect(() => { setProgressDialogOpen(false); setTool(null); setDiscardTool(false); }, [route.view, route.sessionId, step]);
   useEffect(() => {
     if (returnToExtraction.current && (route.view !== "session" || route.sessionId !== returnToExtraction.current.sessionId || step !== returnToExtraction.current.resumeStep)) returnToExtraction.current = null;
-    if (modelTarget.current && (route.view !== "session" || route.sessionId !== modelTarget.current)) {
-      modelTarget.current = null; setModelAction(null); setModelGroups(null); setConsent(false);
-    }
+    setModelRequest(current => route.view === "session" && current?.sessionId === route.sessionId ? current : null);
   }, [route.view, route.sessionId, step]);
   useEffect(() => {
     if (!groupsDirty && !inlineEditing) return;
@@ -173,7 +186,7 @@ export default function ParserWorkbench({ route: controlledRoute, onNavigate, on
       else {
         // Refresh the source workspace only after completion. Updating just
         // jobs while active keeps selection, edits and reader scroll intact.
-        const value = await api.session(targetId, { signal });
+        const value = await api.session(targetId, { ...summaryView, signal });
         if (!signal.aborted && currentRoute.current?.sessionId === targetId) setSession(previous =>
           previous?.id === targetId && previous.revision === targetRevision ? value : previous);
       }
@@ -217,12 +230,14 @@ export default function ParserWorkbench({ route: controlledRoute, onNavigate, on
     });
     return versionId;
   }
-  async function refresh() {
-    const targetId = session.id, value = await api.session(targetId);
-    if (mounted.current && currentRoute.current?.view === "session" && currentRoute.current.sessionId === targetId) setSession(value);
+  function adoptSession(value) {
+    if (mounted.current && currentRoute.current?.view === "session" && currentRoute.current.sessionId === value?.id) setSession(value);
     return value;
   }
+  async function refresh() { return adoptSession(await api.session(session.id, summaryView)); }
+  async function previewSession(id, expectedRevision) { return adoptSession(await api.preview(id, expectedRevision, summaryView)); }
   const profiles = catalog?.model_profiles || [], readyToVerify = session?.groups?.some(group => group.rule);
+  const selectedModel = parserWorkbenchModel(session, profiles, modelPreferences.get(session?.id)?.profileId);
   const sessionRoute = next => navigate({ view: "session", sessionId: session.id, step: next });
   useEffect(() => {
     const pending = returnToExtraction.current;
@@ -233,80 +248,116 @@ export default function ParserWorkbench({ route: controlledRoute, onNavigate, on
       // Local authoring-only inspection, never another model request or a
       // holdout reveal. Show the generated values immediately on arrival.
       void action(async () => {
-        await api.preview(session.id, session.revision); await refresh();
+        await previewSession(session.id, session.revision);
         if (mounted.current && currentRoute.current?.view === "session" && currentRoute.current.sessionId === session.id && currentRoute.current.step === pending.resumeStep) performNavigate({ view: "session", sessionId: session.id, step: "formats" });
       });
     }
   }, [session, busy, active, progressDialogOpen, route.view, route.sessionId, step]);
-  async function runModel() {
-    if (!session || route.view !== "session" || route.sessionId !== session.id || modelTarget.current !== session.id || active || groupsDirty || session.rules_locked || !consent || !profiles.some(profile => profile.id === profileId)) return;
-    await action(async () => {
-      const payload = { profile_id: profileId, internal_data_confirmed: true, expected_revision: session.revision,
-        ...(modelGroups?.length ? { group_ids: modelGroups } : {}),
-        ...(modelAction !== "discover" && session.workbench_version === 2 ? { auto_regroup_failed: autoRegroup } : {}) };
-      if (modelAction === "discover") await api.discover(session.id, payload);
-      else {
-        const groupIds = modelGroups?.length ? [...modelGroups] : (session.groups || []).filter(group => !group.rule || group.generation_status === "failed").map(group => group.group_id);
-        const priorAttempts = Object.fromEntries((session.group_attempts || []).map(row => [row.group_id, row.attempts?.length || 0]));
-        const job = await api.generate(session.id, payload);
-        if (session.workbench_version === 2 && currentRoute.current?.view === "session" && currentRoute.current.sessionId === session.id) {
-          returnToExtraction.current = { sessionId: session.id, jobId: job?.id || null, groupIds, priorAttempts, resumeStep: "formats" };
-          // Generation and later automatic repair share the result workspace.
-          // Group editing remains available, without putting round-by-round
-          // decisions in front of the user or hiding the selected raw input.
-          performNavigate({ view: "session", sessionId: session.id, step: "formats" });
-        }
-      }
-      setModelAction(null); setModelGroups(null); modelTarget.current = null; setConsent(false); await refresh();
-    });
+  function modelRun(work, kind, groupIds = null) {
+    const preference = modelPreferences.get(work.id);
+    const model = parserWorkbenchModel(work, profiles, preference?.profileId);
+    return { sessionId: work.id, kind, groupIds, profileId: model?.id || "", autoRegroup: preference?.autoRegroup ?? true };
   }
-  function requestModel(kind, ids) { setTool(null); setProgressDialogOpen(false); if (kind === "discover" && session?.workbench_version === 2) sessionRoute("groups"); modelTarget.current = session?.id || null; setModelAction(kind); setModelGroups(ids || null); setConsent(false); }
+  function rememberModel({ sessionId, profileId, autoRegroup }) {
+    setModelPreferences(previous => new Map(previous).set(sessionId, { profileId, autoRegroup }));
+  }
+  async function enqueueModel(work, choice) {
+    const { kind, profileId, groupIds, autoRegroup } = choice;
+    // This path follows an explicit run action. Reading, choosing a model,
+    // changing preferences and restoring a prior job do not enqueue work.
+    const payload = { profile_id: profileId, internal_data_confirmed: true, expected_revision: work.revision,
+      ...(groupIds?.length ? { group_ids: groupIds } : {}),
+      ...(kind === "generate" && work.workbench_version === 2 ? { auto_regroup_failed: autoRegroup } : {}) };
+    const submit = kind === "discover" ? api.discover : api.generate;
+    let job;
+    try {
+      job = await submit(work.id, payload);
+    } catch (error) {
+      if (unavailableModelCodes.has(error?.message)) {
+        const latest = await api.catalog().catch(() => null);
+        if (mounted.current && latest) setCatalog(latest);
+        if (mounted.current && currentRoute.current?.sessionId === work.id) setModelRequest({ ...choice, profileId: "" });
+      }
+      throw error;
+    }
+    if (!mounted.current) return;
+    rememberModel(choice);
+    if (currentRoute.current?.sessionId !== work.id) return;
+    setModelRequest(null);
+    if (kind === "generate" && work.workbench_version === 2) {
+      const pendingGroups = groupIds?.length ? groupIds : (work.groups || [])
+        .filter(group => !group.rule || group.generation_status === "failed").map(group => group.group_id);
+      const priorAttempts = Object.fromEntries((work.group_attempts || []).map(row => [row.group_id, row.attempts?.length || 0]));
+      returnToExtraction.current = { sessionId: work.id, jobId: job?.id || null, groupIds: pendingGroups, priorAttempts, resumeStep: "formats" };
+      performNavigate({ view: "session", sessionId: work.id, step: "formats" });
+    }
+    const admitted = admitParserWorkbenchJob(work, job);
+    if (admitted !== work) {
+      setSession(previous => previous?.id === work.id && previous.revision === work.revision ? admitted : previous);
+    } else {
+      await refresh();
+    }
+  }
+  function runModel() {
+    if (!session || modelRequest?.sessionId !== session.id || active || groupsDirty || inlineEditing || session.rules_locked
+      || !profiles.some(profile => profile.id === modelRequest.profileId) || mutation.current) return;
+    if (modelRequest.kind === "settings") {
+      rememberModel(modelRequest);
+      setModelRequest(null);
+      return;
+    }
+    return action(() => enqueueModel(session, modelRequest));
+  }
+  function requestModel(kind, ids) {
+    if (!session || active || groupsDirty || inlineEditing || session.rules_locked || mutation.current) return;
+    setTool(null);
+    setProgressDialogOpen(false);
+    if (kind === "discover" && session.workbench_version === 2) sessionRoute("groups");
+    const choice = modelRun(session, kind, ids);
+    if (!choice.profileId || kind === "settings") setModelRequest(choice);
+    else return action(() => enqueueModel(session, choice));
+  }
   async function buildParser(groups, unclassified) {
     if (!session || active || session.rules_locked) return false;
     return action(async () => {
       const targetId = session.id;
-      // Saving group moves and model authoring are distinct operations. The
-      // next screen asks for transfer consent; no model is called by this save.
-      const value = groups ? await api.groups(targetId, groups, session.revision, unclassified) : session;
+      // Authoring uses the revision from the group save, even when this
+      // explicit action starts both operations without another form.
+      const value = groups ? await api.groups(targetId, groups, session.revision, unclassified, summaryView) : session;
       if (!mounted.current || currentRoute.current?.sessionId !== targetId) return;
       setSession(value); setGroupsDirty(false);
       const missing = (value.groups || []).filter(row => !row.rule || row.generation_status === "failed");
       if (!missing.length) {
-        const inspected = await api.preview(targetId, value.revision);
-        if (mounted.current && currentRoute.current?.sessionId === targetId) { setSession(inspected); performNavigate({ view: "session", sessionId: targetId, step: "formats" }); }
+        await previewSession(targetId, value.revision);
+        if (mounted.current && currentRoute.current?.sessionId === targetId) performNavigate({ view: "session", sessionId: targetId, step: "formats" });
         return;
       }
-      modelTarget.current = targetId; setModelAction("generate"); setConsent(false);
-      setModelGroups(missing.map(row => row.group_id));
+      const choice = modelRun(value, "generate", missing.map(row => row.group_id));
+      if (choice.profileId) await enqueueModel(value, choice);
+      else setModelRequest(choice);
     });
   }
   async function validateGroups(ids) {
     return action(async () => {
       let value = session;
       const targetId = value.id;
-      const adopt = updated => {
-        if (mounted.current && currentRoute.current?.sessionId === targetId) setSession(updated);
-      };
       if (!value.rules_locked && Array.isArray(ids)) {
         const saved = value.selected_group_ids;
         if (saved == null || JSON.stringify([...saved].sort()) !== JSON.stringify([...ids].sort())) {
-          value = await api.selectGroups(targetId, ids, value.revision);
-          adopt(value);
+          value = adoptSession(await api.selectGroups(targetId, ids, value.revision, summaryView));
         }
       }
       // Always use the revision returned by the selection save. If validation
       // fails, retain that saved selection but never claim that checks passed.
-      value = await api.validate(targetId, value.revision); adopt(value);
+      adoptSession(await api.validate(targetId, value.revision, summaryView));
       if (mounted.current && currentRoute.current?.sessionId === targetId) performNavigate({ view: "session", sessionId: targetId, step: "verify" });
     });
   }
   async function saveGroupRule(groupId, rule) {
     return action(async () => {
       const payload = parserAdvancedGroupsPayload(session, groupId, rule);
-      const value = await api.groups(session.id, payload.groups, session.revision, payload.unclassified);
-      if (mounted.current && currentRoute.current?.sessionId === session.id) setSession(value);
-      const inspected = await api.preview(session.id, value.revision);
-      if (mounted.current && currentRoute.current?.sessionId === session.id) setSession(inspected);
+      const value = adoptSession(await api.groups(session.id, payload.groups, session.revision, payload.unclassified, summaryView));
+      await previewSession(session.id, value.revision);
     });
   }
   function improve() { setTool(null); setImprovement({ ...session, improvement_from_session_id: session.id, improvement_parent_revision: session.revision }); navigate({ view: "new", step: "data" }); }
@@ -315,9 +366,13 @@ export default function ParserWorkbench({ route: controlledRoute, onNavigate, on
   const showLogGroups = currentV2 && !session.rules_locked && (step === "groups" || !session.groups_confirmed);
   const reviewingValidation = step === "verify" || session?.rules_locked === true;
   const phase = route.view === "new" ? 0 : showLogGroups ? 1 : reviewingValidation ? 3 : 2;
+  const completedPhases = [Boolean(session), session?.groups_confirmed, session?.rules_locked, session?.status === "saved"];
+  const officialTestHref = session?.candidate_version_id ? `#evaluate/tests/new?candidate_parser_version_id=${encodeURIComponent(session.candidate_version_id)}` : null;
   const openExtraction = () => action(async () => {
     const chosen = (session.groups || []).filter(group => !session.selected_group_ids || session.selected_group_ids.includes(group.group_id));
-    if (!session.rules_locked && chosen.some(group => group.rule && group.generation_status !== "failed")) { const inspected = await api.preview(session.id, session.revision); if (mounted.current && currentRoute.current?.sessionId === session.id) setSession(inspected); } if (currentRoute.current?.sessionId === session.id) sessionRoute("formats"); });
+    if (!session.rules_locked && chosen.some(group => group.rule && group.generation_status !== "failed")) await previewSession(session.id, session.revision);
+    if (currentRoute.current?.sessionId === session.id) sessionRoute("formats");
+  });
   const handleGroupTask = task => {
     if (busy || active || groupsDirty) return;
     if (task.kind === "group_logs") requestModel("discover");
@@ -326,11 +381,13 @@ export default function ParserWorkbench({ route: controlledRoute, onNavigate, on
     else if (task.kind === "create_improvement") improve();
     else if (task.kind === "refresh") reload(value => value + 1);
   };
-  const modelSetup = modelAction && <ParserModelSetup kind={modelAction} profiles={profiles} profileId={profileId}
-    onProfileChange={value => { setProfileId(value); setConsent(false); }} consent={consent} onConsentChange={setConsent}
-    autoRegroup={autoRegroup} onAutoRegroupChange={value => { setAutoRegroup(value); setConsent(false); }}
-    useCodeFirst={session?.workbench_version === 2} groupCount={modelGroups?.length || (session?.groups || []).filter(row => !row.rule || row.generation_status === "failed").length} busy={busy} disabled={!session || sessionLoading || active || groupsDirty || session?.rules_locked}
-    onSubmit={runModel} onCancel={() => { setModelAction(null); setModelGroups(null); modelTarget.current = null; setConsent(false); }} />;
+  const modelSetup = session && modelRequest?.sessionId === session.id && <ParserModelSetup kind={modelRequest.kind} profiles={profiles}
+    profileId={profiles.some(profile => profile.id === modelRequest.profileId) ? modelRequest.profileId : ""}
+    onProfileChange={profileId => setModelRequest(current => ({ ...current, profileId }))}
+    autoRegroup={modelRequest.autoRegroup} onAutoRegroupChange={autoRegroup => setModelRequest(current => ({ ...current, autoRegroup }))}
+    useCodeFirst={session.workbench_version === 2} groupCount={modelRequest.groupIds?.length || (session.groups || []).filter(row => !row.rule || row.generation_status === "failed").length}
+    busy={busy || catalogLoading} disabled={sessionLoading || active || groupsDirty || inlineEditing || session.rules_locked}
+    onSubmit={runModel} onCancel={() => setModelRequest(null)} />;
   const quickEditPanel = quickEdit && <section className="pw-inline-editor" aria-label={quickEdit.kind === "scope" ? w("수집된 내용 수정", "Edit collected content") : w("장비 표시 수정", "Edit device notation")}>
     <ParserQuickReviewEdit key={`${quickEdit.groupId}:${quickEdit.kind}`} group={session?.groups?.find(row => row.group_id === quickEdit.groupId)} kind={quickEdit.kind}
       busy={busy || active || session?.rules_locked || quickEdit.revision !== session?.revision} onClose={() => setQuickEdit(null)}
@@ -344,39 +401,44 @@ export default function ParserWorkbench({ route: controlledRoute, onNavigate, on
   const onCreate = () => { setImprovement(null); navigate({ view: "new", step: "data" }); };
   const workIsOpen = route.view === "session" && !sessionLoading && currentV2;
   return <div ref={viewport} className={`pws-shell parser-management${workIsOpen || route.view === "new" ? " pws-constrained" : ""}`}>
-    {route.view === "list" ? <>
-      <div className="pws-home-header"><div><h2 ref={title} tabIndex={-1}>{w("로그를 읽는 파서", "Log parsers")}</h2><p>{w("로그를 골라 파서를 만들고, 추출 결과를 원문에서 확인합니다.", "Choose logs, build parsers and verify what they extract against the source.")}</p></div><button type="button" className="primary" disabled={catalogLoading || !catalog} onClick={onCreate}>{w("새 파서 만들기", "Create parser")} <Icon name="arrow" size={16} /></button></div>
+    {['list', 'rule'].includes(route.view) ? <>
+      {route.view === "list" && <SettingsPageActions><button type="button" className="primary" disabled={catalogLoading || !catalog} onClick={onCreate}>{w("새 파서 만들기", "Create parser")} <Icon name="arrow" size={16} /></button></SettingsPageActions>}
       <div className="pws-home-grid">
-        <ParserRuleCatalog catalog={catalog} loading={catalogLoading} error={catalogError} onRetry={() => reload(value => value + 1)} />
-        {!catalogError && <ParserRecentWork sessions={catalog?.sessions} loading={catalogLoading} onOpen={row => navigate({ view: "session", sessionId: row.id, step: ["validated", "saved"].includes(row.status) ? "verify" : "formats" })} />}
+        <ParserRuleCatalog catalog={catalog} loading={catalogLoading} error={catalogError} onRetry={() => reload(value => value + 1)} ruleRoute={route.view === "rule" ? route : null} onOpen={row => navigate({ view: "rule", versionId: row.version_id, ruleId: row.rule_id })} onClose={() => navigate({ view: "list" })} />
+        {route.view === "list" && !catalogError && <ParserRecentWork sessions={catalog?.sessions} loading={catalogLoading} onOpen={row => navigate({ view: "session", sessionId: row.id, step: ["validated", "saved"].includes(row.status) ? "verify" : row.status === "generated" ? "formats" : "groups" })} />}
       </div>
-      <footer className="pws-home-links"><button type="button" className="text-button" onClick={() => navigate({ view: "normalization" })}>{w("파서가 읽는 항목", "Fields parsers read")}</button><button type="button" className="text-button" onClick={() => navigate({ view: "legacy" })}>{w("이전 파서 / 비교 이력", "Legacy parsers / comparisons")}</button></footer>
+      {route.view === "list" && <footer className="pws-home-links"><button type="button" className="text-button" onClick={() => navigate({ view: "normalization" })}>{w("파서가 읽는 항목", "Fields parsers read")}</button><button type="button" className="text-button" onClick={() => navigate({ view: "legacy" })}>{w("이전 파서 / 비교 이력", "Legacy parsers / comparisons")}</button></footer>}
     </> : <>
       <header className="pws-work-header"><div><button className="text-button pws-back" type="button" onClick={() => navigate({ view: "list" })}>← {w("파서 목록", "Parser list")}</button><h2 ref={title} tabIndex={-1} title={session?.name || undefined}>{session?.name || w("새 파서 만들기", "Create parser")}</h2></div>
         {currentV2 && <div className="pws-log-counts"><span>{w("생성용", "Authoring")} <strong>{session.split_summary?.authoring_count ?? "—"}</strong></span><span>{w("검증용", "Validation")} <strong>{session.split_summary?.holdout_count ?? "—"}</strong></span></div>}
       </header>
-      {(currentV2 || route.view === "new") && <ol className="pws-steps" aria-label={w("파서 만들기 순서", "Parser creation steps")}>{phases.map(([ko, en], index) => <li key={ko} data-phase={index < phase ? "done" : index === phase ? "current" : "next"} aria-current={index === phase ? "step" : undefined}><span>{index + 1}</span><strong>{w(ko, en)}</strong></li>)}</ol>}
+      {selectedModel && !session.rules_locked && !modelSetup && <div className="pws-model-choice">
+        <span>{w("내부 모델", "Internal model")} <strong>{selectedModel.name}</strong></span>
+        <button type="button" className="text-button" disabled={busy || active || groupsDirty || inlineEditing || catalogLoading} onClick={() => requestModel("settings")}>{w("모델 설정", "Model settings")}</button>
+        <small>{w("실행 시 필요한 생성용 원문과 Cookie를 이 내부 모델에 보냅니다.", "Runs send required authoring logs and cookies to this internal model.")}</small>
+      </div>}
+      {(currentV2 || route.view === "new") && <ol className="pws-steps" aria-label={w("파서 만들기 순서", "Parser creation steps")}>{phases.map(([ko, en], index) => <li key={ko} data-phase={index === phase ? "current" : completedPhases[index] ? "done" : "next"} aria-current={index === phase ? "step" : undefined}><span>{index + 1}</span><strong>{w(ko, en)}</strong></li>)}</ol>}
       {session && !currentV2 && <nav className="pws-legacy-steps" aria-label={w("이전 파서 작업 순서", "Legacy parser steps")}>{Object.entries(stepNames).map(([name, labels]) => <button key={name} type="button" className="secondary" aria-current={step === name ? "step" : undefined} disabled={busy || active || groupsDirty || name === "verify" && !readyToVerify} onClick={() => sessionRoute(name)}>{w(...labels)}</button>)}</nav>}
       {error && <div className="pws-alert error" role="alert"><span>{error}</span>{!session && <button type="button" className="secondary" disabled={sessionLoading} onClick={() => reload(value => value + 1)}>{w("다시 불러오기", "Reload")}</button>}</div>}
       {catalogError && <div className="pws-alert error" role="alert"><span>{catalogError}</span><button type="button" className="secondary" onClick={() => reload(value => value + 1)}>{w("다시 불러오기", "Reload")}</button></div>}
       {discardRoute && <div className="pws-alert pws-confirm-leave" role="alert"><span>{w("저장하지 않은 수정이 있습니다.", "You have unsaved changes.")}</span><button type="button" className="secondary" onClick={() => setDiscardRoute(null)}>{w("계속 수정", "Keep editing")}</button><button type="button" className="secondary" onClick={() => { const next = discardRoute; groupDrafts.current.delete(session?.id); setDiscardRoute(null); performNavigate(next); }}>{w("수정 버리고 이동", "Discard and leave")}</button></div>}
       <div className="pws-stage">
-      {route.view === "new" ? <ParserWorkbenchInput catalog={catalog} improvement={improvement} busy={busy || catalogLoading} onRegisterProtocolBaseline={registerProtocolBaseline} onSubmit={payload => action(async () => { const origin = currentRoute.current; const value = await api.createSession(payload); if (mounted.current && currentRoute.current === origin) { setSession(value); setImprovement(null); navigate({ view: "session", sessionId: value.id, step: "groups" }); modelTarget.current = value.id; setModelAction("discover"); setModelGroups(null); setConsent(false); } })} /> : sessionLoading ? <p role="status">{w("열람 이력을 기록하고 입력을 불러오는 중…", "Recording access and loading inputs…")}</p> : currentV2 ? <div className="pws-stage-content" hidden={Boolean(tool)}>
+      {route.view === "new" ? <ParserWorkbenchInput catalog={catalog} improvement={improvement} busy={busy || catalogLoading} onRegisterProtocolBaseline={registerProtocolBaseline} onSubmit={payload => action(async () => { const origin = currentRoute.current; const value = await api.createSession(payload, summaryView); if (mounted.current && currentRoute.current === origin) { newSession.current = value.id; setSession(value); setImprovement(null); navigate({ view: "session", sessionId: value.id, step: "groups" }); setModelRequest(modelRun(value, "discover")); } })} /> : sessionLoading ? <p role="status">{w("선택한 작업을 불러오는 중…", "Loading selected work…")}</p> : currentV2 ? <div className="pws-stage-content" hidden={Boolean(tool)}>
         {pollStopped && <p className="notice" role="status">{w("진행 정보를 갱신하지 못했습니다. 자동으로 다시 연결합니다. 서버 작업은 계속 진행됩니다.", "Progress could not be updated. Reconnecting automatically; the server job continues.")}</p>}
         {showLogGroups ? <ParserLogGroups key={session.id} session={session} busy={busy || active} profiles={profiles} inlineSetup={modelSetup} onDirty={setGroupsDirty} onModel={requestModel} onBuildParser={buildParser} draftStore={groupDrafts.current} selectionStore={sourceSelections.current} onTask={handleGroupTask} onSources={() => setTool("source")} progressDialogOpen={progressDialogOpen} onProgressDialogOpenChange={setProgressDialogOpen}
-          onContinue={openExtraction}
-          onConfirm={(groups, unclassified) => action(async () => { await api.groups(session.id, groups, session.revision, unclassified); await refresh(); })} /> : <ParserWorkbenchV2Review unified session={session} validation={reviewingValidation} busy={busy || active || groupsDirty}
-          inlineSetup={modelSetup} quickEditPanel={quickEditPanel} selectionStore={sourceSelections.current}
+          onContinue={openExtraction} onCaseRead={api.caseDetail}
+          onConfirm={(groups, unclassified) => action(async () => { adoptSession(await api.groups(session.id, groups, session.revision, unclassified, summaryView)); })} /> : <ParserWorkbenchV2Review unified session={session} validation={reviewingValidation} busy={busy || active || groupsDirty}
+          inlineSetup={modelSetup} quickEditPanel={quickEditPanel} selectionStore={sourceSelections.current} onCaseRead={api.caseDetail} officialTestHref={officialTestHref}
           onEditingChange={setInlineEditing}
           onManageFormats={(groupId, kind) => { if (["scope", "framing"].includes(kind)) setQuickEdit({ groupId, kind, revision: session.revision }); else { setAdvancedGroupId(typeof groupId === "string" ? groupId : ""); setTool("edit"); } }} onManageGroups={() => sessionRoute("groups")} onJobs={() => setTool("jobs")} onModel={profiles.length ? requestModel : undefined} onImprove={improve} onContinue={() => sessionRoute("verify")} onBack={() => sessionRoute("groups")}
-          onConfirmGroup={(groupId, flags) => action(async () => { const value = await api.groupConfirmation(session.id, groupId, { ...flags, expected_revision: session.revision }); if (mounted.current && currentRoute.current?.sessionId === session.id) setSession(value); const inspected = await api.preview(session.id, value.revision); if (mounted.current && currentRoute.current?.sessionId === session.id) setSession(inspected); })}
-          onPreview={() => action(async () => { const value = await api.preview(session.id, session.revision); if (mounted.current && currentRoute.current?.sessionId === session.id) setSession(value); })}
+          onConfirmGroup={(groupId, flags) => action(async () => { const value = adoptSession(await api.groupConfirmation(session.id, groupId, { ...flags, expected_revision: session.revision }, summaryView)); await previewSession(session.id, value.revision); })}
+          onPreview={() => action(() => previewSession(session.id, session.revision))}
           onRefresh={() => action(refresh)}
           onSources={() => setTool("source")}
           progressDialogOpen={progressDialogOpen} onProgressDialogOpenChange={setProgressDialogOpen}
-          onSaveExpectation={items => action(async () => { const value = await api.expectations(session.id, items, session.revision); if (mounted.current && currentRoute.current?.sessionId === session.id) setSession(value); })}
+          onSaveExpectation={items => action(async () => { adoptSession(await api.expectations(session.id, items, session.revision, summaryView)); })}
           onValidate={validateGroups}
-          onSaveCandidate={payload => action(async () => { await api.saveCandidate(session.id, { ...payload, expected_revision: session.revision }); await refresh(); })} />}
+          onSaveCandidate={payload => action(async () => { adoptSession(await api.saveCandidate(session.id, { ...payload, expected_revision: session.revision }, summaryView)); })} />}
       </div> : session && <>
         <div className="pw-session-context"><span>{w("입력 고정됨", "Inputs frozen")}</span><span>{w("제안용", "Authoring")} <strong>{session.split_summary?.authoring_count ?? "—"}</strong></span><span>{w("별도 검증용", "Validation")} <strong>{session.split_summary?.holdout_count ?? "—"}</strong></span><span>{w("기존 결과 / 운영 변경 없음", "Existing results / Production unchanged")}</span></div>
         {active && <p className="pw-running" role="status">{w("내부 모델이 작업 중입니다. 완료하면 결과를 표시합니다.", "The internal model is working. Results appear when ready.")}</p>}{pollStopped && <p className="notice" role="status">{w("진행 정보를 갱신하지 못했습니다. 자동으로 다시 연결합니다. 서버 작업은 계속 진행됩니다.", "Progress could not be updated. Reconnecting automatically; the server job continues.")}</p>}
@@ -398,7 +460,7 @@ export default function ParserWorkbench({ route: controlledRoute, onNavigate, on
       </ParserToolPanel>}
       </div>
     </>}
-    <Dialog open={Boolean(modelAction) && !currentV2} title={modelAction === "discover" ? w("로그 묶기", "Group logs") : w("파서 만들기", "Create parser")} onClose={() => { if (!busy) setModelAction(null); }}>{!currentV2 && modelSetup}</Dialog>
+    <Dialog open={Boolean(modelSetup) && !currentV2} title={modelRequest?.kind === "settings" ? w("모델 설정", "Model settings") : modelRequest?.kind === "discover" ? w("로그 묶기", "Group logs") : w("파서 만들기", "Create parser")} onClose={() => { if (!busy) setModelRequest(null); }}>{!currentV2 && modelSetup}</Dialog>
   </div>;
 }
 

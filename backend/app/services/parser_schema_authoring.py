@@ -291,10 +291,11 @@ async def run(engine, crypto, identifier, owner, profile, key, document, check):
     return await SchemaAuthoring(engine, crypto, identifier, owner, profile, key, document, check).run()
 
 
-def prepare_application(session, state, result, job, crypto):
+def prepare_application(session, state, result, job, crypto, *, frozen=None):
     from .parser_iterative_authoring import prepare_application as previous
     request = common._decrypt(crypto, job.request_ciphertext)
-    frozen, _ = common.documents(session, crypto)
+    if frozen is None:
+        frozen, _ = common.documents(session, crypto)
     validate_request(request, frozen, state, job.kind)
     if (result.get("request_hash") != common.digest(request)
             or result.get("generation_schema_policy") != GENERATION_SCHEMA_POLICY
@@ -335,4 +336,4 @@ def prepare_application(session, state, result, job, crypto):
     adapted_result["request_hash"] = common.digest(adapted_request)
     proxy = SimpleNamespace(id=job.id, kind=job.kind,
         request_ciphertext=crypto.encrypt_text(common.canonical(adapted_request)))
-    previous(session, state, adapted_result, proxy, crypto)
+    previous(session, state, adapted_result, proxy, crypto, frozen=frozen)

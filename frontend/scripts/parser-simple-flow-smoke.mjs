@@ -11,17 +11,31 @@ const root = fileURLToPath(new URL("..", import.meta.url));
 const output = mkdtempSync(join(tmpdir(), "waf-parser-workspace-"));
 const assets = join(output, "dist");
 const protocolVersionId = "00000664-1111-4111-8111-111111111111";
+const candidateVersionId = "00000670-1111-4111-8111-111111111111";
+const chosenProfileId = "00000002-1111-4111-8111-111111111111";
+const replacementProfileId = "00000001-1111-4111-8111-111111111111";
 const source = parserWorkbenchV2Fixture({ partial: true, progress: true, codeFirst: true, iterative: true })
   .replace("export async function request(path,options={})", "async function fixtureWorkbenchRequest(path,options={})") + `
-let savedProtocolVersion = null;
+const restored = window.__RESTORED_PARSER_WORK;
+if (restored) Object.assign(wb, restored.work);
+let savedProtocolVersion = restored?.protocolVersion || null;
 api.createParser = async payload => {
   wb.writes.push({ path: "/api/v1/admin/parsers", payload });
   savedProtocolVersion = { id: ${JSON.stringify(protocolVersionId)}, ...payload };
   throw new Error("synthetic connection loss after saving");
 };
+api.parsers = async () => ({items: [{id:'generic-http-v3', name:'Generic HTTP v3'}]});
+api.parser = async id => {
+  if (id !== wb.session?.candidate_version_id) throw new Error('synthetic parser unavailable');
+  return {id, name:'Synthetic HTTP parser'};
+};
+api.signatureExplanations = async () => ({items:[]});
 export async function request(path, options = {}) {
   const result = await fixtureWorkbenchRequest(path, options);
-  if (path.endsWith("/catalog") && savedProtocolVersion) result.parser_versions.push(savedProtocolVersion);
+  if (path.endsWith("/catalog")) {
+    if (savedProtocolVersion) result.parser_versions.push(savedProtocolVersion);
+    result.model_profiles.push({id: ${JSON.stringify(chosenProfileId)}, name: "두 번째 내부 모델", model_name: "synthetic-second-vllm"});
+  }
   return result;
 }
 `;
@@ -61,19 +75,27 @@ const button = (name, within = page) => within.getByRole("button", { name, exact
 const fixtureWrites = pattern => page.evaluate(pattern => fixture.workbench.writes.filter(c => new RegExp(pattern).test(c.path)), pattern);
 const review = page.locator(".pws-review");
 const next = review.locator(".pws-review-next");
-async function approve(text) {
+async function chooseModelAndStart(text) {
   const setup = page.locator(".pws-model"), submit = button(text, setup);
   await submit.waitFor(); assert.ok(await submit.isDisabled());
-  await setup.getByRole("combobox").selectOption("00000001-1111-4111-8111-111111111111");
-  assert.ok(await submit.isDisabled());
-  await setup.getByRole("checkbox", { name: "이 내부 모델로 원문을 보내는 것을 확인했습니다.", exact: true }).check();
+  await setup.getByRole("combobox").selectOption(chosenProfileId);
+  assert.equal((await fixtureWrites("/discover$|/generate$")).length, 0, "Selecting a model does not start a job");
+  assert.equal(await setup.getByRole("checkbox", { name: /원문을 보내/ }).count(), 0);
+  assert.ok(await submit.isEnabled());
   await submit.click(); await setup.waitFor({ state: "hidden" });
+}
+function assertModel(job, profileId = chosenProfileId) {
+  assert.equal(job.payload.profile_id, profileId);
+  assert.equal(job.payload.internal_data_confirmed, true);
 }
 try {
   await page.goto("https://fixture.invalid/#configure/parsers");
   await button("새 파서 만들기").waitFor();
   await button("기존 표식 수집 형식").click();
+  await page.waitForURL(/#configure\/parsers\/rules\//);
+  await page.getByText("규칙 설정", { exact: true }).click();
   await page.locator(".pws-rule-detail .parser-json-inspector").waitFor();
+  await snap("01a-saved-parser");
   await button("← 목록").click(); await sleepFrame();
   assert.ok(await page.getByRole("heading", { name: "벤더별 파서", exact: true }).evaluate(node => node === document.activeElement));
   await snap("01-parser-list");
@@ -102,16 +124,37 @@ try {
   assert.equal(saveProtocol.payload.parent_id, "generic-http-v3");
   await snap("02a-protocol-baseline");
   await button("선택한 로그로 시작").click();
+  await page.locator(".pws-model").waitFor();
+  assert.equal(await page.evaluate(() => fixture.workbench.reads.filter(item => /\/sessions\/[^/]+$/.test(item.path)).length), 0, "Creating work does not immediately fetch the same session again");
   assert.equal((await fixtureWrites("/discover$|/generate$")).length, 0);
-  await approve("분류 시작");
+  await chooseModelAndStart("분류 시작");
+  assertModel((await fixtureWrites("/discover$"))[0]);
   const [createSession] = await fixtureWrites("/sessions$");
   assert.equal(createSession.payload.baseline_version_id, protocolVersionId);
-  await button("파서 만들기", page.locator(".pws-group")).waitFor();
-  assert.ok(!(await page.locator(".pws-group").innerText()).includes("별도 HTTP 검증"));
+  const board = page.locator(".pws-group");
+  await button("파서 만들기", board).waitFor();
+  assert.ok(!(await board.innerText()).includes("별도 HTTP 검증"));
   await snap("03-review-groups");
-  await button("파서 만들기", page.locator(".pws-group")).click();
-  assert.equal((await fixtureWrites("/generate$")).length, 0);
-  await approve("생성 시작");
+
+  // Simulate the server retaining this job through a reload. Start with a
+  // clean browser selection cache so the prior job's profile must be restored.
+  const savedWork = await page.evaluate(() => JSON.parse(JSON.stringify(fixture.workbench)));
+  await page.addInitScript(snapshot => { window.__RESTORED_PARSER_WORK = snapshot; }, {
+    work: savedWork, protocolVersion: { id: protocolVersionId, ...saveProtocol.payload },
+  });
+  await page.evaluate(() => { sessionStorage.clear(); localStorage.clear(); });
+  await page.reload();
+  await button("파서 만들기", board).waitFor();
+  assert.equal((await fixtureWrites("/discover$|/generate$")).length, 1, "Reopening does not start a model job");
+  await board.getByText("그룹 관리", { exact: true }).click();
+  await button("다시 분류", board).click();
+  await page.waitForFunction(() => fixture.workbench.writes.filter(item => item.path.endsWith("/discover")).length === 2);
+  assertModel((await fixtureWrites("/discover$"))[1]);
+  assert.equal(await page.locator(".pws-model:visible").count(), 0);
+  await button("파서 만들기", board).click();
+  await page.waitForFunction(() => fixture.workbench.writes.some(item => item.path.endsWith("/generate")));
+  assertModel((await fixtureWrites("/generate$"))[0]);
+  assert.equal(await page.locator(".pws-model:visible").count(), 0);
   await review.waitFor();
   await page.waitForFunction(() => fixture.workbench.pendingParserProgress != null);
   await page.evaluate(() => { fixture.workbench.advanceParserProgress(); });
@@ -121,7 +164,29 @@ try {
   assert.equal(await review.getByRole("combobox", { name: "로그", exact: true }).inputValue(), choiceBefore);
   await page.evaluate(() => { while (fixture.workbench.pendingParserProgress) fixture.workbench.advanceParserProgress(); });
   await page.waitForFunction(() => fixture.workbench.writes.some(item => item.path.endsWith("/preview")));
+  const requestsBeforeSettings = await fixtureWrites("/discover$|/generate$");
+  await button("모델 설정").click();
+  const settings = page.locator(".pws-model");
+  const model = settings.getByRole("combobox", { name: "내부 모델", exact: true });
+  assert.equal(await model.inputValue(), chosenProfileId);
+  await model.selectOption(replacementProfileId);
+  await button("모델 선택 저장", settings).click();
+  await settings.waitFor({ state: "hidden" });
+  assert.deepEqual(await fixtureWrites("/discover$|/generate$"), requestsBeforeSettings, "Saving model settings does not start a job");
   const log = review.getByRole("combobox", { name: "로그", exact: true });
+  await log.selectOption("00000653-1111-4111-8111-111111111111");
+  // Keep the synthetic group failed after its targeted retry so the rest of
+  // this scenario still exercises saving an explicitly selected partial result.
+  await page.evaluate(() => { fixture.workbench.partialFailureInjected = false; });
+  await button("이 그룹만 다시 생성", review).click();
+  await page.waitForFunction(() => fixture.workbench.pendingParserProgress != null);
+  const retryWrites = await fixtureWrites("/generate$");
+  assert.equal(retryWrites.length, 2);
+  assertModel(retryWrites[1], replacementProfileId);
+  assert.deepEqual(retryWrites[1].payload.group_ids, ["body-tail"]);
+  assert.equal(await page.locator(".pws-model:visible").count(), 0);
+  await page.evaluate(() => { while (fixture.workbench.pendingParserProgress) fixture.workbench.advanceParserProgress(); });
+  await button("검증할 그룹 선택", next).waitFor();
   const previousLog = button("이전 로그", review);
   const nextLog = button("다음 로그", review);
   const logIds = await log.locator("option").evaluateAll(options => options.map(option => option.value));
@@ -160,22 +225,62 @@ try {
   const validate = await fixtureWrites("/validate$"); assert.equal(validate.length, 1);
   assert.equal(await review.getByRole("combobox", { name: "로그 용도", exact: true }).inputValue(), "holdout");
   assert.equal(await log.inputValue(), "00000657-1111-4111-8111-111111111111", "Prefer a log selected for validation over baseline-only logs");
+  const reviewResults = review.locator(".pws-review-results"), reviewSource = review.locator(".pws-review-source");
+  const resultBox = await reviewResults.boundingBox(), sourceBox = await reviewSource.boundingBox();
+  assert.ok(resultBox.x + resultBox.width < sourceBox.x && Math.abs(resultBox.y - sourceBox.y) <= 1, "Results are left of the original at desktop size");
+  assert.doesNotMatch(await next.innerText(), /0\/0/);
+  await button("미확인 추출값 보기", next).focus();
+  await page.keyboard.press("Enter");
+  assert.ok(await button("메서드", reviewResults).evaluate(node => node === document.activeElement), "The guidance moves keyboard focus to the missing field");
+  assert.ok(await reviewSource.locator("mark[data-source-start]").count(), "The selected field highlights its original source");
+  assert.ok(await button("원문 기준값 입력", reviewResults.locator(".pws-review-pane-head")).isVisible(), "Manual source review is visible without scrolling the extraction results");
   await snap("07-heldout-review");
   await button("추출값 2개 확인", review).click();
   await button("검증 결과 갱신", next).click();
   await button("테스트용 파서 저장", next).click();
   await review.getByLabel("테스트용 파서 이름").fill("Synthetic HTTP parser");
   await button("테스트용으로 저장", review).click();
-  await review.getByRole("link", { name: "공식 테스트 만들기 →" }).waitFor();
+  const officialTest = review.getByRole("link", { name: "공식 테스트 만들기", exact: true });
+  await officialTest.waitFor();
+  assert.match(await officialTest.getAttribute("href"), /candidate_parser_version_id=/);
   const writes = await fixtureWrites("/selection$|/validate$|/expectations$|/save-candidate$");
   assert.deepEqual(writes.map(item => item.path.split("/").at(-1)), ["selection", "validate", "expectations", "validate", "save-candidate"]);
   assert.deepEqual(writes[0].payload.selected_group_ids, ["http"]);
   assert.deepEqual(writes.map(item => item.payload.expected_revision), writes.map((_, index) => writes[0].payload.expected_revision + index));
   await snap("08-test-parser-saved");
   assert.ok(!(await fixtureWrites("promote|activate|production")).length);
-  checks.push("home catalog detail and focus, choose logs, explicit consent, group review, live generation, selection retention, source highlighting, technical JSON, partial validation with explicit group lock, heldout reveal, reviewed value save, validation refresh and test parser save");
+  checks.push("home catalog detail and focus, choose logs, explicit internal model start, same model after reload and for regroup/generation, model settings save without a run, changed model for targeted retry, live generation, selection retention, source highlighting, technical JSON, partial validation with explicit group lock, heldout reveal, reviewed value save, validation refresh and test parser save");
+  await button("EN").click();
+  await button("Theme").click();
+  await button("Dark").click();
+  await review.getByRole("link", { name: "Create Official Test", exact: true }).waitFor();
+  assert.equal(await page.locator("html").getAttribute("data-theme"), "dark");
+  await snap("09-dark-en-validation");
+  await button("Theme").click();
+  await button("SK").click();
+  await button("KR").click();
+  assert.equal(await page.locator("html").getAttribute("data-theme"), "sk");
+  await snap("10-sk-ko-validation");
+  await page.setViewportSize({ width: 683, height: 384 });
+  await snap("11-validation-reflow", false);
+  const narrowResults = await reviewResults.boundingBox(), narrowSource = await reviewSource.boundingBox();
+  assert.ok(narrowResults.y + narrowResults.height < narrowSource.y, "At half desktop width the right pane flows below the results");
   await page.setViewportSize({ width: 390, height: 844 });
-  await snap("09-mobile-validation", false);
+  await snap("12-mobile-validation", false);
+  checks.push("keyboard focus on missing field, verified source highlight, desktop Light, EN Dark, KR SK, half desktop width and 390px mobile reflow");
+  await page.setViewportSize({ width: 1366, height: 768 });
+  await button("테마").click();
+  await button("Light").click();
+  const writesBeforeOfficialTest = await page.evaluate(() => [fixture.writes.length, fixture.workbench.writes.length]);
+  await officialTest.click();
+  await page.waitForURL(`**/#evaluate/tests/new?candidate_parser_version_id=${candidateVersionId}`);
+  const parserVersion = page.getByRole("combobox", { name: "파서 버전", exact: true });
+  await parserVersion.waitFor();
+  assert.equal(await parserVersion.inputValue(), candidateVersionId);
+  assert.ok(await page.locator("input[name='test-purpose'][value='official_evaluation']").isChecked());
+  assert.deepEqual(await page.evaluate(() => [fixture.writes.length, fixture.workbench.writes.length]), writesBeforeOfficialTest);
+  await snap("13-official-test-prefill", false);
+  checks.push("Official Test opens with the saved candidate parser and submits nothing");
   assert.deepEqual(errors, []);
   assert.deepEqual(external, []);
   const report = { output, screenshots, errors, external, checks };

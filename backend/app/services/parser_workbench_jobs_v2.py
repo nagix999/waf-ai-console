@@ -4,6 +4,7 @@ The original worker owns admission, call reservations, heartbeat and final lease
 fencing. This module changes only new frozen v2 requests and their proposal data.
 """
 from copy import deepcopy
+from types import SimpleNamespace
 import uuid
 
 import httpx
@@ -16,6 +17,7 @@ from ..parser_rule_schemas_v2 import NoFraming, RuleProposalV2
 from ..parser_rule_schemas_v3 import FramingV3, RuleProposalV3
 from . import parser_workbench as common
 from . import parser_workbench_v2 as service
+from . import parser_workbench_discovery as discovery
 from .concurrency import call_slot
 from .parser_authoring_guidance import (
     authoring_structure_hints, authoring_layout_hints,
@@ -148,6 +150,35 @@ class DiscoveryOutput(BaseModel):
     unclassified_case_ids: list[str] = Field(max_length=100)
 
 
+DISCOVERY_CONTRACT = discovery.CONTRACT
+_DATASET_SOURCE = common.DATASET_REFERENCE_STORAGE
+
+
+def _aliased_samples(cases):
+    authoring = [case for case in cases if case["role"] == "authoring"]
+    case_map = {f"c{index:03d}": case["case_id"] for index, case in enumerate(authoring, 1)}
+    return authoring, case_map
+
+
+def _authoring_source(cases):
+    return {"kind": _DATASET_SOURCE, "hash": common.digest([
+        {key: value for key, value in case.items() if key != "raw_payload"} for case in cases
+    ])}
+
+
+def hydrate_request(document, frozen):
+    if "samples_source" not in document:
+        return document
+    cases, case_map = _aliased_samples(frozen["cases"])
+    if (document.get("schema_version") != "parser-workbench-job-v2"
+            or document.get("rule_contract_version") not in {12, discovery.CONTRACT}
+            or frozen.get("source_storage") != _DATASET_SOURCE or "samples" in document
+            or document["samples_source"] != _authoring_source(cases) or document.get("case_map") != case_map):
+        raise ParserVersionError("parser_workbench_frozen_request_mismatch")
+    return {**document, "samples": [{"case_id": alias, "waf_vendor": case["waf_vendor"], "raw_payload": case["raw_payload"]}
+                                   for alias, case in zip(case_map, cases)]}
+
+
 def _groups_for_request(state, kind, group_ids=None):
     if kind != "rule_generation":
         if group_ids:
@@ -171,7 +202,7 @@ def _groups_for_request(state, kind, group_ids=None):
 def enqueue_job(db, crypto, identifier, payload, actor, kind):
     from . import parser_workbench_jobs as worker
     row = common.edit_session(db, identifier, payload.expected_revision)
-    frozen, state = common.documents(row, crypto)
+    frozen, state = common.documents(row, crypto, load_payloads=False)
     if state.get("rules_locked"):
         raise ParserVersionError("parser_holdout_rules_locked")
     if payload.internal_data_confirmed is not True:
@@ -183,18 +214,28 @@ def enqueue_job(db, crypto, identifier, payload, actor, kind):
         raise ParserVersionError("parser_group_confirmation_required")
     group_ids = getattr(payload, "group_ids", None)
     groups = _groups_for_request(state, kind, group_ids)
-    samples = worker._samples(frozen["cases"])
-    if not samples:
+    cases, case_map = _aliased_samples(frozen["cases"])
+    if not cases:
         raise ParserVersionError("parser_selection_empty", 422)
-    aliases = {s["case_id"]: f"c{i + 1:03d}" for i, s in enumerate(samples)}
-    case_map = {alias: identifier for identifier, alias in aliases.items()}
-    samples = [{**s, "case_id": aliases[s["case_id"]]} for s in samples]
+    reference_storage = frozen.get("source_storage") == _DATASET_SOURCE
+    new_discovery = kind == "format_discovery" and DISCOVERY_CONTRACT == discovery.CONTRACT
+    if reference_storage and not new_discovery and kind == "format_discovery":
+        frozen, _ = common.documents(row, crypto)
+        cases, _ = _aliased_samples(frozen["cases"])
+        reference_storage = False
+    samples = None if reference_storage else [
+        {"case_id": alias, "waf_vendor": case["waf_vendor"], "raw_payload": case["raw_payload"]}
+        for alias, case in zip(case_map, cases)]
     automatic = kind == "rule_generation" and getattr(payload, "auto_regroup_failed", False) is True
-    request = {"schema_version": "parser-workbench-job-v2", "rule_contract_version": 12 if kind == "rule_generation" else 5,
-        "samples": samples, "groups": groups,
+    request = {"schema_version": "parser-workbench-job-v2",
+        "rule_contract_version": 12 if kind == "rule_generation" else DISCOVERY_CONTRACT, "groups": groups,
         "case_map": case_map, "baseline_content_hash": frozen["baseline_content_hash"],
         "state_groups_hash": common.digest(state.get("groups", [])), "selected_group_ids": [g["group_id"] for g in groups],
         "unclassified_case_ids": list(state.get("unclassified_case_ids", []))}
+    if reference_storage:
+        request["samples_source"] = _authoring_source(cases)
+    else:
+        request["samples"] = samples
     if kind == "rule_generation":
         from .parser_auto_authoring import POLICY, CODE_FIRST_POLICY_V2
         request.update(automatic_regroup_policy=deepcopy(POLICY) if automatic else None,
@@ -213,13 +254,14 @@ def enqueue_job(db, crypto, identifier, payload, actor, kind):
             validation_selected_group_ids=deepcopy(state.get("selected_group_ids")))
         request["generation_schema_policy"] = deepcopy(GENERATION_SCHEMA_POLICY)
         request["http_authoring_quality_policy"] = deepcopy(HTTP_QUALITY_POLICY)
-    if kind == "format_discovery":
+    if kind == "format_discovery" and not new_discovery:
         worker._budget(profile, common.canonical({"samples": samples}), HEADER_DISCOVERY_INSTRUCTIONS)
     # New rule jobs first inspect a local HTTP draft. Only the unsupported
     # groups need a model input budget, checked by _correction_payload before
     # reserving or sending that call. Frozen input/count/storage limits remain.
-    state.update(validation=None, preview=None, inspection_cache=None)
-    if kind == "format_discovery":
+    if not new_discovery:
+        state.update(validation=None, preview=None, inspection_cache=None)
+    if kind == "format_discovery" and not new_discovery:
         # Preserve old proposals as an encrypted revision rather than lose them.
         if state.get("groups"):
             state.setdefault("format_revisions", []).append({"groups": state["groups"],
@@ -227,12 +269,19 @@ def enqueue_job(db, crypto, identifier, payload, actor, kind):
         state.update(groups=[], groups_confirmed=False, unclassified_case_ids=[], selected_group_ids=None)
         request["state_groups_hash"] = common.digest([])
         request["unclassified_case_ids"] = []
-    common.store_state(row, crypto, state, status="draft" if kind == "format_discovery" else "groups_confirmed")
+    if not new_discovery:
+        common.store_state(row, crypto, state, status="draft" if kind == "format_discovery" else "groups_confirmed")
+    else:
+        # Fence this admission without changing the visible groups, status or
+        # reviews while a replacement is being assembled.
+        row.revision += 1
+        row.updated_at = utcnow()
     job = ParserWorkbenchJob(workbench_id=row.id, kind=kind, status="pending", session_revision=row.revision,
         profile_id=profile.id, profile_fingerprint=profile_fingerprint(profile), request_ciphertext=crypto.encrypt_text(common.canonical(request)),
         encryption_key_version=crypto.key_version, created_by=actor,
-        metadata_json={"workbench_version": 2, "sample_count": len(samples), "group_count": len(groups), "call_count": 0,
+        metadata_json={"workbench_version": 2, "sample_count": len(cases), "group_count": len(groups), "call_count": 0,
                        "call_limit": 2 if kind == "format_discovery" else len(groups) + 2 + (16 if automatic else 0),
+                       **({"discovery_summary": discovery.summary(len(cases))} if new_discovery else {}),
                        **({"progress_schema_version": "parser-authoring-progress-v1"} if kind == "rule_generation" else {})})
     db.add(job)
     db.flush()
@@ -273,7 +322,8 @@ def validate_frozen_request(document, frozen, state, kind):
                 or document["state_group_count"] != len(state.get("groups", []))
                 or not isinstance(document.get("workbench_id"), str)):
             raise ParserVersionError("parser_workbench_frozen_request_mismatch")
-    if ((contract is not None and (type(contract) is not int or contract not in {3, 4, 5, 6, 7, 8, 9}))
+    if ((contract is not None and (type(contract) is not int or contract not in {3, 4, 5, 6, 7, 8, 9, discovery.CONTRACT}))
+            or contract == discovery.CONTRACT and (kind != "format_discovery" or document.get("selected_group_ids") != [])
             or frozen.get("schema_version") != service.SCHEMA or document.get("schema_version") != "parser-workbench-job-v2"
             or document.get("samples") != samples or document.get("case_map") != {alias: i for i, alias in aliases.items()}
             or document.get("groups") != groups or document.get("state_groups_hash") != common.digest(state.get("groups", []))
@@ -300,6 +350,10 @@ def _persist_progress(engine, crypto, identifier, owner, progress):
 
 
 async def run(engine, crypto, identifier, owner, profile, key, document, kind, check):
+    if document.get("rule_contract_version") == discovery.CONTRACT:
+        if kind != "format_discovery":
+            raise ParserVersionError("parser_workbench_frozen_request_mismatch")
+        return await discovery.run(engine, crypto, identifier, owner, profile, key, document, check)
     if document.get("rule_contract_version") in (11, 12):
         from .parser_schema_authoring import run as schema_run
         if kind != "rule_generation":
@@ -569,8 +623,18 @@ async def run(engine, crypto, identifier, owner, profile, key, document, kind, c
     return progress
 
 
-def apply_result(session, state, result, job, crypto):
-    request_contract = common._decrypt(crypto, job.request_ciphertext).get("rule_contract_version")
+def apply_result(session, state, result, job, crypto, *, frozen=None, document=None):
+    if frozen is None:
+        frozen, _ = common.documents(session, crypto)
+    stored = common._decrypt(crypto, job.request_ciphertext)
+    if document is None:
+        document = hydrate_request(stored, frozen)
+    request_contract = document.get("rule_contract_version")
+    if request_contract == discovery.CONTRACT:
+        # Recheck the same snapshot and group revision in the final write
+        # transaction. No partially computed partition reaches the session.
+        validate_frozen_request(document, frozen, state, job.kind)
+        return discovery.apply(session, state, result, job, crypto, frozen, document)
     guarded_authoring = request_contract in (6, 7, 8, 9, 10, 11, 12)
     if guarded_authoring and result.get("kind") != "rule_generation":
         raise ParserVersionError("parser_workbench_frozen_request_mismatch")
@@ -589,7 +653,16 @@ def apply_result(session, state, result, job, crypto):
                 from .parser_iterative_authoring import prepare_application
             else:
                 from .parser_auto_authoring import prepare_application
-            prepare_application(session, state, result, job, crypto)
+            request_job = job
+            if "samples_source" in stored:
+                # The pinned authoring validators expect the hydrated request.
+                # Supply it in memory and keep the stored request compact.
+                request_job = SimpleNamespace(id=job.id, kind=job.kind,
+                    request_ciphertext=crypto.encrypt_text(common.canonical(document)))
+            if request_contract in (10, 11, 12):
+                prepare_application(session, state, result, request_job, crypto, frozen=frozen)
+            else:
+                prepare_application(session, state, result, request_job, crypto)
             for identifier in result.get("replaced_group_ids", []):
                 groups.pop(identifier, None)
         for group in result["groups"]:
@@ -610,7 +683,6 @@ def apply_result(session, state, result, job, crypto):
     for group in state["groups"]:
         group.setdefault("rule_id", str(uuid.uuid5(uuid.UUID(session.id), group["group_id"])))
         group.setdefault("rule_version", 1)
-    frozen, _ = common.documents(session, crypto)
     state["groups"] = service.validate_groups(state["groups"], frozen["cases"], state.get("unclassified_case_ids", []))
     common.store_state(session, crypto, state, status=status)
     job.metadata_json = {**job.metadata_json, "generation_summary": service.generation_summary(state)}

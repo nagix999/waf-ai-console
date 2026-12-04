@@ -14,6 +14,7 @@ const STATES = {
   holdout_match_missing: ["검증용 로그에 적용된 사례가 없습니다", "No qualifying validation case", "선택한 파서가 처리할 수 있는 별도 검증 표본이 없습니다. 적용 조건과 표본 구성을 검토하세요.", "The selected parser has no qualifying held-out case. Review matching conditions and sample coverage."],
   expected_values_required: ["검증에 필요한 추출값을 확인하세요", "Review required extraction values", "원문에서 확인한 올바른 값이 아직 없습니다. 파서 오류로 판정된 상태는 아닙니다.", "Required values have not been checked against the source. This is not a parser failure."],
   extraction_mismatch: ["원문과 다른 추출값이 있습니다", "Extracted values do not match", "원문, 확인한 기준값과 파서 결과를 비교하세요. 파서가 틀렸다면 새 초안에서 수정합니다.", "Compare source, reviewed values and extraction. A faulty locked parser needs a new improvement draft."],
+  independent_field_mismatch: ["자동 비교에서 다른 값이 나왔습니다", "An automatic check found a difference", "원문에서 올바른 값을 확인해 기준값으로 저장하세요.", "Check the source and record the correct value before continuing."],
   regression_detected: ["기존에 처리되던 로그에 영향이 있습니다", "Existing parsing is affected", "이전 파서에서 확인한 값이 달라졌습니다. 영향받은 로그를 확인하세요.", "Previously verified values changed. Inspect affected inputs."],
   source_invalid: ["추출값의 원문 위치를 확인하지 못했습니다", "Extraction source positions are invalid", "원문과 추출값의 연결을 확인할 수 없어 저장할 수 없습니다.", "The source linkage cannot be verified, so this parser cannot be saved."],
   boundary_check_failed: ["경계 사례 검사에서 문제가 발생했습니다", "Boundary checks failed", "빈 입력이나 잘못된 포장 등 공통 사례에서 원문 보존을 확인하지 못했습니다.", "Source preservation failed on shared boundary cases such as empty or malformed inputs."],
@@ -42,6 +43,7 @@ const BLOCKERS = {
   scope_unconfirmed: ["본문 수집 범위 미확인", "Body collection scope not confirmed"], framing_unconfirmed: ["장비 표시 미확인", "Device notation not confirmed"],
   authoring_unqualified: ["생성용 로그 처리 실패", "Authoring input not qualified"], holdout_match_missing: ["적용 가능한 검증 표본 없음", "No qualifying validation case"],
   expected_values_unconfirmed: ["올바른 추출값 미확인", "Correct extraction value not reviewed"], extraction_mismatch: ["추출값 불일치", "Extraction mismatch"],
+  independent_field_mismatch: ["자동 비교 불일치", "Automatic check differs"],
   baseline_regression: ["기존 처리 결과 변경", "Previous parsing changed"], source_invalid: ["원문 연결 오류", "Invalid source linkage"],
   edge_case_failed: ["경계 사례 처리 오류", "Boundary-case error"], unexpected_group_match: ["다른 그룹 오적용", "Unexpected match in another group"],
   validation_stale: ["변경 후 검증 미갱신", "Validation outdated after changes"], validation_record_missing: ["현재 검증 기록 없음", "Current validation record missing"],
@@ -78,7 +80,7 @@ export function parserWorkflowText(summary, english = false) {
     ? english ? `Review ${summary.blockers_truncated ? "at least " : ""}${count} required extraction values` : `검증에 필요한 추출값 ${count}개${summary.blockers_truncated ? " 이상" : ""}를 확인하세요` : labels[english ? 1 : 0],
     reason: grouping ? english ? "Review and adjust the proposed groups when this model job finishes." : "모델 작업이 끝나면 제안된 그룹을 확인하고 조정할 수 있습니다." : labels[english ? 3 : 2], action: { ...action, kind }, actionLabel: grouping ? english ? "Grouping logs" : "로그 분류 중" : ACTIONS[kind][english ? 1 : 0],
     tone: ["saved", "ready_to_save"].includes(summary?.state) ? "success" : ["generation_running", "generation_pending", "validation_not_started"].includes(summary?.state) ? "info"
-      : ["generation_partial", "expected_values_required", "scope_confirmation_required", "framing_confirmation_required", "groups_unconfirmed", "selection_invalid", "validation_stale"].includes(summary?.state) ? "review" : "error" };
+      : ["generation_partial", "expected_values_required", "independent_field_mismatch", "scope_confirmation_required", "framing_confirmation_required", "groups_unconfirmed", "selection_invalid", "validation_stale"].includes(summary?.state) ? "review" : "error" };
 }
 
 export function parserWorkflowPhases(session, english = false) {

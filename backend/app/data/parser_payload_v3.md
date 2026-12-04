@@ -172,15 +172,22 @@ before extraction settings are generated. Each log can move to a compatible
 vendor group using drag and drop or a keyboard-accessible dropdown. The group
 board never includes held-out cases. Moving a log invalidates the draft rule
 and scope/framing confirmations of both affected groups; unchanged groups and
-original payloads remain intact. The Create parser action saves group changes,
-then opens explicit model-transfer consent. Saving alone never calls a model
-or approves extraction values automatically.
+original payloads remain intact. The Create parser action saves group changes
+and starts generation with the internal model chosen for that work. Saving
+groups alone never calls a model or approves extraction values automatically.
 
-Model choice and explicit raw-data transfer confirmation are shown after source
-selection, before the first grouping model request. Canceling leaves the source
-selection saved and the group board available without a model call. Generated
-grouping appears in place, not inside a modal the user must reopen. Successful
-rule generation leads directly to the source/extracted-value comparison.
+After source selection, choose a validated internal model and use the run
+button to confirm the transfer of authoring logs. Later explicit run actions
+reuse the choice in that work. Reopening work uses the most recent job's model
+if it is still eligible. Model settings can change the next run's choice.
+Canceling leaves the source selection saved and the group board available.
+Current discovery first groups authoring samples that share a recognizable
+capture structure. A bounded selection of ambiguous samples is sent to the
+chosen internal model. Samples without a supported grouping stay unclassified.
+If regrouping cannot safely replace the entire partition, the existing groups
+and their review work remain available. Model suggestions do not approve rules.
+Grouping results appear on the board. Successful rule generation leads
+directly to the source/extracted-value comparison.
 Group membership and names are edited only on the Organize groups screen.
 The workspace shows the current state, its reason, and the next concrete action.
 The four user-facing stages are log selection, parser generation, parsing
@@ -217,6 +224,11 @@ improvement draft and fresh held-out families, not editing references to force
 a pass. The save endpoint remains authoritative and independently checks all
 conditions. Production status is read from the actual active configuration,
 separate from saving a test candidate.
+For newly created sessions, validation also checks independently recognizable
+HTTP fields in the captured text. A disagreement requires explicit review of the
+field and never becomes an expected value automatically. Once a candidate is
+saved, the official Test form opens with that parser selected and waits for the
+user to select the approved evaluation dataset and start the Test.
 
 The work list retains its lightweight catalog query. Records lacking a current
 task summary direct the user to details instead of inferring completion from
@@ -313,7 +325,7 @@ Contract 7 introduced code-first v2 rule-generation requests. Contract 8 retains
 regrouping is enabled or disabled. Format grouping remains contract 5. Model
 call limits are unchanged: group count plus two shared corrections, with at
 most eight additional calls when automatic regrouping is enabled. The approved
-internal profile and explicit transfer consent remain required for possible
+internal profile and an explicit run action remain required for possible
 model fallback. Model context limits are checked before reserving or sending
 the fallback call, rather than blocking a fully local draft at admission. The
 frozen authoring sample-count and storage-size limits remain in force; an
@@ -514,6 +526,11 @@ The existing /api/v1/admin/parser-workbench namespace keeps its administrator,
 audit and no-store requirements.
 
 - Create with workbench_version=2; omission retains the v1 session contract.
+- Add `view=summary` to v2 session reads, creation and session mutations for
+  progress, group membership and case metadata. The application requests one
+  case at a time via `GET sessions/{id}/cases/{case_id}?expected_revision=N`.
+  The case read is audited and requires the current revision. Holdout content
+  becomes available only after the candidate rules are locked for validation.
 - GET catalog includes the versioned normalization_contract.
 - POST sessions/{id}/preview accepts expected_revision and performs only local
   authoring-input inspection, without model calls or held-out source exposure.
@@ -554,8 +571,12 @@ audit and no-store requirements.
 ## Storage and verification
 
 Existing encrypted workbench/job/state tables are reused. No new DB migration
-or runtime package is required. Authoring never deploys or applies to Production. Historical v1 workbench sessions
-and jobs retain their original contract; new UI sessions explicitly request v2.
+or runtime package is required. For an immutable dataset version the workbench
+and model requests keep the selected item references and payload digests. Raw
+payloads are read from the original encrypted dataset item when needed. Sources
+without immutable revisions continue to use the encrypted snapshot required
+for repeatable work. Historical v1 workbench sessions and jobs retain their
+original contract. New UI sessions explicitly request v2.
 
 Synthetic tests and mocked model calls verify structural behavior and lifecycle,
 not real model generation success, vendor coverage, verdict quality or GPU

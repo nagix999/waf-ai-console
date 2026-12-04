@@ -264,6 +264,7 @@ def legacy_parser_authoring_contracts(monkeypatch):
     from app.services import parser_workbench as common
     from app.services import parser_workbench_jobs_v2 as jobs
 
+    monkeypatch.setattr(jobs, "DISCOVERY_CONTRACT", 5)
     enqueue = jobs.enqueue_job
 
     def historical(db, crypto, identifier, payload, actor, kind):
@@ -271,6 +272,10 @@ def legacy_parser_authoring_contracts(monkeypatch):
         document = common._decrypt(crypto, row.request_ciphertext)
         if kind != "rule_generation" or document.get("rule_contract_version") not in (7, 8, 9, 10, 11, 12):
             return row
+        if "samples_source" in document:
+            frozen, _ = common.documents(common.get_session(db, identifier), crypto)
+            document = jobs.hydrate_request(document, frozen)
+            document.pop("samples_source")
         automatic = document.get("auto_regroup_failed") is True
         document["rule_contract_version"] = 6 if automatic else 5
         document.pop("code_first_policy", None)

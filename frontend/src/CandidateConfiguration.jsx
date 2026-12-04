@@ -8,7 +8,7 @@ import "./candidateConfiguration.css";
 
 const noop = () => {};
 
-export default function CandidateConfiguration({ agentMode, busy, onChange = noop, initialConfiguration, editDefaults = false, onSaved, compact = false }) {
+export default function CandidateConfiguration({ agentMode, busy, onChange = noop, initialConfiguration, initialParserVersionId, editDefaults = false, onSaved, compact = false }) {
   const { locale, t } = useConsolePreferences(), w = (ko, en) => locale === "en" ? en : ko;
   const [catalog, setCatalog] = useState(null), [value, setValue] = useState(null), [defaults, setDefaults] = useState(null);
   const [loading, setLoading] = useState(true), [error, setError] = useState(""), [reload, setReload] = useState(0), [saving, setSaving] = useState(false);
@@ -20,7 +20,7 @@ export default function CandidateConfiguration({ agentMode, busy, onChange = noo
       // undefined means a new Test. null means the source Test has no snapshot:
       // never silently replace a missing source configuration with today's defaults.
       const prefill = candidatePrefill(initialConfiguration, saved.candidate_configuration);
-      const parserId = prefill.parser_version_id || BASELINE_PARSER_ID, items = parserCatalogVersions(parsers);
+      const parserId = initialParserVersionId || prefill.parser_version_id || BASELINE_PARSER_ID, items = parserCatalogVersions(parsers);
       // Recent-version limits must not make a pinned historical Test unusable.
       if (!items.some(version => version.id === parserId)) items.push(await api.parser(parserId, { signal: controller.signal }));
       const explanationId = prefill.signature_explanation_version_id || null;
@@ -31,7 +31,7 @@ export default function CandidateConfiguration({ agentMode, busy, onChange = noo
       setValue({ ...prefill, parser_version_id: parserId, signature_explanation_version_id: explanationId }); setLoading(false);
     }).catch(() => { if (!controller.signal.aborted) { setError("load"); setLoading(false); } });
     return () => controller.abort();
-  }, [reload, initialConfiguration]);
+  }, [reload, initialConfiguration, initialParserVersionId]);
   const issue = candidateIssue(catalog, value);
   useEffect(() => { onChange({ configuration: value, blocked: loading || error ? "configuration_unavailable" : agentMode === "stub" ? "candidate_requires_llm_test" : issue, external: candidateUsesExternal(catalog, value) }); }, [catalog, value, loading, error, issue, onChange, agentMode]);
   function change(key, next) { setValue(old => ({ ...old, [key]: next, ...(key === "evidence_editor_enabled" && !next ? { evidence_editor_profile_id: null } : {}) })); }
@@ -51,12 +51,12 @@ export default function CandidateConfiguration({ agentMode, busy, onChange = noo
     <label>{t("signatureExplanations")}<select disabled={busy || saving} value={value.signature_explanation_version_id || ""} onChange={event => change("signature_explanation_version_id", event.target.value || null)}><option value="">{w("사용 안 함", "Disabled")}</option>{catalog.signatureExplanations.items.map(version => <option key={version.id} value={version.id}>v{version.version_no} · {version.name}</option>)}</select><small className="ux-muted">{w("일치하는 벤더와 시그니처의 설명만 참고 정보로 전달합니다.", "Only matching vendor and signature explanations are supplied as context.")}</small></label>
   </>;
   return <section className={`panel candidate-configuration${compact ? " candidate-configuration-compact" : ""}`} aria-busy={loading}>
-    <div className="panel-head"><div>{!editDefaults && <h2>{compact ? w("테스트 설정", "Test Configuration") : w("2. 테스트 설정", "2. Test Configuration")}</h2>}<p className="ux-muted">{editDefaults ? w("새 테스트의 기본 선택값입니다. 설명집은 새 Test API 세션에도 적용합니다. 운영과 기존 테스트는 바뀌지 않습니다.", "Default selections for new Tests. The explanation collection also applies to new Test API sessions. Production and existing Tests are unchanged.") : initialConfiguration !== undefined ? w("이전 테스트 설정에서 불러옴", "Loaded from the source Test") : w("기본 테스트 설정에서 불러옴", "Loaded from Default Test Configuration")}</p></div></div>
+    <div className="panel-head"><div>{!editDefaults && <h2>{compact ? w("테스트 설정", "Test Configuration") : w("2. 테스트 설정", "2. Test Configuration")}</h2>}<p className="ux-muted">{editDefaults ? w("새 테스트의 기본 선택값입니다. 설명집은 새 Test API 세션에도 적용합니다. 운영과 기존 테스트는 바뀌지 않습니다.", "Default selections for new Tests. The explanation collection also applies to new Test API sessions. Production and existing Tests are unchanged.") : initialParserVersionId ? w("파서 관리에서 저장한 버전을 선택했습니다.", "The version saved in Parser Management is selected.") : initialConfiguration !== undefined ? w("이전 테스트 설정에서 불러옴", "Loaded from the source Test") : w("기본 테스트 설정에서 불러옴", "Loaded from Default Test Configuration")}</p></div></div>
     {loading ? <p role="status">{t("loading")}</p> : catalog && value && <div className="data-form r5-configuration-form">
       {model("primary_profile_id", t("primary"))}{model("verifier_profile_id", t("verifier"), true)}
       <label className="checkbox-row"><input type="checkbox" checked={value.evidence_editor_enabled} disabled={busy || saving} onChange={e => change("evidence_editor_enabled", e.target.checked)} />{t("editor")}</label>
       {value.evidence_editor_enabled && model("evidence_editor_profile_id", t("editor"), true)}
-      {compact ? <details className="candidate-processing-settings"><summary>{w("분석 지침과 입력 처리 설정", "Instructions and input processing")}</summary><div className="data-form">{processingFields}</div></details> : processingFields}
+      {compact ? <details className="candidate-processing-settings" open={initialParserVersionId ? true : undefined}><summary>{w("분석 지침과 입력 처리 설정", "Instructions and input processing")}</summary><div className="data-form">{processingFields}</div></details> : processingFields}
     </div>}
     {issue && !loading && <p className="notice">{w("모델 검증 상태와 지침, 입력 스키마, 파서 및 설명집 선택을 확인하세요.", "Check model validation and select instructions, input schema, parser and explanations.")}</p>}
     {error && <p role="alert" className="error">{error === "stale" ? w("기본 설정이 변경됐습니다. 다시 불러와 확인하세요.", "Defaults changed. Reload and review.") : w("설정을 읽거나 저장하지 못했습니다.", "Could not read or save the configuration.")}</p>}

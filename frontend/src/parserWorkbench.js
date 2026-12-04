@@ -1,6 +1,18 @@
 // Pure presentation helpers. Never execute an LLM proposal or a regular expression.
 export const WORKBENCH_FIELDS = ["method", "uri", "protocol", "headers", "query", "body"];
 export const parserSessionBusy = session => (session?.jobs || []).some(job => ["pending", "running", "processing"].includes(job.status));
+
+export function parserWorkbenchModel(session, profiles, selectedId) {
+  if (!session) return null;
+  const latest = (session.jobs || []).filter(job => job.profile_id
+    && (!job.workbench_id || job.workbench_id === session.id))
+    .sort((left, right) => (right.session_revision ?? 0) - (left.session_revision ?? 0)
+      || (right.created_at || "").localeCompare(left.created_at || "")
+      || (right.id || "").localeCompare(left.id || ""))[0];
+  const profileId = selectedId || latest?.profile_id;
+  return profiles.find(profile => profile.id === profileId) || null;
+}
+
 export const PARSER_HTTP_GENERATION_ISSUES = {
   parser_http_match_too_broad: {
     message: ["식별 조건이 너무 넓어 예상한 HTTP 구조가 없는 로그도 선택했습니다.", "The matching conditions are too broad and selected a log without the expected HTTP structure."],
@@ -107,6 +119,10 @@ export function parserWorkbenchError(error, english = false) {
     parser_source_membership_changed: ["선택한 테스트 문항이 변경되었습니다. 표본 목록을 다시 불러오세요.", "Selected test cases have changed. Reload the case list."],
     parser_rule_target_invalid: ["기준 버전의 같은 벤더 규칙을 선택하세요. 한 규칙은 한 번만 선택할 수 있습니다.", "Select a rule for the same vendor in the baseline version. Each rule can be selected only once."],
     parser_workbench_job_in_progress: ["모델 작업이 진행 중입니다. 완료한 뒤 변경하세요.", "A model job is in progress. Wait before making changes."],
+    parser_internal_vllm_required: ["사용할 수 있는 내부 vLLM을 다시 선택하세요.", "Choose an available internal vLLM model."],
+    parser_verified_profile_required: ["이 모델은 사용할 수 없습니다. 검증된 내부 모델을 다시 선택하세요.", "This model is unavailable. Choose a validated internal model."],
+    parser_vllm_target_blocked: ["이 모델의 연결 대상이 허용되지 않습니다. 다른 검증된 내부 모델을 선택하세요.", "This model's connection is blocked. Choose a different validated internal model."],
+    parser_profile_changed: ["모델 설정이 바뀌었습니다. 사용할 내부 모델을 다시 선택하세요.", "The model's configuration changed. Choose an internal model again."],
     parser_workbench_revision_conflict: ["다른 작업으로 내용이 바뀌었습니다. 다시 조회한 뒤 변경하세요.", "The work changed elsewhere. Refresh before editing."],
     parser_holdout_rules_locked: ["검증용 입력을 확인해 규칙이 고정됐습니다. 규칙을 바꾸려면 새 입력으로 작업을 만드세요.", "Rules are locked after opening validation inputs. Use fresh inputs to change rules."],
     parser_format_confirmation_required: ["수집 범위와 경계 처리를 원문과 대조해 확인하세요.", "Compare the source and confirm the collection scope and boundary handling."],

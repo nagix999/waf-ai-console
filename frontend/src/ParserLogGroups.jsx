@@ -4,6 +4,8 @@ import ParserSourceViewer from "./ParserSourceViewer.jsx";
 import ParserAuthoringProgress from "./ParserAuthoringProgress.jsx";
 import { parserGenerationFailure, parserWorkflowSummary } from "./parserWorkflow.js";
 import { currentParserAuthoringProgress } from "./parserAuthoringProgress.js";
+import { useParserCase } from "./useParserCase.js";
+import { parserJobFailure, parserJobTimeline } from "./parserWorkbenchJobs.js";
 import { UNCLASSIFIED_PARSER_GROUP, PARSER_LOG_GROUP_LIMIT, parserAuthoringCases, parserLogGroupDraft,
   parserLogGroupMembers, parserLogMoveTargets, moveParserLog, parserLogGroupsReady, parserLogGroupsPayload,
   parserLogGroupSnapshotKey, parserLogGroupCacheEntry, restoreParserLogGroupCache, rememberParserLogGroupDraft, parserLogGroupId } from "./parserLogGroups.js";
@@ -11,7 +13,7 @@ import "./parserLogGroups.css";
 
 const DRAG_TYPE = "application/x-waf-parser-group-log";
 
-export default function ParserLogGroups({ session, busy = false, profiles = [], onDirty, onModel, onConfirm, onBuildParser, onContinue, draftStore, selectionStore, onTask, onSources, progressDialogOpen, onProgressDialogOpenChange, inlineSetup }) {
+export default function ParserLogGroups({ session, busy = false, profiles = [], onDirty, onModel, onConfirm, onBuildParser, onContinue, draftStore, selectionStore, onTask, onSources, onCaseRead, progressDialogOpen, onProgressDialogOpenChange, inlineSetup }) {
   const { locale } = useConsolePreferences(), w = (ko, en) => locale === "en" ? en : ko;
   const cases = useMemo(() => parserAuthoringCases(session), [session]);
   const incomingGroups = useMemo(() => parserLogGroupDraft(session), [session]);
@@ -33,6 +35,7 @@ export default function ParserLogGroups({ session, busy = false, profiles = [], 
   const emptyGroup = groups.find(group => group.group_id === emptyGroupId && group.case_ids.length === 0);
   const emptyUnclassified = emptyGroupId === UNCLASSIFIED_PARSER_GROUP && !unclassified.length;
   const current = emptyGroup || emptyUnclassified ? null : cases.find(item => item.case_id === selected) || cases[0];
+  const original = useParserCase(session, current, onCaseRead);
   useEffect(() => { if (current) selectionStore?.set(session.id, current.case_id); }, [session.id, current?.case_id, selectionStore]);
   const currentGroup = groups.find(group => group.case_ids.includes(current?.case_id)) || emptyGroup;
   const currentGroupId = currentGroup?.group_id || UNCLASSIFIED_PARSER_GROUP;
@@ -162,6 +165,29 @@ export default function ParserLogGroups({ session, busy = false, profiles = [], 
   const failedCount = groups.filter(group => group.generation_status === "failed").length;
   const showResults = !needsSave && preparedCount + failedCount > 0 && onContinue;
   const groupingFailed = !groups.length && parserWorkflowSummary(session).state === "grouping_failed";
+  const discoveryJob = parserJobTimeline(session.jobs).latest.find(job => job.kind === "format_discovery");
+  const discovery = discoveryJob?.summary?.discovery_summary;
+  const discoveryProgress = {
+    queued: w("분류 시작을 기다리는 중입니다.", "Waiting for grouping to start."),
+    code: w("로그 구조를 비교해 비슷한 로그를 묶고 있습니다.", "Comparing log structure to group similar logs."),
+    model: w("코드로 구분하기 어려운 로그를 내부 모델이 확인하고 있습니다.", "The internal model is reviewing logs that could not be grouped by structure."),
+  }[discovery?.phase];
+  const discoveryReason = discoveryJob?.status === "failed" || discovery?.stop_reason
+    ? parserJobFailure({ ...discoveryJob, error_code: discoveryJob.error_code || discovery?.stop_reason }, locale === "en").message : "";
+  let groupingSummary = "";
+  if (!busy && !dirty && discovery?.phase === "finished") {
+    if (discovery.previous_groups_preserved) {
+      groupingSummary = discoveryReason
+        ? `${discoveryReason} ${w("기존 그룹으로 계속 작업할 수 있습니다.", "You can continue using the previous groups.")}`
+        : w("기존 그룹과 같은 결과가 나와 그룹을 유지했습니다.", "The regrouping matched the existing groups, so they were kept.");
+    } else if (discoveryJob.status === "completed") {
+      const counts = w(
+        `구조로 분류 ${discovery.code_grouped_count}건, 모델로 분류 ${discovery.model_grouped_count}건, 미분류 ${discovery.unclassified_count}건`,
+        `By structure ${discovery.code_grouped_count}, by model ${discovery.model_grouped_count}, unclassified ${discovery.unclassified_count}`,
+      );
+      groupingSummary = [counts, discoveryReason].filter(Boolean).join(" / ");
+    }
+  }
   const showBuild = Boolean(onBuildParser) && (profiles.length > 0 || prepared);
   const showSave = !locked && needsSave && Boolean(onConfirm);
   const manualStart = !locked && !groups.length && !profiles.length;
@@ -169,9 +195,10 @@ export default function ParserLogGroups({ session, busy = false, profiles = [], 
   const failure = currentGroup?.generation_status === "failed"
     ? parserGenerationFailure(session, currentGroupId, locale === "en") : null;
   const statusText = locked ? w("검증에 사용한 그룹입니다.", "Groups used for validation.")
-    : busy ? w("작업이 끝나면 이 화면에 결과가 표시됩니다.", "Results appear here when the job finishes.")
+    : busy ? discoveryProgress || w("작업이 끝나면 이 화면에 결과가 표시됩니다.", "Results appear here when the job finishes.")
     : stale ? w("다른 곳에서 그룹을 변경했습니다. 이 화면의 이동 내용은 저장하지 못했습니다.", "Grouping changed elsewhere. Your local moves were not saved.")
-    : groupingFailed ? w("그룹을 만들지 못했습니다. 다시 분류하거나 직접 그룹을 추가하세요.", "Grouping failed. Try again or add groups manually.")
+    : groupingFailed ? parserJobFailure(discoveryJob, locale === "en").message
+      || w("그룹을 만들지 못했습니다. 다시 분류하거나 직접 그룹을 추가하세요.", "Grouping failed. Try again or add groups manually.")
     : !groups.length ? profiles.length > 0
       ? w("비슷한 구조의 로그를 한 그룹으로 묶습니다.", "Group logs that share a structure.")
       : w("검증된 내부 vLLM 프로필을 등록하거나 직접 그룹을 추가하세요.", "Register a validated internal vLLM profile or add groups manually.")
@@ -206,6 +233,7 @@ export default function ParserLogGroups({ session, busy = false, profiles = [], 
             : showResults ? w("파서 생성 결과", "Generation results")
               : groups.length ? w("그룹 확인", "Review groups") : w("로그 분류", "Group logs")}</strong>
         <p role={stale ? "alert" : busy ? "status" : undefined}>{statusText}</p>
+        {groupingSummary && <p className="pws-group-summary" role="status">{groupingSummary}</p>}
       </div>
       <div className="pws-group-actions">
         {showTools && !busy && !stale && <details className="pws-group-tools" onClick={event => {
@@ -221,7 +249,7 @@ export default function ParserLogGroups({ session, busy = false, profiles = [], 
           <summary>{w("그룹 관리", "Group tools")}</summary>
           <div>
             {!locked && !manualStart && groups.length < PARSER_LOG_GROUP_LIMIT && <button type="button" disabled={readOnly} onClick={addGroup}>{w("직접 그룹 추가", "Add a group")}</button>}
-            {groups.length > 0 && canModel && <button type="button" onClick={() => onModel("discover")}>{w("AI로 다시 분류", "Regroup with AI")}</button>}
+            {groups.length > 0 && canModel && <button type="button" onClick={() => onModel("discover")}>{w("다시 분류", "Regroup logs")}</button>}
             {canModel && showResults && !prepared && <button type="button" onClick={() => onBuildParser?.()}>{w("남은 파서 만들기", "Create remaining parsers")}</button>}
             {showSave && showBuild && <button type="button" disabled={readOnly || !ready} onClick={save}>{w("그룹만 저장", "Save only groups")}</button>}
             {onSources && <button type="button" onClick={onSources}>{w("사용한 로그 정보", "Log source details")}</button>}
@@ -231,7 +259,7 @@ export default function ParserLogGroups({ session, busy = false, profiles = [], 
           : showResults ? <button type="button" className="primary" disabled={busy || saving} onClick={onContinue}>{w("추출 결과 보기", "View extracted values")}</button>
           : manualStart ? <button type="button" className="primary" disabled={readOnly} onClick={addGroup}>{w("직접 그룹 추가", "Add a group")}</button>
           : !groups.length ? Boolean(onModel) && <button type="button" className="primary" disabled={!canModel}
-            onClick={() => onModel("discover")}>{groupingFailed ? w("다시 분류", "Try grouping again") : w("AI로 로그 분류", "Group logs with AI")}</button>
+            onClick={() => onModel("discover")}>{groupingFailed ? w("다시 분류", "Try grouping again") : w("로그 분류 시작", "Group logs")}</button>
             : !locked && (showBuild || showSave) && <button type="button" className="primary" disabled={readOnly || !ready}
               onClick={showBuild ? build : save}>{saving ? w("저장 중…", "Saving…")
                 : showBuild ? w("파서 만들기", "Create parsers") : w("그룹 저장", "Save groups")}</button>}
@@ -241,13 +269,14 @@ export default function ParserLogGroups({ session, busy = false, profiles = [], 
       onSelectCase={caseId => { if (cases.some(item => item.case_id === caseId)) chooseLog(caseId); }} />}
     {notice && <p className="error" role="alert">{notice}</p>}
     <div className="pws-group-workspace" data-ungrouped={!groups.length}>
-      {groups.length > 0 && <section className="pws-group-pane pws-panel">
+      <div className="pws-group-browser pws-panel" data-ungrouped={!groups.length}>
+      {groups.length > 0 && <section className="pws-group-pane">
         <div className="pws-group-pane-heading"><h3>{w("그룹", "Groups")}</h3><span>{groups.length}</span></div>
         <ul className="pws-group-list" aria-label={w("그룹 목록", "Groups list")}>
           {groups.map(renderGroup)}{renderGroup(null)}
         </ul>
       </section>}
-      <section className="pws-group-pane pws-panel">
+      <section className="pws-group-pane">
         <div className="pws-group-pane-heading"><h3 title={groupName(currentGroupId)}>{groups.length ? groupName(currentGroupId) : w("선택한 로그", "Selected logs")}</h3><span>{w(`${visibleLogs.length}건`, `${visibleLogs.length} logs`)}</span></div>
         <ul className="pws-group-list" aria-label={w("그룹의 로그", "Logs in group")}>
           {visibleLogs.map(item => <li key={item.case_id} draggable={!readOnly} onDragStart={event => startDrag(event, item)} onDragEnd={() => { drag.current = null; setOver(null); }}>
@@ -270,6 +299,7 @@ export default function ParserLogGroups({ session, busy = false, profiles = [], 
           }}>{w("빈 그룹 삭제", "Delete empty group")}</button>}
         </details>}
       </section>
+      </div>
       <section className="pws-group-pane pws-group-source pws-panel">
         <div className="pws-group-pane-heading"><h3>{w("로그 원문", "Raw log")}</h3>{current?.waf_vendor && <span title={current.waf_vendor}>{current.waf_vendor}</span>}</div>
         {current && <div className="pws-group-source-toolbar">
@@ -285,8 +315,8 @@ export default function ParserLogGroups({ session, busy = false, profiles = [], 
           <p>{failure.reason}</p>
           {onTask && <button type="button" className="text-button" disabled={busy || dirty} onClick={() => onTask({ kind: "review_generation", group_id: currentGroupId })}>{w("추출 결과에서 확인", "Inspect extraction results")}</button>}
         </details>}
-        <ParserSourceViewer value={current?.raw_payload} label={w("선택한 로그 원문", "Selected raw log")} resetKey={current?.case_id}
-          searchable={Boolean(current)} emptyLabel={current ? undefined : w("로그를 선택하면 여기에 표시합니다.", "Select a log to see its source.")} />
+        {original.loading ? <p className="pws-group-empty" role="status">{w("원문을 불러오는 중…", "Loading source…")}</p> : original.error ? <div className="pws-group-empty" role="alert"><p>{original.error}</p><button type="button" className="secondary" onClick={original.retry}>{w("원문 다시 불러오기", "Reload source")}</button></div> : <ParserSourceViewer value={original.item?.raw_payload} label={w("선택한 로그 원문", "Selected raw log")} resetKey={current?.case_id}
+          searchable={Boolean(current)} emptyLabel={current ? undefined : w("로그를 선택하면 여기에 표시합니다.", "Select a log to see its source.")} />}
       </section>
     </div>
     <p className="pws-group-footnote">{w(

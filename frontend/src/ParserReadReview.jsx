@@ -3,6 +3,8 @@ import { useConsolePreferences } from "./consolePreferences.jsx";
 import ParserSourceViewer from "./ParserSourceViewer.jsx";
 import ParserGenerationRecords from "./ParserGenerationRecords.jsx";
 import ParserAuthoringProgress from "./ParserAuthoringProgress.jsx";
+import NavigationAction from "./NavigationAction.jsx";
+import { useParserCase } from "./useParserCase.js";
 import { ParserFramingSummary } from "./ParserRuleEditor.jsx";
 import { WORKBENCH_FIELDS, parserFieldValue, parserValueText } from "./parserWorkbench.js";
 import {
@@ -12,7 +14,7 @@ import {
 } from "./parserWorkbenchV2.js";
 import {
   preparedReviewSelection, reviewableExpectationFields, parserAutomaticCaseResult,
-  parserCaseMatchesResult, parserGroupAfterRegroup,
+  parserCaseMatchesResult, parserCaseMatchesValidation, parserReviewIssues, parserGroupAfterRegroup,
 } from "./ParserReadReviewState.js";
 import {
   currentParserAuthoringProgress, parserAuthoringCaseReasons, parserAutomaticStopLabel,
@@ -26,6 +28,23 @@ const needsScope = group => group?.rule?.content_scope === "body_only" && group.
 const needsFraming = group => Boolean(group?.rule?.framing?.kind && group.rule.framing.kind !== "none"
   && group.format_confirmation?.framing !== true);
 const hasValue = value => value != null && value !== "" && (!Array.isArray(value) || value.length > 0);
+
+function fieldStatus(state, comparison, confirmed, independent, validation, passed, w) {
+  if (comparison?.status === "mismatch") return { label: w("불일치", "Mismatch"), tone: "bad" };
+  if (comparison?.status === "match") return {
+    label: confirmed?.state === "absent" ? w("없음 확인", "Confirmed absent")
+      : confirmed?.state === "uncollected" ? w("수집 대상 아님", "Outside collection scope") : w("일치", "Match"), tone: "good",
+  };
+  if (independent?.status === "mismatch" && independent.reviewed === false) {
+    return { label: w("자동 비교 불일치", "Automatic check differs"), tone: "review" };
+  }
+  if (independent?.status === "match") return { label: w("자동 비교 일치", "Automatic check agrees"), tone: "info" };
+  if (passed && ["extracted", "unknown"].includes(state)) return { label: w("비교 기록 없음", "No comparison recorded"), tone: "neutral" };
+  if (validation && state === "extracted") return { label: w("아직 비교 안 함", "Not yet compared"), tone: "review" };
+  if (state === "scope_pending") return { label: w("수집 범위 미확인", "Confirm collection scope"), tone: "review" };
+  return { label: w(...(FIELD_STATE_WORDS[state] || FIELD_STATE_WORDS.unknown)),
+    tone: state === "failed" ? "bad" : state === "unknown" ? "review" : state === "extracted" ? "info" : "neutral" };
+}
 
 function CollectionReview({ group, busy, onConfirm, onEdit, w }) {
   if (!needsScope(group) && !needsFraming(group)) return null;
@@ -44,7 +63,7 @@ function CollectionReview({ group, busy, onConfirm, onEdit, w }) {
   </div>;
 }
 
-function FieldTable({ field, onSelect, values, states, comparisons, confirmed, displayed, busy, editing, onEdit, editor, w }) {
+function FieldTable({ field, onSelect, values, states, comparisons, confirmed, independent, editing, editor, validation, passed, w }) {
   return <>
     <table className="pws-review-field-table">
       <thead><tr><th scope="col">{w("항목", "Field")}</th><th scope="col">{w("추출값", "Extracted value")}</th><th scope="col">{w("상태", "Status")}</th></tr></thead>
@@ -54,23 +73,20 @@ function FieldTable({ field, onSelect, values, states, comparisons, confirmed, d
         const state = states[key] === "extracted" && !present ? "unknown" : states[key];
         const fieldText = present ? parserValueText(value, key) : "—";
         const text = fieldText.length > 240 ? fieldText.slice(0, 240) + "…" : fieldText;
-        const mismatch = comparison?.status === "mismatch", matches = comparison?.status === "match";
+        const status = fieldStatus(state, comparison, confirmed[key], independent.get(key), validation, passed, w);
         return <tr key={key} data-active={field === key} data-field={key}>
           <th scope="row"><button type="button" className="text-button" aria-pressed={field === key} disabled={editing} onClick={() => onSelect(key)}>{w(...NORMALIZATION_FIELDS[key])}</button></th>
           <td><span className="pws-review-value">{text}</span></td>
-          <td><span className="pws-review-field-state" data-tone={mismatch ? "bad" : matches || state === "extracted" ? "good" : "neutral"}>
-            {mismatch ? w("불일치", "Mismatch") : matches ? w("일치", "Match") : displayed ? w(...(state === "scope_pending"
-              ? ["수집 범위 확인 전", "Collection scope pending"] : FIELD_STATE_WORDS[state] || FIELD_STATE_WORDS.unknown)) : "—"}
-          </span></td>
+          <td><span className="pws-review-field-state" data-tone={status.tone}>{status.label}</span></td>
         </tr>;
       })}</tbody>
     </table>
     {field && <section className="pws-review-field-detail" aria-label={w(...NORMALIZATION_FIELDS[field])}>
-      <div className="pws-review-detail-head">
-        <h4>{w(...NORMALIZATION_FIELDS[field])}</h4>
-        {!editor && onEdit && <button type="button" className="text-button" disabled={busy || editing} onClick={onEdit}>{w("원문 기준값 입력", "Set source value")}</button>}
-      </div>
+      <h4>{w(...NORMALIZATION_FIELDS[field])}</h4>
       {editor || <>
+        {independent.get(field)?.status === "mismatch" && independent.get(field)?.reviewed === false && <p className="pws-review-field-note">
+          {w("자동 비교에서 값이 달랐습니다. 원문에서 확인한 값을 기준값으로 저장하세요.", "The automatic comparison found a difference. Record the value you verify in the source.")}
+        </p>}
         {Array.isArray(values[field]) && values[field].length
           ? <dl className="pws-review-pairs">{values[field].map((pair, index) => <div key={index}><dt>{pair.name}</dt><dd>{pair.value}</dd></div>)}</dl>
           : <pre className="pws-review-field-full" tabIndex={0}>{hasValue(values[field]) ? parserValueText(values[field], field) : w("표시할 추출값 없음", "No extracted value")}</pre>}
@@ -88,14 +104,16 @@ export default function ParserReadReview({
   session, busy, validation = false, onPreview, onSaveExpectation, onValidate, onSaveCandidate,
   onConfirmGroup, onModel, onImprove, onManageFormats, onManageGroups, onJobs,
   FieldExpectation, RuleStageChecks, onRefresh, onSources, inlineSetup, quickEditPanel,
-  onEditingChange, selectionStore,
+  onEditingChange, selectionStore, onCaseRead, officialTestHref,
 }) {
   const { locale } = useConsolePreferences(), english = locale === "en", w = (ko, en) => english ? en : ko;
   const locked = session.rules_locked === true;
   const groups = session.groups || [], summary = session.validation_summary;
   const workflow = parserWorkflowSummary(session), status = parserWorkflowText(workflow, english);
+  const issues = parserReviewIssues(workflow, groups, session.cases);
   const progress = currentParserAuthoringProgress(session), automatic = progress?.global_progress;
-  const [selected, setSelected] = useState(() => locked ? "" : selectionStore?.get(session.id) || "");
+  const selectionStoreKey = locked ? session.id + ":holdout" : session.id;
+  const [selected, setSelected] = useState(() => selectionStore?.get(selectionStoreKey) || "");
   const [subset, setSubset] = useState(locked ? "holdout" : "authoring");
   const [groupFilter, setGroupFilter] = useState(""), [resultFilter, setResultFilter] = useState("all");
   const [requestedView, setRequestedView] = useState(null), [field, setField] = useState("");
@@ -107,21 +125,22 @@ export default function ParserReadReview({
   const editing = editField || Boolean(quickEditPanel);
   const selectionKey = JSON.stringify([session.id, session.selected_group_ids, locked, groups.map(group => [group.group_id, prepared(group)])]);
   const membership = useRef(null), tools = useRef(null), actionPanel = useRef(null), viewPanel = useRef(null);
-  const reviewTarget = useRef(null);
+  const reviewTarget = useRef(null), fieldFocus = useRef(null);
   const scopeFilter = parserGroupAfterRegroup(groups, selected, groupFilter, membership.current);
   const eligible = useMemo(() => workbenchV2Cases(session, locked)
     .filter(item => item.heldout_hidden !== true && (locked || item.role !== "holdout")), [session, locked]);
   const visible = eligible.filter(item => (subset === "all" || item.role === subset)
     && (!scopeFilter || groupForCase(session, item)?.group_id === scopeFilter));
-  const filtered = visible.filter(item => parserCaseMatchesResult(progress, item.case_id, resultFilter));
-  const retained = visible.find(item => item.case_id === selected && !filtered.includes(item));
-  const cases = retained ? [retained, ...filtered] : filtered;
+  const cases = visible.filter(item => locked ? parserCaseMatchesValidation(item, resultFilter, issues.blockedCases)
+    : parserCaseMatchesResult(progress, item.case_id, resultFilter));
   const firstValidationLog = locked && subset === "holdout" ? cases.find(item => item.validation_scope === "selected") : null;
-  const current = cases.find(item => item.case_id === selected) || firstValidationLog || cases[0], caseId = current?.case_id;
+  const currentCase = cases.find(item => item.case_id === selected) || firstValidationLog || cases[0];
+  const { item: current, expectation, loading: caseLoading, error: caseError, retry: retryCase } = useParserCase(session, currentCase, onCaseRead);
+  const caseId = currentCase?.case_id;
   const currentIndex = cases.findIndex(item => item.case_id === caseId);
   const previousLog = currentIndex > 0 ? cases[currentIndex - 1] : null;
   const nextLog = currentIndex >= 0 ? cases[currentIndex + 1] : null;
-  const group = groupForCase(session, current), raw = typeof current?.raw_payload === "string" ? current.raw_payload : null;
+  const group = groupForCase(session, currentCase), raw = typeof current?.raw_payload === "string" ? current.raw_payload : null;
   const view = requestedView || (locked ? "actual" : "proposed");
   const currentTarget = [session.id, caseId, view].join(":");
   reviewTarget.current = currentTarget;
@@ -131,10 +150,12 @@ export default function ParserReadReview({
     || diagnostics.find(row => row.rule_id === group.rule_id));
   const actual = diagnostics.find(row => row.rule_id === selectedRuleId);
   const hasProposal = Boolean(proposed?.parsed && proposed.source?.valid === true);
-  const showingProposal = view === "proposed" && hasProposal;
+  const showingProposal = !locked && view === "proposed" && hasProposal;
   const parsed = showingProposal ? proposed.parsed : current?.candidate?.parsed_request || current?.candidate;
-  const comparisons = showingProposal ? [] : current?.comparisons || [];
-  const confirmed = session.expectations?.find(item => item.case_id === caseId)?.fields || {};
+  const comparisons = showingProposal || workflow.state === "validation_stale" ? [] : current?.comparisons || [];
+  const recordedChecks = locked ? current?.independent_checks || [] : [];
+  const independent = new Map(workflow.state === "validation_stale" ? [] : recordedChecks.map(check => [check.field, check]));
+  const confirmed = (expectation || session.expectations?.find(item => item.case_id === caseId))?.fields || {};
   const values = {}, states = {}, spansByField = {};
   for (const key of WORKBENCH_FIELDS) {
     const compared = comparisons.find(row => row.field === key);
@@ -151,7 +172,11 @@ export default function ParserReadReview({
   const spans = spansByField[field] || [];
   const exclusions = showingProposal ? proposed.runtime_eligible === true
     ? (proposed.extraction?.excluded_spans || []).map(([start, end]) => ({ start, end })) : [] : confirmedExcludedSpans(current);
-  const review = reviewableExpectationFields({ values, states, spans: spansByField, existing: confirmed,
+  const confirmableSpans = { ...spansByField };
+  for (const check of recordedChecks) {
+    if (check.status === "mismatch" && check.reviewed === false) delete confirmableSpans[check.field];
+  }
+  const review = reviewableExpectationFields({ values, states, spans: confirmableSpans, existing: confirmed,
     rawLength: raw === null ? 0 : Array.from(raw).length });
   const caseResult = parserAutomaticCaseResult(progress, caseId);
   const generationIssue = group?.generation_status === "failed" ? parserGenerationFailure(session, group.group_id, english) : null;
@@ -164,17 +189,17 @@ export default function ParserReadReview({
   useEffect(() => () => { reviewTarget.current = null; }, []);
   useEffect(() => { setSelectedIds(preparedReviewSelection(session).ids); }, [selectionKey]);
   useEffect(() => {
-    setSubset(locked ? "holdout" : "authoring"); setSelected(locked ? "" : selectionStore?.get(session.id) || "");
+    setSubset(locked ? "holdout" : "authoring"); setSelected(selectionStore?.get(selectionStoreKey) || "");
     setGroupFilter(""); setResultFilter("all"); setRequestedView(null); setField(""); setEditField(false);
     setActionMode(null); setDetailMode(null); setCandidateName(""); setCollectionFocus(null);
-  }, [session.id, locked]);
+  }, [selectionStoreKey, locked, selectionStore]);
   useEffect(() => {
     if (scopeFilter !== groupFilter) setGroupFilter(scopeFilter);
     if (selected && !eligible.some(item => item.case_id === selected)) setSelected("");
-    if (!selected && caseId) setSelected(caseId);
+    if (caseId && selected !== caseId) setSelected(caseId);
     membership.current = { caseId: selected, groupId: group?.group_id };
-    if (current?.role === "authoring") selectionStore?.set(session.id, caseId);
-  }, [scopeFilter, groupFilter, selected, group?.group_id, eligible, caseId, current?.role, session.id, selectionStore]);
+    if (caseId && (locked ? currentCase?.role === "holdout" : currentCase?.role === "authoring")) selectionStore?.set(selectionStoreKey, caseId);
+  }, [scopeFilter, groupFilter, selected, group?.group_id, eligible, caseId, currentCase?.role, locked, selectionStoreKey, selectionStore]);
   useEffect(() => { setNotice(""); }, [caseId, view]);
   useEffect(() => { if (actionMode) actionPanel.current?.focus({ preventScroll: true }); }, [actionMode]);
   useEffect(() => {
@@ -183,7 +208,13 @@ export default function ParserReadReview({
   }, [caseId, detailMode]);
   useEffect(() => {
     if (collectionFocus) viewPanel.current?.querySelector('[data-review="' + collectionFocus.kind + '"] button')?.focus();
-  }, [collectionFocus]);
+  }, [caseLoading, collectionFocus]);
+  useEffect(() => {
+    if (!caseLoading && raw !== null && fieldFocus.current?.caseId === caseId && fieldFocus.current.key === field) {
+      viewPanel.current?.querySelector('[data-field="' + field + '"] button')?.focus();
+      fieldFocus.current = null;
+    }
+  }, [caseId, caseLoading, field, raw, sourceJump]);
 
   function chooseLog(id) { setSelected(id); setField(""); setDetailMode(null); }
   function selectField(key) { setField(key); setSourceJump(value => value + 1); }
@@ -193,9 +224,12 @@ export default function ParserReadReview({
     if (!targetGroup && action.kind === "confirm_scope") targetGroup = chosen.find(needsScope);
     if (!targetGroup && action.kind === "confirm_framing") targetGroup = chosen.find(needsFraming);
     setDetailMode(null); setResultFilter("all");
-    if (target) { setGroupFilter(""); setSubset(target.role); setSelected(target.case_id); }
-    else if (targetGroup) { setGroupFilter(targetGroup.group_id); setSubset(locked ? "all" : "authoring"); setSelected(""); }
-    if (WORKBENCH_FIELDS.includes(action.field)) selectField(action.field);
+    if (target) { setGroupFilter(""); setSubset(target.role); chooseLog(target.case_id); }
+    else if (targetGroup) { setGroupFilter(targetGroup.group_id); setSubset(locked ? "holdout" : "authoring"); chooseLog(""); }
+    if (WORKBENCH_FIELDS.includes(action.field)) {
+      fieldFocus.current = { caseId: target?.case_id || caseId, key: action.field };
+      selectField(action.field);
+    }
   }
   function runAction(action) {
     if (busy || editing || !action) return;
@@ -213,11 +247,11 @@ export default function ParserReadReview({
         setGroupFilter(""); setSelected(failure.case_id); setResultFilter("failed");
         return undefined;
       }
-      case "review_expected":
-        setRequestedView("actual");
-        return eligible.some(item => item.case_id === action.case_id) && WORKBENCH_FIELDS.includes(action.field) ? setEditField(true) : undefined;
+      case "review_expected": return setRequestedView("actual");
       case "review_mismatch": return setRequestedView("actual");
-      case "review_rule": return setDetailMode("technical");
+      case "review_rule":
+        if (!action.case_id && workflow.state === "holdout_match_missing" && onImprove) return onImprove();
+        return setDetailMode(action.case_id ? "technical" : "issues");
       case "refresh_validation": return locked ? onValidate?.() : onPreview?.();
       case "save_candidate": return canSave ? setActionMode("save") : undefined;
       case "create_improvement": return onImprove?.();
@@ -246,27 +280,56 @@ export default function ParserReadReview({
   const checking = progress?.running || workflow.state === "generation_running";
   const issueText = caseResult?.status === "failed" ? parserAuthoringCaseReasons(caseResult, english).join(" ") : "";
   const canChooseGroups = !locked && groups.some(prepared) && !checking && workflow.version === "parser-workflow-v1";
-  const useValidationAction = canChooseGroups && (workflow.state === "generation_partial"
-    || canValidate && workflow.state === "validation_not_started");
+  const useValidationAction = canChooseGroups && ["generation_partial", "validation_not_started"].includes(workflow.state);
   const nextAction = status.action;
-  const actionLabel = useValidationAction ? canValidate ? w("별도 로그로 검증", "Validate on separate logs")
+  const needsBetterCoverage = workflow.state === "holdout_match_missing" && onImprove;
+  const actionLabel = needsBetterCoverage ? w("새 초안에서 적용 조건 검토", "Review matching in a new draft") :
+    useValidationAction ? canValidate ? w("별도 로그로 검증", "Validate on separate logs")
     : w("검증할 그룹 선택", "Choose groups to validate") : status.actionLabel;
   const actionable = !checking && !actionMode && (useValidationAction || !["wait", "start_validation"].includes(nextAction.kind))
-    && (onModel || !["generate_rules", "group_logs"].includes(nextAction.kind));
+    && (onModel || !["generate_rules", "group_logs"].includes(nextAction.kind))
+    && (nextAction.kind !== "save_candidate" || canSave)
+    && (nextAction.kind !== "create_official_test" || Boolean(officialTestHref));
   const visibleBlockers = workflow.blockers;
+  const heldOut = eligible.filter(item => item.role === "holdout");
+  const compared = workflow.state !== "validation_stale" ? summary?.selected_holdout : null;
+  const blockedMetrics = [
+    { count: issues.blockedGroups.size, label: w("영향받은 그룹", "Affected groups"), partial: issues.isPartial },
+    { count: issues.blockedCases.size, label: w("확인할 로그", "Logs to review"), partial: issues.isPartial },
+    { count: issues.unconfirmedFields, label: w("미확인 값", "Unconfirmed values") },
+    { count: issues.mismatchedFields, label: w("불일치 값", "Mismatched values") },
+    { count: issues.automaticDifferences, label: w("자동 비교 불일치", "Automatic differences to review") },
+  ].filter(metric => metric.count > 0);
+  const primaryIssue = visibleBlockers.find(item => item.action?.kind === nextAction.kind
+    && item.case_id === nextAction.case_id && item.group_id === nextAction.group_id && item.field === nextAction.field);
+  const issueTarget = item => {
+    const blocker = parserWorkflowBlocker(item, session, english);
+    return [blocker.groupName || groupForCase(session, eligible.find(row => row.case_id === item.case_id))?.name,
+      blocker.caseName, NORMALIZATION_FIELDS[blocker.field] && w(...NORMALIZATION_FIELDS[blocker.field])].filter(Boolean).join(" / ");
+  };
+  const primaryTarget = primaryIssue ? issueTarget(primaryIssue) : "";
+  const caseLoadMessage = caseLoading ? w("선택한 로그를 불러오고 있습니다.", "Loading the selected log.")
+    : caseError ? w("선택한 로그를 불러오지 못했습니다.", "Could not load the selected log.") : null;
   return <div className="pws-review" data-stage={locked || validation ? "validation" : "result"}>
     {inlineSetup || <section className="pws-review-next" data-tone={status.tone} aria-label={w("현재 상태와 다음 작업", "Current status and next action")}>
       <div aria-live="polite" aria-atomic="true">
+        <span className="pws-review-stage-label">{locked || validation ? w("별도 로그 검증", "Validation on separate logs") : w("생성용 로그 확인", "Review authoring logs")}</span>
         <strong>{status.title}</strong>
+        <span>{status.reason}</span>
         {automatic && !locked && <span>{w("통과 " + automatic.passed + " / 확인 필요 " + automatic.failed + " / 미완료 " + automatic.unchecked,
           automatic.passed + " passed / " + automatic.failed + " need attention / " + automatic.unchecked + " incomplete")}
-          {automatic.remaining > 0 && automatic.stop_reason && automatic.stop_reason !== "completed" && " · " + parserAutomaticStopLabel(automatic.stop_reason, english)}</span>}
-        {locked && workflow.state !== "validation_stale" && summary?.selected_holdout && <span>{w("검증용 값 일치 ", "Validation values matched ")}{summary.selected_holdout.field_matches ?? 0}/{summary.selected_holdout.field_total ?? 0}
-          {" / "}{w("불일치 ", "Mismatches ")}{summary.selected_field_mismatches ?? 0}</span>}
-        {(!automatic || locked) && <span>{status.reason}</span>}
+          {automatic.remaining > 0 && automatic.stop_reason && automatic.stop_reason !== "completed" && " / " + parserAutomaticStopLabel(automatic.stop_reason, english)}</span>}
+        {(locked || blockedMetrics.length > 0) && <div className="pws-review-counts">
+          {locked && workflow.selection?.selected_count > 0 && <span>{w("선택 그룹", "Selected groups")} <b>{workflow.selection.selected_count}</b></span>}
+          {locked && heldOut.length > 0 && <span>{w("별도 로그", "Held-out logs")} <b>{heldOut.length}</b></span>}
+          {compared && summary?.independent_checked_count > 0 && <span>{w("자동 비교", "Automatically compared fields")} <b>{summary.independent_checked_count}</b></span>}
+          {compared?.field_total > 0 && <span>{w("검증값 일치", "Matched validation values")} <b>{compared.field_matches}/{compared.field_total}</b></span>}
+          {blockedMetrics.map(({ count, label, partial }) => <span key={label}>{label} <b>{partial ? w(count + " 이상", count + "+") : count}</b></span>)}
+        </div>}
+        {primaryTarget && <span className="pws-review-issue-target">{w("먼저 확인할 항목", "First item to review")} <b>{primaryTarget}</b></span>}
       </div>
       {actionable && (nextAction.kind === "create_official_test"
-        ? !editing && !busy && <a href="#evaluate/tests/new" className="pws-review-direction">{w("공식 테스트 만들기", "Create Official Test")} →</a>
+        ? !editing && !busy && <NavigationAction href={officialTestHref}>{w("공식 테스트 만들기", "Create Official Test")}</NavigationAction>
         : <button type="button" className="primary" disabled={busy || editing}
           onClick={() => useValidationAction ? setActionMode("validate") : runAction(nextAction)}>{actionLabel}</button>)}
     </section>}
@@ -303,14 +366,24 @@ export default function ParserReadReview({
       {groups.length > 1 && <label>{w("그룹", "Group")}<select value={scopeFilter} disabled={editing} onChange={event => { setGroupFilter(event.target.value); chooseLog(""); }}>
         <option value="">{w("모든 그룹", "All groups")}</option>{groups.map(item => <option key={item.group_id} value={item.group_id}>{item.name}</option>)}
       </select></label>}
-      {locked ? <label>{w("로그 용도", "Log set")}<select value={subset} disabled={editing} onChange={event => { setSubset(event.target.value); chooseLog(""); }}>
+      {locked ? <label>{w("로그 용도", "Log set")}<select value={subset} disabled={editing} onChange={event => {
+        setSubset(event.target.value); setResultFilter("all"); chooseLog("");
+      }}>
         <option value="holdout">{w("검증용", "Validation")}</option><option value="authoring">{w("생성용", "Authoring")}</option><option value="all">{w("전체", "All")}</option></select></label>
         : automatic?.cases && <label>{w("자동 검사", "Automatic check")}<select value={resultFilter} disabled={editing} onChange={event => {
         setResultFilter(event.target.value); chooseLog("");
       }}><option value="all">{w("전체", "All")}</option><option value="failed">{w("확인 필요", "Needs attention")}</option><option value="passed">{w("통과", "Passed")}</option><option value="unchecked">{w("미완료", "Incomplete")}</option></select></label>}
-      <label className="pws-review-log-select">{w("로그", "Log")}<select value={caseId || ""} disabled={editing} onChange={event => chooseLog(event.target.value)}>
+      {locked && <label>{w("검증 범위", "Validation scope")}<select value={resultFilter} disabled={editing} onChange={event => {
+        setResultFilter(event.target.value); chooseLog("");
+      }}>
+        <option value="all">{w("전체", "All")}</option>
+        <option value="attention">{w("확인할 로그", "Logs to review")}</option>
+        <option value="selected">{w("비교 결과에 포함", "Included in comparison")}</option>
+        <option value="baseline">{w("기존 파서 유지", "Baseline parser retained")}</option>
+      </select></label>}
+      <label className="pws-review-log-select">{w("로그", "Log")}{currentIndex >= 0 && <small aria-hidden="true">{currentIndex + 1} / {cases.length}</small>}<select value={caseId || ""} disabled={editing} onChange={event => chooseLog(event.target.value)}>
         {!cases.length && <option value="">{w("표시할 로그 없음", "No matching logs")}</option>}
-        {cases.map((item, index) => <option key={item.case_id} value={item.case_id}>{index + 1}. {item.case_name || w("이름 없는 로그", "Unnamed log")}{item.validation_scope === "baseline_preserved" ? w(" (기존 파서)", " (baseline parser)") : retained === item ? w(" (선택 유지)", " (selection retained)") : ""}</option>)}
+        {cases.map((item, index) => <option key={item.case_id} value={item.case_id}>{index + 1}. {item.case_name || w("이름 없는 로그", "Unnamed log")}{item.validation_scope === "baseline_preserved" ? w(" (기존 파서)", " (baseline parser)") : ""}</option>)}
       </select></label>
       <div className="pws-review-log-nav" role="group" aria-label={w("로그 이동", "Browse logs")}>
         <button type="button" className="secondary" disabled={editing || !previousLog} onClick={() => chooseLog(previousLog.case_id)}>
@@ -344,33 +417,38 @@ export default function ParserReadReview({
       </details>
     </div>
     <div className="pws-review-compare">
-      <section className="pws-review-source">
-        <div className="pws-review-pane-head"><h3>{w("로그 원문", "Raw log")}</h3><span>{current?.role === "holdout" ? w("별도 검증용", "Held-out validation") : current ? w("생성용", "Authoring sample") : ""}</span></div>
-        <ParserSourceViewer value={raw || ""} label={w("선택한 로그 원문", "Selected raw log")}
-          highlighted={spans} excluded={exclusions} jumpKey={[caseId, field, view, sourceJump].join(":")} resetKey={caseId}
-          searchable={raw !== null} emptyLabel={raw === null ? w("선택한 조건에 표시할 로그가 없습니다.", "No log is available for this selection.")
-            : w("수집된 원문이 없습니다.", "No source text was captured.")} />
-      </section>
       <section className="pws-review-results">
         <div className="pws-review-pane-head">
           <h3>{detailMode === "technical" ? w("기술 기록", "Technical record") : detailMode === "issues" ? w("확인할 항목", "Items to review")
             : detailMode === "progress" ? w("자동 검사 내역", "Automatic inspection") : w("추출 결과", "Extracted fields")}</h3>
           {detailMode ? <button type="button" className="text-button" onClick={() => setDetailMode(null)}>{w("추출 결과 보기", "Back to extracted fields")}</button>
-            : <span>{parsed ? showingProposal ? w("생성한 파서", "Generated parser") : current?.validation_scope === "baseline_preserved"
-              ? w("기존 파서", "Baseline parser") : w("서버가 선택한 결과", "Server-selected output") : ""}</span>}
+            : !locked && hasProposal && selectedRuleId !== proposed?.rule_id ? <select aria-label={w("비교할 파서", "Parser to compare")}
+              value={showingProposal ? "proposed" : "actual"} disabled={editing} onChange={event => setRequestedView(event.target.value)}>
+              <option value="proposed">{w("생성한 파서", "Generated parser")}</option><option value="actual">{w("실제 선택된 파서", "Selected parser")}</option>
+            </select> : <span>{parsed ? showingProposal ? w("생성한 파서", "Generated parser") : currentCase?.validation_scope === "baseline_preserved"
+              ? w("기존 파서", "Baseline parser") : ruleName(session, selectedRuleId) || w("실제 선택된 파서", "Selected parser") : ""}</span>}
+          {!detailMode && field && raw !== null && onSaveExpectation && !editing && <button type="button" className="text-button"
+            disabled={busy} onClick={() => setEditField(true)}>
+            {confirmed[field]?.state && confirmed[field].state !== "unknown" ? w("기준값 수정", "Edit source value") : w("원문 기준값 입력", "Set source value")}
+          </button>}
         </div>
         <div className="pws-review-result-scroll" ref={viewPanel} tabIndex={0} aria-label={w("추출 결과 및 기록", "Extraction results and records")}>
           {detailMode === "progress" ? <ParserAuthoringProgress session={session} onSelectCase={id => {
             setSubset("authoring"); setGroupFilter(""); setResultFilter("all"); chooseLog(id);
           }} /> : detailMode === "issues" ? <ul className="pws-review-issues">{visibleBlockers.map((item, index) => {
             const blocker = parserWorkflowBlocker(item, session, english);
-            return <li key={index}><div><strong>{blocker.title}</strong><span>{[blocker.groupName, blocker.caseName, NORMALIZATION_FIELDS[blocker.field] && w(...NORMALIZATION_FIELDS[blocker.field])].filter(Boolean).join(" / ")}</span></div>
-              <button type="button" className="text-button" disabled={busy || editing} onClick={() => runAction(blocker.action)}>{blocker.actionLabel}</button></li>;
+            return <li key={index}><div><strong>{blocker.title}{blocker.count > 1 ? " (" + blocker.count + ")" : ""}</strong><span>{issueTarget(item)}</span></div>
+              {blocker.action.kind !== "review_rule" || blocker.action.case_id || needsBetterCoverage
+                ? <button type="button" className="text-button" disabled={busy || editing} onClick={() => runAction(blocker.action)}>
+                  {blocker.action.kind === "review_rule" && !blocker.action.case_id ? actionLabel : blocker.actionLabel}
+                </button> : null}</li>;
           })}{workflow.blockers_truncated && <li>{w("일부 항목을 표시했습니다. 전체 기록은 작업 이력에서 확인하세요.", "Some items are shown. See job history for the full record.")}</li>}</ul>
-            : detailMode === "technical" ? raw !== null && <div className="pws-review-tech-facts">
-              <label>{w("비교할 결과", "Result to compare")}<select value={showingProposal ? "proposed" : "actual"} onChange={event => setRequestedView(event.target.value)}>
-                <option value="proposed" disabled={!hasProposal}>{w("생성한 파서", "Generated parser")}</option><option value="actual">{w("서버가 선택한 결과", "Server-selected output")}</option>
-              </select></label>
+            : caseLoadMessage ? <div className="pws-review-empty" role={caseError ? "alert" : "status"}>
+              {caseLoadMessage}{caseError && <button type="button" className="text-button" onClick={retryCase}>{w("다시 불러오기", "Try again")}</button>}
+            </div> : detailMode === "technical" ? raw !== null && <div className="pws-review-tech-facts">
+              {!locked && <label>{w("비교할 결과", "Result to compare")}<select value={showingProposal ? "proposed" : "actual"} onChange={event => setRequestedView(event.target.value)}>
+                <option value="proposed" disabled={!hasProposal}>{w("생성한 파서", "Generated parser")}</option><option value="actual">{w("실제 선택된 파서", "Selected parser")}</option>
+              </select></label>}
               <p>{w("선택된 파서", "Selected parser")} {ruleName(session, selectedRuleId) || w("기록 없음", "Not recorded")}</p>
               <RuleStageChecks diagnostic={showingProposal ? proposed : actual || proposed} />
               <ParserGenerationRecords session={session} groupId={group?.group_id} proposal={group?.rule || latestGroupProposal(session, group?.group_id)}
@@ -384,10 +462,10 @@ export default function ParserReadReview({
               {quickEditPanel || (!locked && <CollectionReview group={group} busy={busy || editing} onConfirm={onConfirmGroup && confirmDeclaration} onEdit={onManageFormats} w={w} />)}
               {!parsed && <p className="pws-review-empty">{checking ? w("검사가 끝나면 이 로그의 추출값을 표시합니다.", "Extracted values appear when checks finish.")
                 : w("이 로그의 추출 기록이 없습니다.", "There is no extraction record for this log.")}</p>}
-              <FieldTable {...{ field, values, states, comparisons, confirmed, busy, editing, w }}
-                displayed={Boolean(parsed)} onSelect={selectField} onEdit={onSaveExpectation && !quickEditPanel ? () => setEditField(true) : undefined}
+              {(parsed || onSaveExpectation) && <FieldTable {...{ field, values, states, comparisons, confirmed, independent, editing, w }}
+                validation={locked && !showingProposal} passed={workflow.state === "saved" || workflow.state === "ready_to_save"} onSelect={selectField}
                 editor={editField && field && <FieldExpectation key={caseId + ":" + field} item={current} field={field} group={group}
-                  expectation={{ fields: confirmed }} value={values[field]} busy={busy} open onClose={() => setEditField(false)} onSave={onSaveExpectation} />} />
+                  expectation={{ fields: confirmed }} value={values[field]} busy={busy} open onClose={() => setEditField(false)} onSave={onSaveExpectation} />} />}
               {notice && <p role="status" className="pws-review-note">{notice}</p>}
             </>}
         </div>
@@ -397,6 +475,13 @@ export default function ParserReadReview({
             {w("추출값 " + review.accepted.length + "개 확인", "Confirm " + review.accepted.length + " values")}
           </button>
         </div>}
+      </section>
+      <section className="pws-review-source">
+        <div className="pws-review-pane-head"><h3>{w("로그 원문", "Raw log")}</h3><span>{currentCase?.role === "holdout" ? w("별도 검증용", "Held-out validation") : currentCase ? w("생성용", "Authoring sample") : ""}</span></div>
+        <ParserSourceViewer value={raw || ""} label={w("선택한 로그 원문", "Selected raw log")}
+          highlighted={spans} excluded={exclusions} jumpKey={[caseId, field, view, sourceJump].join(":")} resetKey={caseId}
+          searchable={raw !== null} emptyLabel={caseLoadMessage || (raw === null ? w("선택한 조건에 표시할 로그가 없습니다.", "No log is available for this selection.")
+            : w("수집된 원문이 없습니다.", "No source text was captured."))} />
       </section>
     </div>
   </div>;

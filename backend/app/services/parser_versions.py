@@ -93,8 +93,9 @@ def ensure_parser_state(db):
     return state
 
 
-def get_version(db, version_id):
-    ensure_parser_state(db)
+def get_version(db, version_id, *, ensure_state=True):
+    if ensure_state:
+        ensure_parser_state(db)
     row = db.get(ParserVersion, version_id)
     if row is None:
         raise ParserVersionError("parser_version_not_found", 404)

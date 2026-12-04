@@ -246,6 +246,11 @@ def build_workflow_summary(row, frozen, state, jobs, *, current_validation=False
             add("extraction_mismatch", "review_mismatch", case_id=case_id, field=field)
             if baseline.get(field, {}).get("status") == "match":
                 add("baseline_regression", "review_mismatch", case_id=case_id, field=field)
+        if locked and current_validation:
+            for check in item.get("independent_checks", []):
+                field = check.get("field")
+                if field in FIELDS and check.get("status") == "mismatch" and check.get("reviewed") is not True:
+                    add("independent_field_mismatch", "review_mismatch", case_id=case_id, field=field)
     if not locked:
         if totals["source_invalid"] or totals["authoring_unqualified"] or totals["extraction_mismatch"]:
             return finish("review", "source_invalid" if totals["source_invalid"]
@@ -292,6 +297,7 @@ def build_workflow_summary(row, frozen, state, jobs, *, current_validation=False
                 ("source_error_count", "source_invalid", "review_rule"),
                 ("authoring_unqualified_count", "authoring_unqualified", "review_rule"),
                 ("edge_case_failures", "edge_case_failed", "review_rule"),
+                ("independent_unreviewed_mismatches", "independent_field_mismatch", "review_mismatch"),
                 ("unexpected_selected_match_count", "unexpected_group_match", "review_rule")):
                 remainder = max(0, _number(summary.get(key)) - totals[code])
                 if remainder:
@@ -299,6 +305,7 @@ def build_workflow_summary(row, frozen, state, jobs, *, current_validation=False
     priorities = (("source_invalid", "source_invalid"), ("baseline_regression", "regression_detected"),
         ("unexpected_group_match", "wrong_group_match"), ("edge_case_failed", "boundary_check_failed"),
         ("authoring_unqualified", "authoring_failed"), ("extraction_mismatch", "extraction_mismatch"),
+        ("independent_field_mismatch", "independent_field_mismatch"),
         ("holdout_match_missing", "holdout_match_missing"), ("expected_values_unconfirmed", "expected_values_required"),
         ("validation_record_missing", "validation_stale"))
     for code, name in priorities:

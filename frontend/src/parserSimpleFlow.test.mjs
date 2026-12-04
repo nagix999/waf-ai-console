@@ -6,7 +6,7 @@ import { runInNewContext } from "node:vm";
 import { buildSync } from "esbuild";
 import { createElement } from "react";
 import { renderToStaticMarkup } from "react-dom/server";
-import { preparedReviewSelection, reviewableExpectationFields } from "./ParserReadReviewState.js";
+import { preparedReviewSelection, reviewableExpectationFields, parserCaseMatchesValidation, parserReviewIssues } from "./ParserReadReviewState.js";
 import { parserWorkbenchApi } from "./parserWorkbenchApi.js";
 
 const prepared = { group_id: "ready", name: "읽을 수 있는 로그", generation_status: "generated", rule: { content_scope: "body_only", framing: { kind: "none" } } };
@@ -119,25 +119,34 @@ test("review shows one comparison workspace and keeps hidden holdouts out of the
   assert.doesNotMatch(html, /<dialog/);
   assert.doesNotMatch(html, /추출값 \d+개 확인/, "An unverified model value must not offer one-click confirmation");
   assert.match(html, /로그 원문/); assert.match(html, /추출 결과/); assert.match(html, /<table class="pws-review-field-table"/);
+  assert.ok(html.indexOf("pws-review-results") < html.indexOf("pws-review-source"));
   assert.doesNotMatch(html, /확인할 설정 선택|완료하지 못한 설정 다시 만들기|>파싱 설정<|HIDDEN_CASE_NAME|HIDDEN_RAW_PAYLOAD/);
 });
 
-test("inline run settings retain explicit consent and the validated profile gate", () => {
+test("inline run settings require a validated model and show what an explicit run sends", () => {
   const Setup = load("./ParserModelSetup.jsx"), base = { kind: "generate", profiles: [{ id: "profile-a", name: "검증된 내부 모델" }],
-    profileId: "profile-a", consent: false, useCodeFirst: true, autoRegroup: true, groupCount: 3,
-    onProfileChange() {}, onConsentChange() {}, onAutoRegroupChange() {}, onSubmit() {}, onCancel() {} };
+    profileId: "profile-a", useCodeFirst: true, autoRegroup: true, groupCount: 3,
+    onProfileChange() {}, onAutoRegroupChange() {}, onSubmit() {}, onCancel() {} };
   const render = change => renderToStaticMarkup(createElement(Setup, { ...base, ...change }));
+  const submit = html => html.match(/<button[^>]*class="primary"[^>]*>/)[0];
   const html = render({});
-  assert.match(html, /코드로 먼저 로그를 처리합니다/); assert.match(html, /원문과 Cookie는 선택한 내부 모델에 전송합니다/);
+  assert.match(html, /코드로 먼저 로그를 처리합니다/); assert.match(html, /원문과 Cookie는 선택한 내부 vLLM으로 보냅니다/);
   assert.match(html, /검증용 로그와 참고 판정은 모델에 보내지 않습니다/); assert.doesNotMatch(html, /<dialog/);
   assert.match(html, /실패 로그 자동 보완 <span>켜짐/);
+  assert.equal(html.match(/type="checkbox"/g).length, 1, "Automatic regrouping is the only checkbox");
+  assert.doesNotMatch(render({ kind: "discover" }), /type="checkbox"/);
   assert.match(html, /모델 호출은 최대 21회/);
   assert.match(render({ autoRegroup: false }), /모델 호출은 최대 5회/);
   assert.match(render({ autoRegroup: false }), /실패 로그 자동 보완 <span>꺼짐/);
   assert.match(render({ useCodeFirst: false }), /파서 초안을 만듭니다/);
-  assert.match(html.match(/<button[^>]*class="primary"[^>]*>/)[0], /disabled/);
-  assert.doesNotMatch(render({ consent: true }).match(/<button[^>]*class="primary"[^>]*>/)[0], /disabled/);
-  assert.match(render({ consent: true, profileId: "not-validated" }).match(/<button[^>]*class="primary"[^>]*>/)[0], /disabled/);
+  assert.doesNotMatch(submit(html), /disabled/);
+  assert.match(submit(render({ profileId: "not-validated" })), /disabled/);
+  assert.match(submit(render({ busy: true })), /disabled/);
+  const settings = render({ kind: "settings" });
+  assert.match(settings, /aria-label="모델 설정"/);
+  assert.match(settings, /모델 선택 저장/);
+  assert.match(settings, /다음 로그 분류와 파서 생성에 이 모델을 사용합니다/);
+  assert.match(settings, /실패 로그 자동 보완 <span>켜짐/);
 });
 
 test("inline parser editing pins the selected source while leaving its form readable", () => {
@@ -145,7 +154,7 @@ test("inline parser editing pins the selected source while leaving its form read
   const html = renderToStaticMarkup(createElement(Page, { session: value, unified: true,
     quickEditPanel: createElement("form", { "aria-label": "장비 표시 수정" }, createElement("input", { defaultValue: "#015#012" })) }));
   assert.match(html, /저장하거나 취소한 뒤 로그를 바꿀 수 있습니다/);
-  assert.match(html, /로그<select[^>]*disabled/);
+  assert.match(html, /class="pws-review-log-select">로그<small[^>]*>1 \/ 2<\/small><select[^>]*disabled/);
   assert.match(html, /<button[^>]*aria-pressed="false"[^>]*disabled[^>]*>본문/);
   assert.match(html, /<form aria-label="장비 표시 수정"><input value="#015#012"\/><\/form>/);
   assert.match(html, /선택한 로그 원문/);
@@ -158,9 +167,11 @@ test("a saved candidate retains its next action while viewing an excluded failed
     next_action: { kind: "create_official_test" }, can_save: false, blockers: [], production_applied: false };
   value.cases[2] = { case_id: "heldout", role: "holdout", heldout_hidden: false, raw_payload: "synthetic capture",
     case_name: "제외한 그룹의 기록", group_ids: ["failed"] };
-  const html = renderToStaticMarkup(createElement(Page, { session: value, unified: true, onModel() {} }));
+  const render = props => renderToStaticMarkup(createElement(Page, { session: value, unified: true, onModel() {}, ...props }));
+  const html = render({ officialTestHref: "#evaluate/tests/new?parser_version_id=test-candidate" });
   assert.match(html, /pws-review-log-alert/);
-  assert.match(html, /<a href="#evaluate\/tests\/new"[^>]*>공식 테스트/);
+  assert.match(html, /<a href="#evaluate\/tests\/new\?parser_version_id=test-candidate"[^>]*><span>공식 테스트/);
+  assert.doesNotMatch(render({}), /공식 테스트 만들기/);
   assert.doesNotMatch(html, /이 그룹만 다시 생성/);
 });
 
@@ -178,7 +189,7 @@ test("body-only preview distinguishes an unconfirmed collection scope from a fai
   value.cases[0].rule_diagnostics = [{ rule_id: "ready", source: { valid: true }, parsed: { body: "body text",
     normalization: { field_states: { method: "not_collected", body: "extracted" } } } }];
   const render = () => renderToStaticMarkup(createElement(Page, { session: value, unified: true, onConfirmGroup() {} }));
-  assert.match(render(), /수집 범위 확인 전/); assert.doesNotMatch(render(), /수집 대상 아님 확인/);
+  assert.match(render(), /수집 범위 미확인/); assert.doesNotMatch(render(), /수집 대상 아님 확인/);
   value.groups[0].format_confirmation.scope = true;
   assert.match(render(), /수집 대상 아님 확인/);
 });
@@ -197,4 +208,62 @@ test("partial-result validation is offered only for a current server state and p
   value.revision++;
   assert.doesNotMatch(render(), /<button[^>]*class="primary"[^>]*>별도 로그로 검증/);
   assert.doesNotMatch(render(), /<button[^>]*class="primary"[^>]*>테스트용 파서 저장/);
+});
+
+test("validation distinguishes unknown values, absent fields and mismatches, and uses confirmed comparisons", () => {
+  const Page = load("./ParserWorkbenchV2Review.jsx"), value = reviewSession();
+  const target = { case_id: "heldout", role: "holdout", raw_payload: "synthetic source", case_name: "별도 표본",
+    validation_scope: "selected", group_ids: ["ready"], candidate: { method: "GET" },
+    field_states: { method: "extracted", query: "absent", protocol: "unknown" },
+    comparisons: [{ field: "method", status: "mismatch", actual: "GET" }] };
+  value.rules_locked = true; value.cases[2] = target;
+  value.workflow_summary = { version: "parser-workflow-v1", revision: value.revision, state: "extraction_mismatch",
+    next_action: { kind: "review_mismatch", case_id: "heldout", field: "method" },
+    selection: { selected_count: 1 }, counts: { extraction_mismatch: 1 },
+    blockers: [{ code: "extraction_mismatch", case_id: "heldout", field: "method", count: 1,
+      action: { kind: "review_mismatch", case_id: "heldout", field: "method" } }] };
+  value.validation_summary = { selected_holdout: { field_total: 0, field_matches: 0 } };
+  const html = renderToStaticMarkup(createElement(Page, { session: value, unified: true }));
+  assert.match(html, /별도 로그 검증/);
+  assert.match(html, /읽을 수 있는 로그 \/ 별도 표본 \/ 메서드/);
+  assert.match(html, /영향받은 그룹 <b>1/); assert.match(html, /확인할 로그 <b>1/);
+  assert.match(html, /불일치 값 <b>1/);
+  assert.match(html, /data-tone="bad">불일치/);
+  assert.match(html, /data-tone="neutral">수집된 구간에 없음/);
+  assert.match(html, /data-tone="review">확인 필요/);
+  assert.doesNotMatch(html, /0\/0|테스트용 파서 저장/);
+});
+
+test("validation scope filters only the server's known affected or included logs and keeps full field counts", () => {
+  const inputs = [{ case_id: "a", group_ids: ["g"], validation_scope: "selected" },
+    { case_id: "b", validation_scope: "selected" }, { case_id: "c", validation_scope: "baseline_preserved" }];
+  const workflow = { blockers_truncated: true, counts: { expected_values_unconfirmed: 11, extraction_mismatch: 3 },
+    blockers: [{ code: "expected_values_unconfirmed", case_id: "a", count: 1 }] };
+  const result = parserReviewIssues(workflow, [], inputs);
+  assert.deepEqual([...result.blockedGroups], ["g"]);
+  assert.equal(result.unconfirmedFields, 11); assert.equal(result.mismatchedFields, 3);
+  assert.equal(result.isPartial, true);
+  for (const [filter, ids] of [["attention", ["a"]], ["selected", ["a", "b"]], ["baseline", ["c"]]]) {
+    assert.deepEqual(inputs.filter(item => parserCaseMatchesValidation(item, filter, result.blockedCases)).map(item => item.case_id), ids);
+  }
+});
+
+test("a field with an independent mismatch requires explicit review instead of bulk confirmation", () => {
+  const Page = load("./ParserWorkbenchV2Review.jsx"), value = reviewSession();
+  value.rules_locked = true;
+  value.cases[2] = { case_id: "heldout", role: "holdout", raw_payload: "body text", case_name: "별도 표본",
+    group_ids: ["ready"], validation_scope: "selected", candidate: { body: "body text", raw_source_spans: { body: [[0, 9]] } },
+    field_states: { body: "extracted" }, valid_source_spans: true,
+    independent_checks: [{ field: "body", status: "mismatch", reviewed: false }] };
+  value.workflow_summary = { state: "independent_field_mismatch", version: "parser-workflow-v1", revision: value.revision,
+    next_action: { kind: "review_mismatch", case_id: "heldout", field: "body" }, blockers: [],
+    counts: { independent_field_mismatch: 1 } };
+  const render = () => renderToStaticMarkup(createElement(Page, { session: value, unified: true, onSaveExpectation() {} }));
+  assert.match(render(), /자동 비교에서 다른 값이 나왔습니다/);
+  assert.match(render(), /data-tone="review">자동 비교 불일치/);
+  assert.doesNotMatch(render(), /추출값 1개 확인/);
+  value.workflow_summary.state = "validation_stale";
+  assert.doesNotMatch(render(), /추출값 1개 확인/);
+  value.cases[2].independent_checks = [{ field: "body", status: "match", reviewed: false }];
+  assert.match(render(), /추출값 1개 확인/);
 });

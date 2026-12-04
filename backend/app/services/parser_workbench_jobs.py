@@ -23,6 +23,7 @@ from .parser_authoring_guidance import authoring_structure_hints
 from .parser_rule_engine import ParserRuleError, parse_rule_bundle, validate_bundle
 from .parser_workbench_diagnostics import RULE_CODES, WorkbenchOutputError, output_error, response_metadata
 from .parser_versions import ParserVersionError
+from . import parser_workbench as workbench
 from .parser_workbench import (MAX_GROUPS, _bundle, audit, canonical, documents,
     edit_session, get_session, job_summary, store_state, validate_groups)
 from .provider_options import completion_content, generation_options, strict_json_schema
@@ -85,7 +86,7 @@ def _group_input(group, aliases=None):
 
 
 def enqueue_job(db, crypto, identifier, payload, actor, kind):
-    frozen_existing, _ = documents(get_session(db, identifier), crypto)
+    frozen_existing, _ = documents(get_session(db, identifier), crypto, load_payloads=False)
     if frozen_existing.get("schema_version") == "parser-workbench-v2":
         from .parser_workbench_jobs_v2 import enqueue_job as enqueue_v2
         return enqueue_v2(db, crypto, identifier, payload, actor, kind)
@@ -520,7 +521,17 @@ async def process_pending_workbench_job(settings, engine, crypto, *, worker_id="
                 raise ParserVersionError("parser_workbench_revision_conflict")
             profile = approved_profile(db, job.profile_id, job.profile_fingerprint)
             document = json.loads(crypto.decrypt_text(job.request_ciphertext))
-            frozen, state = documents(session, crypto)
+            reference_request = "samples_source" in document
+            frozen, state = documents(session, crypto, load_payloads=not reference_request)
+            if reference_request:
+                from .parser_workbench_jobs_v2 import hydrate_request
+                # Holdouts stay as references. Grouping and authoring only
+                # decrypt source objects admitted to the model-facing side.
+                sources = [case for case in frozen["cases"] if case["role"] == "authoring"]
+                hydrated = {case["case_id"]: case for case in workbench.materialize_cases(session, crypto, frozen, sources)}
+                frozen_metadata = frozen
+                frozen = {**frozen, "cases": [hydrated.get(case["case_id"], case) for case in frozen["cases"]]}
+                document = hydrate_request(document, frozen)
             _validate_frozen_request(document, frozen, state, job.kind)
             key = crypto.decrypt_text(profile.api_key_ciphertext) if profile.api_key_ciphertext else None
             check = _check(engine, identifier, owner, job.profile_id, job.profile_fingerprint)
@@ -536,10 +547,15 @@ async def process_pending_workbench_job(settings, engine, crypto, *, worker_id="
             session = get_session(db, job.workbench_id)
             if session.revision != job.session_revision:
                 raise ParserVersionError("parser_workbench_revision_conflict")
-            frozen, state = documents(session, crypto)
+            latest, state = documents(session, crypto, load_payloads=not reference_request)
+            if reference_request:
+                if latest != frozen_metadata:
+                    raise ParserVersionError("parser_workbench_frozen_request_mismatch")
+            else:
+                frozen = latest
             if frozen.get("schema_version") == "parser-workbench-v2":
                 from .parser_workbench_jobs_v2 import apply_result
-                apply_result(session, state, result, job, crypto)
+                apply_result(session, state, result, job, crypto, frozen=frozen, document=document)
                 audit(db, "worker", "complete_parser_workbench_job", identifier, "parser_workbench_job", actor_kind="worker")
                 db.commit()
                 return True
@@ -562,6 +578,16 @@ async def process_pending_workbench_job(settings, engine, crypto, *, worker_id="
                 job.status, job.completed_at = "failed", utcnow()
                 job.error_code = exc.code if isinstance(exc, (ParserVersionError, ParserRuleError)) else safe_failure(exc)
                 metadata = dict(job.metadata_json)
+                discovery_summary = metadata.get("discovery_summary")
+                if job.kind == "format_discovery" and isinstance(discovery_summary, dict):
+                    session = db.get(ParserWorkbench, job.workbench_id)
+                    preserved = False
+                    if session is not None:
+                        with suppress(ParserVersionError):
+                            state = workbench._decrypt(crypto, session.state_ciphertext)
+                            preserved = bool(state.get("groups"))
+                    metadata["discovery_summary"] = {**discovery_summary, "phase": "finished",
+                        "previous_groups_preserved": preserved, "stop_reason": job.error_code}
                 diagnostic = dict(metadata.get("diagnostics") or {})
                 # Admission/context/budget failures can happen before a new
                 # call is reserved. Do not invent an attempt or retain a stage
