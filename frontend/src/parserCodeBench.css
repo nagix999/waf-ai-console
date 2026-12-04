@@ -13,7 +13,7 @@
 .parser-code-actions > * { max-width: 100%; }
 .parser-comparison-only .parser-workspace { grid-template-columns: minmax(0, 1fr); }
 .parser-code-grid { display: grid; grid-template-columns: minmax(0, .9fr) minmax(0, 1.1fr); align-items: start; gap: 14px; }
-.parser-code-pane { min-width: 0; border: 1px solid var(--line); border-radius: 10px; background: var(--panel); }
+.parser-code-pane { min-width: 0; min-height: 0; border: 1px solid var(--line); border-radius: 10px; background: var(--panel); }
 .parser-code-pane-head {
   display: flex;
   align-items: center;
@@ -27,6 +27,7 @@
   border-radius: 10px 10px 0 0;
 }
 .parser-code-pane-head h2 { margin: 0; font-size: 15px; }
+.parser-code-pane-head small { font-size: 12px; color: var(--muted); font-variant-numeric: tabular-nums; }
 .parser-code-pane-content { display: grid; gap: 12px; padding: 13px; min-width: 0; }
 .parser-code-pane-content textarea, .parser-code-bench .pw-raw-source {
   box-sizing: border-box;
@@ -43,17 +44,18 @@
 .parser-code-pane-content .parser-code-empty { padding: 0; }
 .parser-code-table { margin: 12px; border-radius: 8px; overflow: auto; }
 .parser-code-table table { width: 100%; table-layout: fixed; margin: 0; font-size: 12px; }
-.parser-code-table th, .parser-code-table td { padding: 8px 9px; text-align: start; vertical-align: top; overflow-wrap: anywhere; }
+.parser-code-bench .parser-code-table th, .parser-code-bench .parser-code-table td { height: auto; padding: 6px 8px; text-align: start; vertical-align: top; overflow-wrap: anywhere; }
 .parser-code-table th:first-child { width: 23%; }
 .parser-code-table thead small { display: block; margin-top: 3px; font-size: 11px; font-weight: 500; }
 .parser-code-table tbody th small { display: block; margin-top: 3px; color: var(--accent-text); }
 .parser-code-table tbody tr[data-changed="true"] { background: color-mix(in srgb, var(--accent) 5%, var(--panel)); }
 .parser-code-table td[data-active="true"] { background: var(--accent-soft); }
-.parser-code-value {
+.parser-code-bench .parser-code-value {
   display: -webkit-box;
   -webkit-line-clamp: 2;
   -webkit-box-orient: vertical;
   max-width: 100%;
+  min-height: 0;
   padding: 0;
   border: 0;
   border-radius: 3px;
@@ -76,7 +78,7 @@
 .parser-code-warnings { font-size: 12px; color: var(--muted); }
 .parser-code-warnings summary { cursor: pointer; width: fit-content; }
 .parser-code-warnings ul { margin-block: 6px; padding-inline-start: 19px; }
-.parser-code-bench :is(button, select, textarea, summary, a, pre):focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; }
+.parser-code-bench :is(button, input, select, textarea, summary, a, pre):focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; }
 .parser-dataset-results {
   display: grid;
   gap: 9px;
@@ -85,7 +87,7 @@
   border: 1px solid var(--line);
   border-radius: 10px;
 }
-.parser-dataset-heading, .parser-dataset-navigation, .parser-dataset-arrows {
+.parser-dataset-heading, .parser-dataset-arrows {
   display: flex;
   flex-wrap: wrap;
   align-items: center;
@@ -115,9 +117,47 @@
 .parser-dataset-filter[data-status="partial"] b { color: var(--warn); }
 .parser-dataset-filter[data-status="failed"] b { color: var(--danger); }
 .parser-dataset-scope, .parser-dataset-arrows span { margin: 0; color: var(--muted); font-size: 12px; font-variant-numeric: tabular-nums; }
-.parser-dataset-navigation label { flex: 1 1 230px; }
-.parser-dataset-arrows { align-self: flex-end; gap: 8px; }
-.parser-dataset-results .pagination { margin: 0; }
+.parser-log-content { display: flex; flex: 1 1 auto; flex-direction: column; gap: 10px; min-height: 0; padding: 12px; }
+.parser-log-content input { width: 100%; min-width: 0; font-size: 12px; }
+.parser-log-content .parser-code-empty { padding: 6px 0; }
+.parser-log-content .parser-log-select {
+  flex: 1 1 auto;
+  appearance: none;
+  min-height: 0;
+  width: 100%;
+  max-height: 280px;
+  padding: 4px;
+  border: 1px solid var(--line);
+  border-radius: 8px;
+  background: var(--raised);
+  color: var(--text);
+  font-size: 12px;
+  overscroll-behavior: contain;
+}
+.parser-log-select option { padding: 6px 7px; overflow: hidden; text-overflow: ellipsis; }
+.parser-log-select option:checked { background: var(--accent-soft); color: var(--accent-text); font-weight: 650; }
+.parser-dataset-arrows { justify-content: space-between; flex-wrap: nowrap; gap: 4px; }
+.parser-dataset-arrows button { min-height: 34px; padding: 4px 7px; font-size: 11px; white-space: nowrap; }
+.parser-dataset-arrows span { white-space: nowrap; }
+.parser-code-results-content { min-width: 0; }
+@media (min-width: 1200px) {
+  .parser-code-grid[data-has-logs="true"] {
+    --parser-compare-pane-height: clamp(370px, calc(100dvh - 390px), 590px);
+    grid-template-columns: minmax(176px, .70fr) minmax(205px, 1fr) minmax(300px, 1.26fr);
+  }
+  .parser-code-grid[data-has-logs="true"] > .parser-code-pane { display: flex; flex-direction: column; height: var(--parser-compare-pane-height); }
+  .parser-code-grid[data-has-logs="true"] .parser-code-pane-head { flex: 0 0 auto; }
+  .parser-code-grid[data-has-logs="true"] .parser-code-pane-content { flex: 1 1 auto; min-height: 0; }
+  .parser-code-grid[data-has-logs="true"] .pw-source-viewer { min-height: 0; }
+  .parser-code-grid[data-has-logs="true"] .pw-raw-source { min-height: 0; max-height: none; }
+  .parser-code-grid[data-has-logs="true"] .parser-log-select { max-height: none; }
+  .parser-code-grid[data-has-logs="true"] .parser-code-results-content { flex: 1 1 auto; min-height: 0; overflow: auto; scrollbar-width: thin; overscroll-behavior: contain; }
+}
+@media (max-width: 1199px) {
+  .parser-code-grid .parser-log-list { grid-column: 1 / -1; }
+  .parser-log-content .parser-log-select { max-height: 160px; }
+  .parser-dataset-arrows { justify-content: flex-end; gap: 8px; }
+}
 @media (max-width: 1100px) {
   .parser-code-version-row, .parser-code-version-row[data-saved="true"] { grid-template-columns: repeat(2, minmax(0, 1fr)); }
   .parser-code-actions { grid-column: 1 / -1; justify-content: start; }
@@ -129,5 +169,5 @@
 @media (max-width: 480px) {
   .parser-code-bench .parser-code-controls { padding: 10px; }
   .parser-code-table { margin: 8px; }
-  .parser-code-table th, .parser-code-table td { padding: 6px; }
+  .parser-code-bench .parser-code-table th, .parser-code-bench .parser-code-table td { padding: 6px; }
 }

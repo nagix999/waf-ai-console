@@ -1,7 +1,7 @@
 import NavigationAction from "./NavigationAction.jsx";
 import { useEffect, useRef, useState } from "react";
 import { api } from "./api.js";
-import { candidateIssue, candidateUsesExternal, candidatePrefill } from "./candidateConfiguration.js";
+import { candidateIssue, candidateUsesExternal, candidatePrefill, candidateParserLabel } from "./candidateConfiguration.js";
 import { useConsolePreferences } from "./consolePreferences.jsx";
 import { BASELINE_PARSER_ID, parserCatalogVersions } from "./parserManagement.js";
 import "./candidateConfiguration.css";
@@ -15,7 +15,7 @@ export default function CandidateConfiguration({ agentMode, busy, onChange = noo
   const savePending = useRef(false);
   useEffect(() => {
     const controller = new AbortController(); setLoading(true); setError("");
-    Promise.all([api.agentSettings({ signal: controller.signal }), api.promptPolicies({ signal: controller.signal }), api.inputSchemas({ signal: controller.signal }), api.testDefaults({ signal: controller.signal }), api.parsers({ signal: controller.signal }), api.signatureExplanations({ limit: 100 }, { signal: controller.signal })]).then(async ([agents, prompts, schemas, saved, parsers, signatureExplanations]) => {
+    Promise.all([api.agentSettings({ signal: controller.signal }), api.promptPolicies({ signal: controller.signal }), api.inputSchemas({ signal: controller.signal }), api.testDefaults({ signal: controller.signal }), api.bundledParserCandidates({ signal: controller.signal }), api.signatureExplanations({ limit: 100 }, { signal: controller.signal })]).then(async ([agents, prompts, schemas, saved, parsers, signatureExplanations]) => {
       if (controller.signal.aborted) return;
       // undefined means a new Test. null means the source Test has no snapshot:
       // never silently replace a missing source configuration with today's defaults.
@@ -45,9 +45,14 @@ export default function CandidateConfiguration({ agentMode, busy, onChange = noo
   }
   const profiles = catalog?.agents.profiles || [];
   const model = (key, label, optional) => <label>{label}<select disabled={busy || saving} value={value?.[key] || ""} onChange={e => change(key, e.target.value || null)}><option value="">{optional ? w("주 분석 모델과 동일", "Same as Primary") : w("모델 선택", "Select model")}</option>{value?.[key] && !profiles.some(p => p.id === value[key]) && <option value={value[key]} disabled>{w("이전 모델을 사용할 수 없음", "Source model unavailable")}</option>}{profiles.map(p => <option key={p.id} value={p.id} disabled={!p.can_assign}>{p.name} · {p.provider}{p.can_assign ? "" : w(" · 검증 필요", " · Validation required")}</option>)}</select></label>;
+  const parserField = catalog && value && <label>{w("파서 버전", "Parser version")}
+    <select disabled={busy || saving} value={value.parser_version_id || BASELINE_PARSER_ID} onChange={event => change("parser_version_id", event.target.value)}>
+      {value.parser_version_id && !catalog.parsers.items.some(version => version.id === value.parser_version_id) && <option value={value.parser_version_id} disabled>{w("이전 파서 버전을 사용할 수 없음", "Source parser unavailable")}</option>}
+      {catalog.parsers.items.map(version => <option key={version.id} value={version.id}>{candidateParserLabel(version)}</option>)}
+    </select>
+  </label>;
   const processingFields = catalog && value && <>
     {[["prompt_policy_version_id", "instructions", catalog.prompts], ["input_schema_version_id", "schema", catalog.schemas]].map(([key, label, versions]) => <label key={key}>{t(label)}<select disabled={busy || saving} value={value[key] || ""} onChange={e => change(key, e.target.value)}><option value="">{w("버전 선택", "Select version")}</option>{value[key] && !versions.items.some(v => v.id === value[key]) && <option value={value[key]} disabled>{w("이전 버전을 사용할 수 없음", "Source version unavailable")}</option>}{versions.items.map(v => <option key={v.id} value={v.id}>v{v.version_number} · {v.name}</option>)}</select></label>)}
-    <label>{w("파서 버전", "Parser version")}<select disabled={busy || saving} value={value.parser_version_id || BASELINE_PARSER_ID} onChange={e => change("parser_version_id", e.target.value)}>{value.parser_version_id && !catalog.parsers.items.some(v => v.id === value.parser_version_id) && <option value={value.parser_version_id} disabled>{w("이전 파서 버전을 사용할 수 없음", "Source parser unavailable")}</option>}{catalog.parsers.items.map(version => <option key={version.id} value={version.id}>{version.name}</option>)}</select></label>
     <label>{t("signatureExplanations")}<select disabled={busy || saving} value={value.signature_explanation_version_id || ""} onChange={event => change("signature_explanation_version_id", event.target.value || null)}><option value="">{w("사용 안 함", "Disabled")}</option>{catalog.signatureExplanations.items.map(version => <option key={version.id} value={version.id}>v{version.version_no} · {version.name}</option>)}</select><small className="ux-muted">{w("일치하는 벤더와 시그니처의 설명만 참고 정보로 전달합니다.", "Only matching vendor and signature explanations are supplied as context.")}</small></label>
   </>;
   return <section className={`panel candidate-configuration${compact ? " candidate-configuration-compact" : ""}`} aria-busy={loading}>
@@ -56,7 +61,8 @@ export default function CandidateConfiguration({ agentMode, busy, onChange = noo
       {model("primary_profile_id", t("primary"))}{model("verifier_profile_id", t("verifier"), true)}
       <label className="checkbox-row"><input type="checkbox" checked={value.evidence_editor_enabled} disabled={busy || saving} onChange={e => change("evidence_editor_enabled", e.target.checked)} />{t("editor")}</label>
       {value.evidence_editor_enabled && model("evidence_editor_profile_id", t("editor"), true)}
-      {compact ? <details className="candidate-processing-settings" open={initialParserVersionId ? true : undefined}><summary>{w("분석 지침과 입력 처리 설정", "Instructions and input processing")}</summary><div className="data-form">{processingFields}</div></details> : processingFields}
+      {parserField}
+      {compact ? <details className="candidate-processing-settings"><summary>{w("분석 지침과 입력 처리 설정", "Instructions and input processing")}</summary><div className="data-form">{processingFields}</div></details> : processingFields}
     </div>}
     {issue && !loading && <p className="notice">{w("모델 검증 상태와 지침, 입력 스키마, 파서 및 설명집 선택을 확인하세요.", "Check model validation and select instructions, input schema, parser and explanations.")}</p>}
     {error && <p role="alert" className="error">{error === "stale" ? w("기본 설정이 변경됐습니다. 다시 불러와 확인하세요.", "Defaults changed. Reload and review.") : w("설정을 읽거나 저장하지 못했습니다.", "Could not read or save the configuration.")}</p>}

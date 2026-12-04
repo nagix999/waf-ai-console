@@ -4,8 +4,9 @@ import json
 from types import SimpleNamespace
 
 import pytest
+from sqlalchemy import select
 
-from app.models import Analysis
+from app.models import Analysis, ParserVersion
 from app.result_contracts import validate_new_result
 from app.services import parser_rule_versions_v4, parser_rule_versions_v5
 from app.services.parser_engine import BODY_AWARE_HTTP_ENGINE, PROTOCOL_ENGINE, SERIALIZED_HTTP_ENGINE
@@ -22,7 +23,7 @@ from app.services.parser_versions import (
     read_parser_snapshot,
 )
 from app.services.parser_workbench import workbench_parser_review_ready
-from test_candidate_configurations import candidate
+from test_candidate_configurations import candidate, direct
 from test_parser_management import PREFIX, login
 from test_parser_rule_engine_v4 import bundle as vendor_bundle, rule as vendor_rule
 from test_parser_workbench import PREFIX as WORKBENCH_PREFIX, sources
@@ -39,6 +40,50 @@ def save_protocol_candidate(client, engine=PROTOCOL_ENGINE):
         "engine_version": engine, "parent_id": BASELINE_ID})
     assert response.status_code == 201, response.text
     return response.json()
+
+
+def test_bundled_parser_catalog_requires_admin_and_reuses_preexisting_versions(client):
+    endpoint = f"{PREFIX}/bundled-candidates"
+    assert client.post(endpoint).status_code == 401
+    login(client)
+    older = save_protocol_candidate(client, BODY_AWARE_HTTP_ENGINE)
+    before = client.get(PREFIX).json()
+    first = client.post(endpoint)
+    assert first.status_code == 200, first.text
+    assert first.headers["Cache-Control"] == "no-store"
+    prepared = first.json()
+    versions = {row["engine_version"]: row for row in prepared["bundled_versions"]}
+    assert set(versions) == {PROTOCOL_ENGINE, SERIALIZED_HTTP_ENGINE, BODY_AWARE_HTTP_ENGINE}
+    assert versions[BODY_AWARE_HTTP_ENGINE]["id"] == older["id"]
+    assert set(row["id"] for row in prepared["bundled_versions"]) <= set(row["id"] for row in prepared["items"])
+    assert prepared["active_version_id"] == before["active_version_id"] == BASELINE_ID
+    assert prepared["revision"] == before["revision"]
+    assert prepared["total"] == before["total"] + 2
+    second = client.post(endpoint).json()
+    assert second["total"] == prepared["total"]
+    assert [(row["id"], row["content_hash"]) for row in second["bundled_versions"]] == [
+        (row["id"], row["content_hash"]) for row in prepared["bundled_versions"]]
+    assert client.post(f"{PREFIX}/{older['id']}/activate").json()["detail"] == "production_promotion_required"
+    with client.app.state.session_factory() as db:
+        assert db.scalars(select(ParserVersion.id).where(ParserVersion.engine_version == BODY_AWARE_HTTP_ENGINE)).all() == [older["id"]]
+
+
+@pytest.mark.usefixtures("registered_vllm_target", "legacy_evidence_editor_admissions")
+def test_fresh_bundled_http_v6_can_be_submitted_as_a_test_candidate(client, candidate, event_payload):
+    prepared = client.post(f"{PREFIX}/bundled-candidates").json()
+    version = next(row for row in prepared["items"] if row["engine_version"] == BODY_AWARE_HTTP_ENGINE)
+    response = direct(client, {**event_payload, "vendor_score": 2, "payload": RAW},
+                      {**candidate, "parser_version_id": version["id"]})
+    assert response.status_code == 202, response.text
+    run = response.json()
+    assert run["accepted"] == 1
+    assert run["configuration_snapshot"]["parser"]["version_id"] == version["id"]
+    with client.app.state.session_factory() as db:
+        saved = db.get(Analysis, run["items"][0]["analysis_id"])
+        snapshot = read_parser_snapshot(client.app.state.crypto, saved)
+        assert snapshot["engine_version"] == BODY_AWARE_HTTP_ENGINE
+        assert snapshot["content_hash"] == version["content_hash"]
+    assert client.get(PREFIX).json()["active_version_id"] == BASELINE_ID
 
 
 @pytest.mark.usefixtures("registered_vllm_target", "legacy_evidence_editor_admissions")

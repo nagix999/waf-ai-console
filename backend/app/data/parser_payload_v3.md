@@ -11,6 +11,13 @@ the single-log comparison to load extracted fields and source positions for the
 selected case. Each request records an access audit. The existing Production
 review comparison stores encrypted evidence for approval on the current baseline.
 
+The comparison workspace keeps the searchable log list, the selected raw log
+and the extracted fields on the same screen. For a saved Test, the administrator
+log inventory lists accepted case names and current analysis IDs in case order.
+Raw content is loaded only when a case is compared. In New Test, the administrator
+candidate catalog reuses or registers bundled parser versions, including HTTP v6,
+so a newly installed parser is selectable before running a comparison.
+
 HTTP v5 recognizes actual line breaks and stored `\r\n`, `\n`, `/@/`,
 `#015#12` and `#015#012` between a recognizable request line and headers. The
 parser reads the headers and starts the body only when it finds the blank

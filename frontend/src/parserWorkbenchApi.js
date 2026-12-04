@@ -10,6 +10,7 @@ const sessionPath = (id, suffix = "", summary = false) => `${base}/sessions${id 
 export const parserWorkbenchApi = {
   catalog: (options = {}) => request(`${base}/catalog`, { ...options, cache: "no-store" }),
   codeParsers: (options = {}) => request(`${base}/code-parsers`, { ...options, cache: "no-store" }),
+  codeTestLogs: (id, options = {}) => request(`${base}/code-test-runs/${segment(id)}/logs`, { ...options, cache: "no-store" }),
   compareCode: (payload, options = {}) => request(`${base}/compare-code`, { ...options, method: "POST", body: JSON.stringify(payload), cache: "no-store" }),
   compareCodeDataset: (payload, options = {}) => request(`${base}/compare-code/dataset`, { ...options, method: "POST", body: JSON.stringify(payload), cache: "no-store" }),
   sourcePreview: (payload, options = {}) => request(`${base}/source-preview`, { ...options, method: "POST", body: JSON.stringify(payload), cache: "no-store" }),

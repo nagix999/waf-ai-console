@@ -14,6 +14,7 @@ from .parser_engine import (BODY_AWARE_HTTP_ENGINE, CAPTURE_ENGINE, CAPTURE_ENGI
 from .prompt_policies import _sqlite_write_transaction
 
 BASELINE_ID = LEGACY_ENGINE
+BUNDLED_CANDIDATES = (PROTOCOL_ENGINE, SERIALIZED_HTTP_ENGINE, BODY_AWARE_HTTP_ENGINE)
 VENDOR_RULE_ENGINES = frozenset({"vendor-http-v2", "vendor-payload-v3", "vendor-payload-v4", "vendor-payload-v5"})
 
 
@@ -141,6 +142,25 @@ def create_version(db, crypto, *, name, engine_version=CAPTURE_ENGINE, options=N
     db.add(row)
     db.flush()
     return row
+
+
+def ensure_bundled_candidates(db, crypto, *, actor):
+    # Keep lookup and registration under the same SQLite writer transaction.
+    ensure_parser_state(db)
+    versions, created = [], []
+    for engine in BUNDLED_CANDIDATES:
+        content_hash = definition_hash(engine, DEFAULT_OPTIONS)
+        identifier = db.scalar(select(ParserVersion.id).where(
+            ParserVersion.engine_version == engine, ParserVersion.content_hash == content_hash,
+        ).order_by(ParserVersion.created_at, ParserVersion.id).limit(1))
+        if identifier is None:
+            row = create_version(db, crypto, name=f"Generic HTTP {engine.rsplit('-', 1)[-1]}",
+                                 engine_version=engine, parent_id=BASELINE_ID, actor=actor)
+            created.append(row.id)
+        else:
+            row = get_version(db, identifier, ensure_state=False)
+        versions.append(row)
+    return versions, created
 
 
 def version_summary(row):

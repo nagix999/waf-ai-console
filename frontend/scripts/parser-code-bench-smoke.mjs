@@ -22,6 +22,7 @@ const secondPartialId = "00000685-1111-4111-8111-111111111111";
 const unavailableId = "00000686-1111-4111-8111-111111111111";
 const testRunId = "00000687-1111-4111-8111-111111111111";
 const testCaseId = "00000688-1111-4111-8111-111111111111";
+const largeDatasetId = "00000689-1111-4111-8111-111111111111";
 const requestLine = "POST /health?item=1 HTTP/1.1";
 const header = "Host: example.test";
 const body = "본문 /@/ 값";
@@ -79,10 +80,11 @@ function partialParsed(value, uri, contentLength = "5") {
 }
 const unreadParsed = { parse_status: "failed", method: null, uri: null, protocol: null, query: [],
   headers: {}, body: "", warnings: ["request_line_not_recognized"], raw_source_spans: {} };
-function detail(value, id, oldParsed, newParsed, comparisonStatus = newParsed.parse_status) {
+function detail(value, id, oldParsed, newParsed, comparisonStatus = newParsed.parse_status,
+  caseName = batch.items.find(item => item.case_id === id).case_name) {
   const changedFields = Object.keys(newParsed).filter(field => JSON.stringify(oldParsed[field]) !== JSON.stringify(newParsed[field]));
   return { raw_payload: value, source_bytes: Buffer.byteLength(value),
-    source: { kind: "dataset_version", case_id: id, case_name: batch.items.find(item => item.case_id === id).case_name },
+    source: { kind: "dataset_version", case_id: id, case_name: caseName },
     results: [{ engine_version: baseline, parsed: oldParsed, valid_source_spans: true },
       { engine_version: candidate, parsed: newParsed, valid_source_spans: true, comparison_status: comparisonStatus }],
     changed_fields: changedFields,
@@ -97,17 +99,37 @@ const details = { [caseId]: detail(emptyBodyDatasetRaw, caseId, emptyBodyDataset
   [unreadId]: detail(unread, unreadId, unreadParsed, { ...unreadParsed, query_status: "unrecognized" }),
   [secondPartialId]: detail(secondPartial, secondPartialId, secondPartialParsed, secondPartialParsed),
 };
+const largeCases = Array.from({ length: 18 }, (_, index) => {
+  const number = index + 1;
+  const suffix = String(number).padStart(2, "0");
+  const id = `${String(690 + index).padStart(8, "0")}-1111-4111-8111-111111111111`;
+  const name = `일괄 비교 표본 ${suffix}`;
+  const path = `/fixture-${suffix}`;
+  const status = number === 13 || number === 16 ? "partial" : "success";
+  const length = status === "success" ? "0" : "5";
+  const original = `GET ${path} HTTP/1.1#015#12${header}#015#12Content-Length: ${length}`;
+  const oldParsed = partialParsed(original, path, length);
+  const newParsed = { ...oldParsed, query_status: "absent", body_status: status === "success" ? "absent" : "unrecognized" };
+  return { row: datasetCase(id, name, "partial", status), original, detail: detail(original, id, oldParsed, newParsed, status, name) };
+});
+const largeBatch = { dataset_version_id: largeDatasetId, engine_versions: [baseline, candidate], total: largeCases.length,
+  counts: { [baseline]: { success: 0, partial: 18, failed: 0, unavailable: 0 }, [candidate]: { success: 16, partial: 2, failed: 0, unavailable: 0 } },
+  items: largeCases.map(item => item.row) };
+const largeDetails = Object.fromEntries(largeCases.map(item => [item.row.case_id, item.detail]));
 
 const source = r5BrowserFixture() + `
 const codeBase = ${JSON.stringify(base)};
 const fixtureCandidate = ${JSON.stringify(candidateId)};
 const fixtureDataset = ${JSON.stringify(datasetId)};
+const fixtureLargeDataset = ${JSON.stringify(largeDatasetId)};
 const fixtureTest = ${JSON.stringify(testRunId)};
 const fixtureTestCase = ${JSON.stringify(testCaseId)};
 const fixtureComparison = ${JSON.stringify(comparison)};
 const fixtureEmptyBodyComparison = ${JSON.stringify(emptyBodyComparison)};
 const fixtureBatch = ${JSON.stringify(batch)};
 const fixtureDetails = ${JSON.stringify(details)};
+const fixtureLargeBatch = ${JSON.stringify(largeBatch)};
+const fixtureLargeDetails = ${JSON.stringify(largeDetails)};
 state.codeRequests = [];
 let savedCodeParser = null;
 const oldParsers = methods.parsers;
@@ -115,12 +137,14 @@ methods.parsers = async () => {
   const original = await oldParsers();
   return {...original, items: savedCodeParser ? [...original.items, savedCodeParser] : original.items};
 };
-methods.createParser = async payload => {
-  state.writes.push({name:'createParser', payload});
-  savedCodeParser = { ...payload, id: fixtureCandidate };
-  return savedCodeParser;
+methods.bundledParserCandidates = async () => {
+  state.codeRequests.push({path:'/api/v1/admin/parsers/bundled-candidates', method:'POST', cache:'no-store', payload:null});
+  savedCodeParser ||= {id:fixtureCandidate, name:'HTTP v6', engine_version:${JSON.stringify(candidate)}};
+  const catalog = await methods.parsers();
+  return {...catalog, bundled_versions:[savedCodeParser]};
 };
 export async function request(path, options = {}) {
+  if (path === '/api/v1/admin/parsers/bundled-candidates' && options.method === 'POST') return methods.bundledParserCandidates();
   const payload = options.body ? JSON.parse(options.body) : null;
   state.codeRequests.push({path, method: options.method || 'GET', cache: options.cache, payload});
   if (path === codeBase + '/code-parsers') return {items: [
@@ -129,19 +153,30 @@ export async function request(path, options = {}) {
     {engine_version:${JSON.stringify(baseline)}, name:'Generic HTTP v5', version_id:null, active:false},
     {engine_version:${JSON.stringify(candidate)}, name:'Generic HTTP v6', version_id:savedCodeParser?.id || null, active:false},
   ], active_version_id:'generic-http-v3', limits:{source_bytes:65536}};
-  if (path === codeBase + '/catalog') return {dataset_versions:[{id:fixtureDataset, dataset_name:'합성 입력', name:'검토본'}],
+  if (path === codeBase + '/catalog') return {dataset_versions:[{id:fixtureDataset, dataset_name:'합성 입력', name:'검토본'},
+    {id:fixtureLargeDataset, dataset_name:'합성 일괄 입력', name:'검토본'}],
     test_runs:[{id:fixtureTest, name:'합성 테스트'}]};
-  if (path === codeBase + '/source-preview' && payload.source.test_run_id === fixtureTest) {
-    return {items:[{case_id:fixtureTestCase, case_name:'합성 테스트 문항'}], total:1};
+  if (path === codeBase + '/code-test-runs/' + fixtureTest + '/logs') {
+    const items = [{case_id:fixtureTestCase, case_name:'합성 테스트 문항'},
+      ...fixtureLargeBatch.items.map(({case_id, case_name}) => ({case_id, case_name}))];
+    return {test_run_id:fixtureTest, items, total:items.length};
   }
   if (path === codeBase + '/compare-code/dataset' && payload.dataset_version_id === fixtureDataset) return fixtureBatch;
+  if (path === codeBase + '/compare-code/dataset' && payload.dataset_version_id === fixtureLargeDataset) return fixtureLargeBatch;
   if (path === codeBase + '/compare-code') {
     if (!payload.source) return fixtureComparison;
     if (payload.source.test_run_id === fixtureTest && payload.source.case_id === fixtureTestCase) {
       return {...fixtureEmptyBodyComparison, source:{kind:'test_run', case_id:fixtureTestCase, case_name:'합성 테스트 문항'}};
     }
+    if (payload.source.test_run_id === fixtureTest && fixtureLargeDetails[payload.source.case_id]) {
+      const detail = fixtureLargeDetails[payload.source.case_id];
+      return {...detail, source:{...detail.source, kind:'test_run'}};
+    }
     if (payload.source.dataset_version_id === fixtureDataset && fixtureDetails[payload.source.case_id]) {
       return fixtureDetails[payload.source.case_id];
+    }
+    if (payload.source.dataset_version_id === fixtureLargeDataset && fixtureLargeDetails[payload.source.case_id]) {
+      return fixtureLargeDetails[payload.source.case_id];
     }
   }
   state.unknown.push(path);
@@ -227,9 +262,19 @@ try {
   await page.setViewportSize({ width: 1366, height: 768 });
 
   const logSource = bench.getByRole("combobox", { name: "로그 출처", exact: true });
+  const logSearch = bench.getByRole("searchbox", { name: "로그 이름 검색", exact: true });
+  const testLogs = bench.getByRole("listbox", { name: "비교할 로그", exact: true });
+  const datasetLogs = bench.getByRole("listbox", { name: "비교한 로그", exact: true });
+  const previousLog = bench.getByRole("button", { name: "이전 로그", exact: true });
+  const nextLog = bench.getByRole("button", { name: "다음 로그", exact: true });
+  const waitForRaw = value => page.waitForFunction(text => document.querySelector(".parser-code-bench pre.pw-raw-source")?.textContent === text, value);
+  const assertNoPagination = async () => assert.equal(await bench.getByRole("navigation", { name: /페이지/ }).count(), 0);
   await logSource.selectOption("test");
   await bench.getByRole("combobox", { name: "테스트", exact: true }).selectOption(testRunId);
-  await bench.getByRole("combobox", { name: "비교할 로그", exact: true }).selectOption(testCaseId);
+  await testLogs.getByRole("option", { name: /합성 테스트 문항/ }).waitFor({ state: "attached" });
+  assert.equal(await testLogs.getByRole("option", { name: /일괄 비교 표본/ }).count(), largeCases.length);
+  await assertNoPagination();
+  await testLogs.selectOption(testCaseId);
   await compare.click();
   await original.waitFor();
   assert.equal(await original.textContent(), emptyBodyRaw);
@@ -237,19 +282,24 @@ try {
   const queryCells = results.getByRole("row").filter({ has: page.getByRole("rowheader", { name: /^쿼리/ }) }).getByRole("cell");
   assert.deepEqual(await bodyCells.allTextContents(), [endMarker, "본문 없음"]);
   assert.equal(await results.getByRole("button", { name: "HTTP v6 본문", exact: true }).count(), 0);
+  await logSearch.fill("표본 18");
+  assert.equal(await testLogs.getByRole("option", { name: /일괄 비교 표본/ }).count(), 1);
+  await testLogs.selectOption(largeCases.at(-1).row.case_id);
+  await compare.click();
+  await waitForRaw(largeCases.at(-1).original);
 
   await logSource.selectOption("dataset");
   const datasets = bench.getByRole("combobox", { name: "데이터셋 버전", exact: true });
   const compareDataset = bench.getByRole("button", { name: "데이터셋 전체 비교", exact: true });
   assert.ok(await compareDataset.isDisabled());
   await datasets.selectOption(datasetId);
-  assert.equal(await bench.getByRole("combobox", { name: "비교할 로그", exact: true }).count(), 0);
+  assert.equal(await testLogs.count(), 0);
   assert.equal(await page.evaluate(() => fixture.codeRequests.filter(item => item.path.endsWith("/compare-code/dataset")).length), 0);
   await compareDataset.click();
 
   const summary = bench.getByRole("region", { name: "데이터셋 비교 결과", exact: true });
   await summary.waitFor();
-  assert.match(await summary.getByRole("heading").textContent(), /5건/);
+  assert.match(await summary.getByRole("heading", { name: /데이터셋 비교 결과/ }).textContent(), /5건/);
   const status = name => summary.getByRole("button", { name, exact: true });
   const filters = [["HTTP v5 인식", 0], ["HTTP v5 미인식", 1], ["HTTP v6 인식", 1],
     ["HTTP v6 일부 인식", 2], ["HTTP v6 미인식", 1], ["HTTP v6 비교 불가", 1]];
@@ -263,11 +313,7 @@ try {
   const { nodes } = await accessibility.send("Accessibility.queryAXTree", { nodeId, role: "button" });
   assert.equal(nodes[0]?.description?.value, "2");
   await accessibility.detach();
-  const selectedLog = summary.getByRole("combobox", { name: "비교한 로그", exact: true });
-  const previousLog = status("이전 로그");
-  const nextLog = status("다음 로그");
-  const waitForRaw = value => page.waitForFunction(text => document.querySelector(".parser-code-bench pre.pw-raw-source")?.textContent === text, value);
-  assert.equal(await selectedLog.inputValue(), caseId);
+  assert.equal(await datasetLogs.inputValue(), caseId);
   await waitForRaw(emptyBodyDatasetRaw);
   assert.deepEqual(await bodyCells.allTextContents(), ["미인식", "본문 없음"]);
   assert.deepEqual(await queryCells.allTextContents(), ["쿼리 없음", "쿼리 없음"]);
@@ -275,24 +321,24 @@ try {
   await capture("03-dataset-comparison");
 
   await status("HTTP v6 인식").click();
-  assert.equal(await selectedLog.inputValue(), caseId);
+  assert.equal(await datasetLogs.inputValue(), caseId);
   assert.ok(await previousLog.isDisabled());
   assert.ok(await nextLog.isDisabled());
   await status("HTTP v6 일부 인식").focus();
   await status("HTTP v6 일부 인식").press("Enter");
   await waitForRaw(firstPartial);
   assert.deepEqual(await bodyCells.allTextContents(), ["미인식", "미인식"]);
-  assert.equal(await selectedLog.inputValue(), firstPartialId);
+  assert.equal(await datasetLogs.inputValue(), firstPartialId);
   assert.equal(await status("HTTP v6 일부 인식").getAttribute("aria-pressed"), "true");
   assert.equal(await original.locator("mark").count(), 0);
   assert.ok(await previousLog.isDisabled());
   await nextLog.click();
   await waitForRaw(secondPartial);
-  assert.equal(await selectedLog.inputValue(), secondPartialId);
+  assert.equal(await datasetLogs.inputValue(), secondPartialId);
   assert.ok(await nextLog.isDisabled());
   await previousLog.click();
   await waitForRaw(firstPartial);
-  assert.equal(await selectedLog.inputValue(), firstPartialId);
+  assert.equal(await datasetLogs.inputValue(), firstPartialId);
   await capture("04-filtered-dataset");
   await page.setViewportSize({ width: 390, height: 844 });
   await capture("05-narrow-filtered-dataset");
@@ -300,52 +346,116 @@ try {
 
   await status("HTTP v6 미인식").click();
   await waitForRaw(unread);
-  assert.equal(await selectedLog.inputValue(), unreadId);
+  assert.equal(await datasetLogs.inputValue(), unreadId);
   assert.deepEqual(await queryCells.allTextContents(), ["미인식", "미인식"]);
   await status("전체 보기").click();
-  assert.equal(await selectedLog.inputValue(), unreadId);
+  assert.equal(await datasetLogs.inputValue(), unreadId);
   assert.equal(await original.textContent(), unread);
   await status("HTTP v6 비교 불가").click();
   await results.getByRole("alert").waitFor();
-  assert.equal(await selectedLog.inputValue(), unavailableId);
+  assert.equal(await datasetLogs.inputValue(), unavailableId);
   assert.equal(await original.count(), 0);
   await status("HTTP v5 인식").click();
-  await summary.getByText("이 상태에 해당하는 로그가 없습니다.", { exact: true }).waitFor();
-  assert.equal(await selectedLog.count(), 0);
+  await bench.getByText("이 상태에 해당하는 로그가 없습니다.", { exact: true }).waitFor();
+  assert.equal(await datasetLogs.getByRole("option").count(), 0);
   assert.equal(await original.count(), 0);
   await status("전체 보기").click();
-  await selectedLog.selectOption(caseId);
+  await datasetLogs.selectOption(caseId);
   await waitForRaw(emptyBodyDatasetRaw);
+
+  await datasets.selectOption(largeDatasetId);
+  await compareDataset.click();
+  await waitForRaw(largeCases[0].original);
+  assert.equal(await datasetLogs.getByRole("option").count(), largeCases.length);
+  assert.ok(await datasetLogs.evaluate(list => list.options.length > list.size), "The full inventory uses a scrollable list");
+  await assertNoPagination();
+  await datasetLogs.selectOption(largeCases[11].row.case_id);
+  await waitForRaw(largeCases[11].original);
+  await nextLog.click();
+  await waitForRaw(largeCases[12].original);
+  await status("HTTP v6 일부 인식").click();
+  assert.equal(await datasetLogs.getByRole("option").count(), 2);
+  assert.equal(await datasetLogs.inputValue(), largeCases[12].row.case_id);
+  await nextLog.click();
+  await waitForRaw(largeCases[15].original);
+  assert.equal(await datasetLogs.inputValue(), largeCases[15].row.case_id);
+  assert.ok(await nextLog.isDisabled());
+  await status("전체 보기").click();
+  await logSearch.fill("표본 18");
+  assert.equal(await datasetLogs.getByRole("option").count(), 1);
+  await logSearch.press("Enter");
+  assert.equal(await logSearch.inputValue(), "표본 18");
+  assert.equal(await datasetLogs.getByRole("option").count(), 1);
+  await datasetLogs.selectOption(largeCases.at(-1).row.case_id);
+  await waitForRaw(largeCases.at(-1).original);
+  await status("전체 보기").click();
+  assert.equal(await logSearch.inputValue(), "");
+  assert.equal(await datasetLogs.getByRole("option").count(), largeCases.length);
+  assert.equal(await datasetLogs.inputValue(), largeCases.at(-1).row.case_id);
+  assert.ok(await nextLog.isDisabled());
+  await page.waitForFunction(() => {
+    const list = document.querySelector(".parser-log-select");
+    const row = list.selectedOptions[0]?.getBoundingClientRect();
+    const box = list.getBoundingClientRect();
+    const top = box.top + list.clientTop;
+    return list.scrollTop > 0 && row?.top >= top - 1 && row.bottom <= top + list.clientHeight + 1;
+  });
+  const largeSource = await sourcePane.boundingBox();
+  const largeResults = await results.boundingBox();
+  const largeList = await datasetLogs.boundingBox();
+  assert.ok(largeList.x + largeList.width <= largeSource.x && largeSource.x + largeSource.width <= largeResults.x,
+    "Desktop displays log list, original and parsed fields side by side");
+  const bodyCell = await bodyCells.last().boundingBox();
+  const resultsScrollport = await results.locator(".parser-code-results-content").boundingBox();
+  assert.ok(bodyCell.y + bodyCell.height <= resultsScrollport.y + resultsScrollport.height + 1,
+    "Desktop shows the body status in the initial extraction viewport");
+  await capture("06-large-unpaginated-dataset");
 
   const calls = await page.evaluate(() => fixture.codeRequests);
   assert.ok(calls.every(call => call.cache === "no-store"));
   assert.deepEqual(calls.filter(item => item.path.endsWith("/compare-code/dataset")).map(item => item.payload), [
     { dataset_version_id: datasetId, engine_versions: [baseline, candidate] },
+    { dataset_version_id: largeDatasetId, engine_versions: [baseline, candidate] },
   ]);
   const singleCalls = calls.filter(item => item.path.endsWith("/compare-code")).map(item => item.payload);
-  assert.deepEqual(singleCalls.slice(0, 2), [
+  assert.deepEqual(singleCalls.filter(call => !call.source?.dataset_version_id), [
     { engine_versions: [baseline, candidate], raw_payload: raw },
     { engine_versions: [baseline, candidate], source: { test_run_id: testRunId, case_id: testCaseId } },
+    { engine_versions: [baseline, candidate], source: { test_run_id: testRunId, case_id: largeCases.at(-1).row.case_id } },
   ]);
-  const datasetDetailCalls = singleCalls.slice(2);
+  const datasetDetailCalls = singleCalls.filter(call => call.source?.dataset_version_id === datasetId);
   assert.deepEqual(new Set(datasetDetailCalls.map(call => call.source.case_id)), new Set(Object.keys(details)));
   for (const call of datasetDetailCalls) assert.deepEqual(call, {
     engine_versions: [baseline, candidate], source: { dataset_version_id: datasetId, case_id: call.source.case_id },
   });
-  assert.deepEqual(calls.filter(item => item.path.endsWith("/source-preview")).map(item => item.payload.source), [{ test_run_id: testRunId }]);
+  const largeDetailCalls = new Set(singleCalls.filter(call => call.source?.dataset_version_id === largeDatasetId).map(call => call.source.case_id));
+  for (const index of [0, 11, 12, 15, 17]) assert.ok(largeDetailCalls.has(largeCases[index].row.case_id));
+  assert.ok(largeDetailCalls.size < largeCases.length, "Raw logs load only after selection");
+  assert.deepEqual(calls.filter(item => item.path.endsWith("/logs")), [
+    { path: `${base}/code-test-runs/${testRunId}/logs`, method: "GET", cache: "no-store", payload: null },
+  ]);
+  assert.equal(calls.filter(item => item.path.endsWith("/source-preview")).length, 0);
 
   await results.getByRole("button", { name: "HTTP v6로 테스트", exact: true }).click();
   await page.waitForURL(`**/#evaluate/tests/new?candidate_parser_version_id=${candidateId}`);
   const parser = page.getByRole("combobox", { name: "파서 버전", exact: true });
   await parser.waitFor();
   assert.equal(await parser.inputValue(), candidateId);
-  assert.deepEqual(await page.evaluate(() => fixture.writes), [{ name: "createParser", payload: {
-    name: "Generic HTTP v6", engine_version: candidate, parent_id: "generic-http-v3",
-  } }]);
+  assert.deepEqual(await page.evaluate(() => fixture.writes), []);
+  assert.deepEqual(await page.evaluate(() => fixture.unknown), []);
+  await capture("07-test-candidate");
+  await page.goto("https://fixture.invalid/?fresh-catalog=1#evaluate/tests/new");
+  const directParser = page.getByRole("combobox", { name: "파서 버전", exact: true });
+  await directParser.getByRole("option", { name: /HTTP v6/ }).waitFor({ state: "attached" });
+  assert.notEqual(await directParser.inputValue(), candidateId, "Loading versions must not switch the selection");
+  await directParser.selectOption(candidateId);
+  assert.equal(await directParser.inputValue(), candidateId);
+  assert.equal(await page.evaluate(() => fixture.codeRequests.filter(call => call.path.endsWith("/bundled-candidates") && call.method === "POST").length), 1);
+  assert.deepEqual(await page.evaluate(() => fixture.writes), []);
   assert.deepEqual(await page.evaluate(() => fixture.unknown), []);
   assert.deepEqual(pageErrors, []);
   assert.deepEqual(external, []);
-  await capture("06-test-candidate");
+  await capture("08-direct-test-candidate");
   const report = { status: "passed", output, screenshots, pageErrors, external };
   writeFileSync(join(output, "report.json"), JSON.stringify(report, null, 2));
   console.log(JSON.stringify(report));

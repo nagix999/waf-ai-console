@@ -13,6 +13,13 @@ export function defaultCandidate(agents, prompts, schemas) {
     prompt_policy_version_id: prompts.active_version_id || "", input_schema_version_id: schemas.active_version_id || "" };
 }
 
+export function candidateParserLabel(version) {
+  const name = version.name || version.engine_version;
+  const httpVersion = /^generic-http-(v[0-9]+)$/.exec(version.engine_version)?.[1];
+  const label = httpVersion ? `HTTP ${httpVersion}` : "";
+  return label && !name.toLowerCase().includes(label.toLowerCase()) ? `${name} (${label})` : name;
+}
+
 export function candidateIssue(catalog, value) {
   if (!catalog || !value) return "실행 구성을 불러오는 중입니다.";
   const profiles = catalog.agents.profiles;

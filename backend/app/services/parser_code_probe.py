@@ -67,9 +67,29 @@ def _dataset_source(db, crypto, source, actor):
     return event.get("payload"), {"kind": "dataset_version", "case_id": source.case_id, "case_name": row.case_name}
 
 
+def _named_test_sources(db, identifier):
+    run, query = workbench._test_source_query(db, identifier)
+    return run.id, query.add_columns(func.substr(TestRunItem.case_name, 1, 240).label("case_name"))
+
+
+def test_logs(db, identifier, actor):
+    """List selectable test inputs without loading their encrypted payloads."""
+    run_id, query = _named_test_sources(db, identifier)
+    rows = db.execute(query.limit(MAX_TEST_ITEMS + 1)).all()
+    if len(rows) > MAX_TEST_ITEMS:
+        raise ParserVersionError("parser_test_run_too_large", 413)
+    if any(not row.analysis_id for row in rows):
+        raise ParserVersionError("parser_source_membership_changed")
+    items = [{"case_id": row.analysis_id, "case_name": row.case_name} for row in rows]
+    # A concurrent run update must not prevent committing the read audit.
+    db.rollback()
+    audit(db, actor, "list_code_parser_test_logs", run_id, "test_run")
+    return {"test_run_id": run_id, "total": len(items), "items": items}
+
+
 def _test_source(db, crypto, source, actor):
-    _, query = workbench._test_source_query(db, source.test_run_id)
-    selected = db.execute(query.add_columns(func.substr(TestRunItem.case_name, 1, 240).label("case_name"))
+    _, query = _named_test_sources(db, source.test_run_id)
+    selected = db.execute(query
         .where(query.selected_columns.analysis_id == source.case_id).limit(1)).one_or_none()
     if selected is None:
         raise ParserVersionError("parser_source_membership_changed")

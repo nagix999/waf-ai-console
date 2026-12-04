@@ -41,6 +41,7 @@ export const api = {
   createSignatureExplanation: payload => request("/api/v1/admin/signature-explanations", { method: "POST", body: JSON.stringify(payload), cache: "no-store" }),
   matchSignatureExplanation: (payload, options = {}) => request("/api/v1/admin/signature-explanations/match", { ...options, method: "POST", body: JSON.stringify(payload), cache: "no-store" }),
   parsers: (options = {}) => request("/api/v1/admin/parsers", { ...options, cache: "no-store" }),
+  bundledParserCandidates: (options = {}) => request("/api/v1/admin/parsers/bundled-candidates", { ...options, method: "POST", cache: "no-store" }),
   parser: (id, options = {}) => request(`/api/v1/admin/parsers/${encodeURIComponent(id)}`, { ...options, cache: "no-store" }),
   createParser: payload => request("/api/v1/admin/parsers", { method: "POST", body: JSON.stringify(payload), cache: "no-store" }),
   compareParsers: payload => request("/api/v1/admin/parsers/comparisons", { method: "POST", body: JSON.stringify(payload), cache: "no-store" }),

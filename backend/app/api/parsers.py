@@ -14,7 +14,7 @@ from ..parser_schemas import (BundledParserEngine, ParserComparisonCreate, Parse
 from ..security import Principal, require_scope
 from ..services.parser_jobs import enqueue_suggestion
 from ..services.parser_management import audit, compare, job_detail, job_summary, review_comparison
-from ..services.parser_versions import (ParserVersionError, create_version, ensure_parser_state,
+from ..services.parser_versions import (ParserVersionError, create_version, ensure_bundled_candidates, ensure_parser_state,
                                         get_version, version_detail, version_summary)
 
 router = APIRouter(prefix="/admin/parsers", tags=["parsers"])
@@ -37,21 +37,42 @@ def errors(db):
         raise HTTPException(409, "parser_stored_data_invalid") from None
 
 
+def _version_catalog(db, actor, bundled=()):
+    state = ensure_parser_state(db)
+    recent_limit = 200
+    rows = db.scalars(select(ParserVersion).order_by(ParserVersion.created_at.desc(), ParserVersion.id).limit(recent_limit)).all()
+    rows_by_id = {row.id: row for row in rows}
+    for row in bundled:
+        rows_by_id.setdefault(row.id, row)
+    active = get_version(db, state.active_version_id, ensure_state=False)
+    total = db.scalar(select(func.count()).select_from(ParserVersion)) or 0
+    audit(db, actor, "list_parser_versions", "all", "parser_version")
+    return {"items": [version_summary(row) for row in rows_by_id.values()], "active_version_id": state.active_version_id,
+        "active_version": version_summary(active), "total": total, "recent_limit": recent_limit, "limited": total > len(rows_by_id),
+        "revision": state.revision,
+        "engines": list(get_args(BundledParserEngine)),
+        "option_schema": ParserOptions.model_json_schema(),
+        "limits": {"comparison_cases": 100, "suggestion_cases": 20, "source_bytes": 65536, "total_source_bytes": 524288},
+        "activation_requires_production_review": True}
+
+
 @router.get("")
-def list_versions(request: Request, db: DbSession, principal: Admin):
+def list_versions(db: DbSession, principal: Admin):
     with errors(db):
-        state = ensure_parser_state(db)
-        rows = db.scalars(select(ParserVersion).order_by(ParserVersion.created_at.desc(), ParserVersion.id).limit(200)).all()
-        active = get_version(db, state.active_version_id)
-        total = db.scalar(select(func.count()).select_from(ParserVersion)) or 0
-        result = {"items": [version_summary(row) for row in rows], "active_version_id": state.active_version_id,
-            "active_version": version_summary(active), "total": total, "recent_limit": 200, "limited": total > len(rows),
-            "revision": state.revision,
-            "engines": list(get_args(BundledParserEngine)),
-            "option_schema": ParserOptions.model_json_schema(),
-            "limits": {"comparison_cases": 100, "suggestion_cases": 20, "source_bytes": 65536, "total_source_bytes": 524288},
-            "activation_requires_production_review": True}
-        audit(db, principal.username or "unknown", "list_parser_versions", "all", "parser_version")
+        result = _version_catalog(db, principal.username or "unknown")
+        db.commit()
+        return result
+
+
+@router.post("/bundled-candidates")
+def bundled_candidates(request: Request, db: DbSession, principal: Admin):
+    with errors(db):
+        actor = principal.username or "unknown"
+        versions, created = ensure_bundled_candidates(db, request.app.state.crypto, actor=actor)
+        for identifier in created:
+            audit(db, actor, "create_parser_version", identifier, "parser_version")
+        result = _version_catalog(db, actor, versions)
+        result["bundled_versions"] = [version_summary(row) for row in versions]
         db.commit()
         return result
 

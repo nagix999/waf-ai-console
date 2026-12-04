@@ -179,12 +179,17 @@ test("code bench inputs use only authenticated no-store requests", async () => {
     await parserWorkbenchApi.compareCode(payload);
     const batch = { dataset_version_id: id, engine_versions: payload.engine_versions };
     await parserWorkbenchApi.compareCodeDataset(batch);
+    const signal = new AbortController().signal;
+    await parserWorkbenchApi.codeTestLogs(id, { signal });
     assert.equal(calls[0].url, "/api/v1/admin/parser-workbench/code-parsers");
     assert.equal(calls[1].url, "/api/v1/admin/parser-workbench/compare-code");
     assert.deepEqual(JSON.parse(calls[1].options.body), payload);
     assert.equal(calls[2].url, "/api/v1/admin/parser-workbench/compare-code/dataset");
     assert.equal(calls[2].options.method, "POST");
     assert.deepEqual(JSON.parse(calls[2].options.body), batch);
+    assert.equal(calls[3].url, `/api/v1/admin/parser-workbench/code-test-runs/${id}/logs`);
+    assert.equal(calls[3].options.method ?? "GET", "GET");
+    assert.equal(calls[3].options.signal, signal);
     assert.ok(calls.every(call => call.options.credentials === "include" && call.options.cache === "no-store"));
   } finally { globalThis.fetch = previous; }
 });

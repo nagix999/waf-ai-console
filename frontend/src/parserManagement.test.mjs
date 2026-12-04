@@ -7,7 +7,7 @@ import { buildSync } from "esbuild";
 import { createElement } from "react";
 import { renderToStaticMarkup } from "react-dom/server";
 import { BASELINE_PARSER_ID, PROTOCOL_PARSER_ENGINE, defaultParserOptions, parserCatalogVersions, parserDraft, parserDraftPayload, parserSourcePayload, parserSuggestionDraft, safeParserOptions, parserJobFinished, parserWorkbenchBaseline } from "./parserManagement.js";
-import { candidateIssue, defaultCandidate } from "./candidateConfiguration.js";
+import { candidateIssue, candidateParserLabel, defaultCandidate } from "./candidateConfiguration.js";
 import { api } from "./api.js";
 import { readAppHash, writeAppHash } from "./appRoutes.js";
 import { consoleDestination, consoleLocation } from "./consoleNavigation.js";
@@ -143,7 +143,19 @@ test("parser API requests are admin-only paths, noncached and do not offer activ
     assert.ok(!calls.some(call => call.url.includes("analysis_ids") || call.url.includes("activate")));
     assert.deepEqual(JSON.parse(calls.at(-1).options.body), { confirmed: true });
     assert.equal(calls[5].url, "/api/v1/admin/parsers/jobs?limit=5&offset=15");
+    const controller = new AbortController();
+    await api.bundledParserCandidates({ signal: controller.signal });
+    assert.equal(calls.at(-1).url, "/api/v1/admin/parsers/bundled-candidates");
+    assert.equal(calls.at(-1).options.method, "POST");
+    assert.equal(calls.at(-1).options.signal, controller.signal);
+    assert.equal(calls.at(-1).options.cache, "no-store");
   } finally { globalThis.fetch = previous; }
+});
+test("test parser names show the bundled version without duplicating it", () => {
+  const v6 = { engine_version: "generic-http-v6" };
+  assert.equal(candidateParserLabel({ ...v6, name: "Generic HTTP v6" }), "Generic HTTP v6");
+  assert.equal(candidateParserLabel({ ...v6, name: "Reviewed parser" }), "Reviewed parser (HTTP v6)");
+  assert.equal(candidateParserLabel({ engine_version: "http-capture-v2", name: "Vendor parser" }), "Vendor parser");
 });
 test("parser management initial view does not invent a current version or expose mutating activation", () => {
   const Page = load("./LegacyParserManagement.jsx"); const html = renderToStaticMarkup(createElement(Page));

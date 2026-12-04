@@ -1,14 +1,13 @@
-import { useEffect, useMemo, useRef, useState } from "react";
+import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { api as adminApi } from "./api.js";
 import { useConsolePreferences } from "./consolePreferences.jsx";
 import NavigationAction from "./NavigationAction.jsx";
-import Pagination from "./Pagination.jsx";
 import ParserJsonInspector from "./ParserJsonInspector.jsx";
-import ParserDatasetBatch, { codeParserLabel as engineLabel, PARSER_CODE_STATES as STATUSES, parserDatasetSelection } from "./ParserDatasetBatch.jsx";
+import ParserDatasetBatch, { ParserLogList, codeParserLabel as engineLabel, PARSER_CODE_STATES as STATUSES,
+  filterParserLogs, parserDatasetLogs, preferredParserLog } from "./ParserDatasetBatch.jsx";
 import ParserSourceViewer from "./ParserSourceViewer.jsx";
 import { parserWorkbenchApi as api } from "./parserWorkbenchApi.js";
 import { parserFieldValue } from "./parserWorkbench.js";
-import { BASELINE_PARSER_ID } from "./parserManagement.js";
 import "./parserManagement.css";
 import "./parserCodeBench.css";
 
@@ -23,6 +22,8 @@ const MESSAGES = {
   parser_workbench_data_unreadable: ["저장된 원문을 읽지 못했습니다.", "The stored source could not be read."],
   parser_dataset_version_unavailable: ["데이터셋 버전을 다시 선택하세요.", "Choose the dataset version again."],
   parser_dataset_version_not_found: ["선택한 데이터셋 버전을 찾을 수 없습니다.", "The selected dataset version could not be found."],
+  parser_test_run_not_found: ["선택한 테스트를 찾을 수 없습니다.", "The selected test run could not be found."],
+  parser_test_run_too_large: ["이 테스트의 로그 수가 비교 목록 한도를 넘었습니다.", "This test run exceeds the log list limit."],
   parser_source_invalid: ["원문을 텍스트로 읽지 못했습니다.", "The source could not be read as text."],
   parser_code_input_invalid: ["원문과 비교할 파서를 확인하세요.", "Check the source and selected parsers."],
 };
@@ -37,8 +38,6 @@ const WARNINGS = {
   capture_inspection_limit: ["헤더 인식 한도에 도달했습니다.", "The header inspection limit was reached."],
 };
 const LINE_ENDINGS = { escaped_crlf: "\\r\\n", escaped_lf: "\\n", octal_crlf: "#015#12 / #015#012", slash_at_slash: "/@/" };
-const pageSize = 12;
-const maxLogPageOffset = Math.floor(100000 / pageSize) * pageSize;
 
 function fieldText(parsed, field) {
   const value = parserFieldValue(parsed, field);
@@ -111,12 +110,14 @@ function Comparison({ data, selected, onSelect, w }) {
 }
 
 export default function ParserCodeBench({ onReview }) {
-  const { locale } = useConsolePreferences(), w = (ko, en) => locale === "en" ? en : ko;
+  const { locale } = useConsolePreferences();
+  const w = useCallback((ko, en) => locale === "en" ? en : ko, [locale]);
   const [catalog, setCatalog] = useState(null), [catalogError, setCatalogError] = useState(false), [attempt, setAttempt] = useState(0);
   const [base, setBase] = useState("generic-http-v5"), [candidate, setCandidate] = useState("generic-http-v6");
   const [kind, setKind] = useState("manual"), [raw, setRaw] = useState(""), [sourceId, setSourceId] = useState("");
-  const [sources, setSources] = useState(null), [logs, setLogs] = useState(null), [offset, setOffset] = useState(0), [caseId, setCaseId] = useState("");
-  const [sourceError, setSourceError] = useState(false), [sourceAttempt, setSourceAttempt] = useState(0);
+  const [sources, setSources] = useState(null), [logs, setLogs] = useState(null), [caseId, setCaseId] = useState("");
+  const [logSearch, setLogSearch] = useState("");
+  const [sourceError, setSourceError] = useState(""), [sourceAttempt, setSourceAttempt] = useState(0);
   const [result, setResult] = useState(null), [selected, setSelected] = useState(null), [jump, setJump] = useState(0);
   const [batch, setBatch] = useState(null), [batchFilter, setBatchFilter] = useState(null), [batchCaseId, setBatchCaseId] = useState("");
   const [detail, setDetail] = useState(null), [detailAttempt, setDetailAttempt] = useState(0);
@@ -127,8 +128,9 @@ export default function ParserCodeBench({ onReview }) {
   const bytes = new TextEncoder().encode(raw).length;
   const changing = busy || registering;
   const datasetMode = kind === "dataset";
-  const batchSelection = useMemo(() => parserDatasetSelection(batch, batchFilter, batchCaseId), [batch, batchFilter, batchCaseId]);
-  const batchCase = batchSelection.current;
+  const batchLogs = useMemo(() => parserDatasetLogs(batch, batchFilter, logSearch), [batch, batchFilter, logSearch]);
+  const testLogs = useMemo(() => filterParserLogs(logs?.items ?? [], logSearch), [logs, logSearch]);
+  const batchCase = preferredParserLog(batchLogs, batchCaseId);
   const batchCaseError = batchCase?.error_code;
   const detailCaseId = batchCaseError ? null : batchCase?.case_id;
   const detailKey = batch && detailCaseId ? `${detailCaseId}:${detailAttempt}` : null;
@@ -147,20 +149,22 @@ export default function ParserCodeBench({ onReview }) {
   useEffect(() => {
     if (kind === "manual" || sources) return;
     const controller = new AbortController();
-    setSourceError(false);
+    setSourceError("");
     api.catalog({ signal: controller.signal }).then(value => { if (!controller.signal.aborted) setSources(value); })
-      .catch(() => { if (!controller.signal.aborted) setSourceError(true); });
+      .catch(() => { if (!controller.signal.aborted) setSourceError("catalog_unavailable"); });
     return () => controller.abort();
   }, [kind, sources, sourceAttempt]);
   useEffect(() => {
     if (kind !== "test" || !sourceId) return;
     const controller = new AbortController();
-    setLogs(null); setSourceError(false);
-    api.sourcePreview({ source: { test_run_id: sourceId }, max_cases: 2, limit: pageSize, offset }, { signal: controller.signal })
-      .then(value => { if (!controller.signal.aborted) setLogs(value); })
-      .catch(() => { if (!controller.signal.aborted) setSourceError(true); });
+    setLogs(null); setSourceError("");
+    api.codeTestLogs(sourceId, { signal: controller.signal }).then(value => {
+      if (!controller.signal.aborted) setLogs(value);
+    }).catch(requestError => {
+      if (!controller.signal.aborted) setSourceError(requestError.message || "catalog_unavailable");
+    });
     return () => controller.abort();
-  }, [kind, sourceId, offset, sourceAttempt]);
+  }, [kind, sourceId, sourceAttempt]);
   useEffect(() => {
     if (!detailKey) return;
     const controller = new AbortController();
@@ -178,16 +182,27 @@ export default function ParserCodeBench({ onReview }) {
   function clearResult() {
     setResult(null); setBatch(null); setBatchFilter(null); setBatchCaseId(""); setDetail(null); setSelected(null); setError("");
   }
-  function changeSource(id) { clearResult(); setSourceId(id); setCaseId(""); setOffset(0); setLogs(null); setSourceError(false); }
+  function changeSource(id) { clearResult(); setSourceId(id); setCaseId(""); setLogSearch(""); setLogs(null); setSourceError(""); }
   function selectBatchCase(id) {
     if (id !== batchCase?.case_id) setSelected(null);
     setBatchCaseId(id);
   }
-  function filterBatch(filter) {
-    const current = parserDatasetSelection(batch, filter, batchCase?.case_id || batchCaseId).current;
+  function updateBatchSelection(filter, search) {
+    const current = preferredParserLog(parserDatasetLogs(batch, filter, search), batchCase?.case_id || batchCaseId);
     if (current) selectBatchCase(current.case_id);
     else setSelected(null);
+  }
+  function filterBatch(filter) {
+    const search = filter ? logSearch : "";
+    updateBatchSelection(filter, search);
+    setLogSearch(search);
     setBatchFilter(filter);
+  }
+  function selectTestCase(id) { clearResult(); setCaseId(id); }
+  function searchLogs(search) {
+    if (batch) updateBatchSelection(batchFilter, search);
+    else if (caseId && !filterParserLogs(logs?.items ?? [], search).some(row => row.case_id === caseId)) selectTestCase("");
+    setLogSearch(search);
   }
   async function compare(event) {
     event.preventDefault();
@@ -197,6 +212,7 @@ export default function ParserCodeBench({ onReview }) {
     try {
       const engine_versions = [base, candidate];
       if (datasetMode) {
+        setLogSearch("");
         const response = await api.compareCodeDataset({ dataset_version_id: sourceId, engine_versions }, { signal: controller.signal });
         if (!controller.signal.aborted) setBatch(response);
       } else {
@@ -215,9 +231,9 @@ export default function ParserCodeBench({ onReview }) {
     setRegistering(true); setError("");
     try {
       const chosen = engineOptions.find(row => row.engine_version === candidate);
-      const versionId = chosen.version_id || (candidate === BASELINE_PARSER_ID ? BASELINE_PARSER_ID : (await adminApi.createParser({
-        name: chosen.name || `Generic ${engineLabel(candidate)}`, engine_version: candidate, parent_id: BASELINE_PARSER_ID,
-      })).id);
+      const versionId = chosen.version_id ?? (await adminApi.bundledParserCandidates()).bundled_versions
+        .find(row => row.engine_version === candidate)?.id;
+      if (!versionId) throw new Error("parser_version_unavailable");
       if (active.current) window.location.hash = `#evaluate/tests/new?candidate_parser_version_id=${encodeURIComponent(versionId)}`;
     } catch (requestError) {
       if (active.current) {
@@ -239,6 +255,7 @@ export default function ParserCodeBench({ onReview }) {
   const detailError = batchCaseError || currentDetail?.error;
   const highlights = selected ? fieldSpans(comparison?.results.find(row => row.engine_version === selected.engine), selected.field) : [];
   const shownRaw = comparison?.raw_payload;
+  const hasLogs = Boolean(batch || (kind === "test" && sourceId));
   let sourcePlaceholder = w("로그를 고르고 파싱 비교를 실행하면 원문이 표시됩니다.", "Choose a log and run the comparison to see its source.");
   if (datasetMode) {
     sourcePlaceholder = w("버전을 선택하면 데이터셋의 모든 로그를 비교할 수 있습니다.", "Select a version to compare every log in the dataset.");
@@ -274,23 +291,25 @@ export default function ParserCodeBench({ onReview }) {
       </div>
       {catalogError && <p role="alert" className="error">{w("파서 목록을 불러오지 못했습니다.", "Could not load the parser list.")} <button type="button" className="text-button" onClick={() => setAttempt(value => value + 1)}>{w("다시 조회", "Retry")}</button></p>}
       {!catalog && !catalogError && <p role="status">{w("파서 목록을 불러오는 중…", "Loading parsers…")}</p>}
-      {sourceError && <p role="alert" className="error">{w("로그 목록을 읽지 못했습니다.", "Could not load the logs.")} <button type="button" className="text-button" onClick={() => setSourceAttempt(value => value + 1)}>{w("다시 조회", "Retry")}</button></p>}
+      {sourceError && <p role="alert" className="error">{w(...(MESSAGES[sourceError] || ["로그 목록을 읽지 못했습니다.", "Could not load the logs."]))} <button type="button" className="text-button" onClick={() => setSourceAttempt(value => value + 1)}>{w("다시 조회", "Retry")}</button></p>}
       {error && <p role="alert" className="error">{error}</p>}
-      {batch && <ParserDatasetBatch batch={batch} filter={batchFilter} selection={batchSelection} disabled={registering} w={w}
-        onFilter={filterBatch} onSelect={selectBatchCase} />}
-      <div className="parser-code-grid">
+      {batch && <ParserDatasetBatch batch={batch} filter={batchFilter} searching={Boolean(logSearch.trim())}
+        disabled={registering} w={w} onFilter={filterBatch} />}
+      <div className="parser-code-grid" data-has-logs={hasLogs}>
+        {batch && <ParserLogList rows={batchLogs} caseId={batchCase?.case_id || ""} search={logSearch} onSearch={searchLogs}
+          onSelect={selectBatchCase} filter={batchFilter} statusEngine={batchFilter?.engine || batch.engine_versions.at(-1)} disabled={registering} w={w} />}
+        {kind === "test" && sourceId && (logs ? <ParserLogList rows={testLogs} caseId={caseId} search={logSearch}
+          onSearch={searchLogs} onSelect={selectTestCase} disabled={changing} w={w} /> : <section className="parser-code-pane parser-log-list" aria-label={w("로그 목록", "Log list")}>
+          <header className="parser-code-pane-head"><h2>{w("로그 목록", "Log list")}</h2></header>
+          <p className="parser-code-empty" role={sourceError ? undefined : "status"}>
+            {sourceError ? w("표시할 로그가 없습니다.", "No logs to show.") : w("로그 목록을 불러오는 중…", "Loading logs…")}</p>
+        </section>)}
         <section className="parser-code-pane" aria-label={w("원문 입력", "Log input")}>
           <div className="parser-code-pane-head"><h2>{w("로그 원문", "Raw log")}</h2>
             {result && kind === "manual" && <button type="button" className="text-button" disabled={changing} onClick={() => { clearResult(); requestAnimationFrame(() => rawInput.current?.focus()); }}>{w("입력 수정", "Edit input")}</button>}</div>
           <div className="parser-code-pane-content">
-            {kind === "test" && sourceId && !logs && !sourceError && <p role="status">{w("로그 목록을 불러오는 중…", "Loading logs…")}</p>}
-            {kind === "test" && logs && <><label>{w("비교할 로그", "Log to compare")}<select value={caseId} disabled={changing} onChange={event => { clearResult(); setCaseId(event.target.value); }}>
-              <option value="">{w("로그를 선택하세요", "Choose a log")}</option>
-              {logs.items.map(item => <option key={item.case_id} value={item.case_id}>{item.case_name}</option>)}
-            </select></label>{logs.total > pageSize && <Pagination total={Math.min(logs.total, maxLogPageOffset + pageSize)} limit={pageSize} offset={offset}
-              onOffsetChange={value => { clearResult(); setCaseId(""); setOffset(value); }} disabled={changing} label={w("로그 목록 페이지", "Log list pages")} />}</>}
             {typeof shownRaw === "string" ? <ParserSourceViewer value={shownRaw} label={w("비교한 로그 원문", "Original log")}
-              highlighted={highlights} jumpKey={jump} resetKey={batchCase?.case_id} searchable /> : kind === "manual" ? <><textarea ref={rawInput} rows={10} value={raw} disabled={changing} spellCheck={false}
+              highlighted={highlights} jumpKey={jump} resetKey={batchCase?.case_id || caseId} searchable /> : kind === "manual" ? <><textarea ref={rawInput} rows={10} value={raw} disabled={changing} spellCheck={false}
               aria-label={w("로그 원문", "Raw log")} aria-describedby="parser-code-size" placeholder={w("HTTP 요청이나 WAF 수집 문자열을 붙여 넣으세요.", "Paste an HTTP request or WAF capture.")}
               onChange={event => { clearResult(); setRaw(event.target.value); }} />
               <small id="parser-code-size" className={bytes > limit ? "error" : "ux-muted"}>{bytes.toLocaleString()} / {limit.toLocaleString()} B</small></>
@@ -300,7 +319,8 @@ export default function ParserCodeBench({ onReview }) {
         <section className="parser-code-pane" aria-label={w("파싱 비교 결과", "Parsing comparison results")}>
           <div className="parser-code-pane-head"><h2>{w("추출 결과", "Extracted fields")}</h2>
             {hasComparison && <button type="button" className="secondary" disabled={changing} onClick={openTest}>{registering ? w("버전 준비 중…", "Preparing version…") : w(`${engineLabel(candidate)}로 테스트`, `Test with ${engineLabel(candidate)}`)}</button>}</div>
-          {comparison ? <Comparison data={comparison} selected={selected} onSelect={(field, engine) => { setSelected({ field, engine }); setJump(value => value + 1); }} w={w} />
+          {comparison ? <div className="parser-code-results-content"><Comparison data={comparison} selected={selected}
+            onSelect={(field, engine) => { setSelected({ field, engine }); setJump(value => value + 1); }} w={w} /></div>
             : detailError ? <div role="alert" className="parser-code-empty"><span>{w(...(MESSAGES[detailError] || ["선택한 로그의 비교 결과를 읽지 못했습니다.", "Could not read the comparison for this log."]))}</span>
               {!batchCaseError && <button type="button" className="text-button" onClick={() => setDetailAttempt(value => value + 1)}>{w("다시 조회", "Retry")}</button>}</div>
               : <p className="parser-code-empty" role={busy || detailLoading ? "status" : undefined}>{comparisonPlaceholder}</p>}

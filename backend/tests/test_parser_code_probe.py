@@ -3,16 +3,19 @@ import json
 
 from sqlalchemy import func, select
 
-from app.models import AccessAudit, ParserJob, ParserWorkbench, ParserWorkbenchJob, ValidationDatasetItem, ValidationDatasetVersion
+from app.models import AccessAudit, Analysis, ParserJob, ParserWorkbench, ParserWorkbenchJob, ValidationDatasetItem, ValidationDatasetVersion
+from app.schemas import AnalysisInput
+from app.services.analysis import enqueue_analysis
 from app.services import parser_code_probe
 from app.services.parser_code_probe import MAX_REQUEST_BYTES, MAX_SOURCE_BYTES
 from test_parser_workbench import PREFIX, login
 from test_parser_workbench_dataset_references import _dataset
-from test_test_runs import direct
+from test_test_runs import direct, upload
 
 COMPARE = PREFIX + "/compare-code"
 DATASET_COMPARE = COMPARE + "/dataset"
 CATALOG = PREFIX + "/code-parsers"
+TEST_LOGS = PREFIX + "/code-test-runs/{}/logs"
 V3 = "generic-http-v3"
 V5 = "generic-http-v5"
 V6 = "generic-http-v6"
@@ -279,3 +282,62 @@ def test_test_run_comparison_uses_selected_analysis_in_its_current_cohort(client
     assert response.json()["source"] == {"kind": "test_run", "case_id": case_id, "case_name": "Synthetic HTTP source"}
     response = client.post(COMPARE, json={"engine_versions": [V3], "source": {**source, "test_run_id": second["id"]}})
     assert response.status_code == 409 and response.json()["detail"] == "parser_source_membership_changed"
+
+
+def test_code_test_logs_returns_all_current_accepted_cases_without_decrypting_payloads(
+        client, event_payload, service_headers, monkeypatch):
+    missing = TEST_LOGS.format("synthetic-missing")
+    for headers, status in (({}, 401), (service_headers, 403)):
+        denied = client.get(missing, headers=headers)
+        assert denied.status_code == status and denied.headers["cache-control"] == "no-store"
+    login(client)
+    response = client.get(missing)
+    assert response.status_code == 404 and response.json() == {"detail": "parser_test_run_not_found"}
+
+    raw = "GET /synthetic-private-capture HTTP/1.1\r\nHost: example.invalid\r\n\r\n"
+    events = [{**event_payload, "event_id": f"case-{index}", "payload": raw, "case_name": f"합성 로그 {index}",
+               "expected_verdict": "false_positive"} for index in range(16)]
+    del events[3]["case_name"]
+    rejected = {**event_payload, "event_id": "case-rejected", "src_port": "invalid", "case_name": "합성 거절"}
+    run = upload(client, [*events[:5], events[0], rejected, *events[5:]])
+    assert (run["accepted"], run["duplicates"], run["rejected"]) == (16, 1, 1)
+    expected = [{"case_id": item["analysis_id"], "case_name": item["case_name"]}
+                for item in run["items"] if item["ingest_status"] == "accepted"]
+    previous = expected[0]["case_id"]
+    crypto = client.app.state.crypto
+    with client.app.state.session_factory() as db:
+        child, _ = enqueue_analysis(db, crypto, "synthetic-parser-retry",
+            AnalysisInput.model_validate({**event_payload, "payload": raw}), analysis_purpose="test")
+        child.retry_of_analysis_id = previous
+        db.commit()
+        retry_id = child.id
+    expected[0]["case_id"] = retry_id
+
+    def unexpected_decryption(_ciphertext):
+        raise AssertionError("listing test cases must not decrypt payloads")
+
+    path = TEST_LOGS.format(run["id"])
+    with monkeypatch.context() as patch:
+        patch.setattr(crypto, "decrypt_text", unexpected_decryption)
+        response = client.get(path)
+    assert response.status_code == 200 and response.headers["cache-control"] == "no-store"
+    assert response.json() == {"test_run_id": run["id"], "total": 16, "items": expected}
+    assert expected[3]["case_name"] is None
+    assert "synthetic-private-capture" not in response.text
+    assert "false_positive" not in response.text
+    with client.app.state.session_factory() as db:
+        entry = db.scalars(select(AccessAudit).where(AccessAudit.action == "list_code_parser_test_logs")).one()
+        assert (entry.resource_id, entry.resource_type, entry.actor_kind) == (run["id"], "test_run", "admin_session")
+
+    for case_id, status in ((previous, 409), (retry_id, 200)):
+        compared = client.post(COMPARE, json={"engine_versions": [V6],
+            "source": {"test_run_id": run["id"], "case_id": case_id}})
+        assert compared.status_code == status, compared.text
+
+
+def test_code_test_logs_does_not_silently_truncate_an_over_limit_test(client, event_payload, monkeypatch):
+    login(client)
+    run = upload(client, [event_payload, {**event_payload, "event_id": "other-case"}])
+    monkeypatch.setattr(parser_code_probe, "MAX_TEST_ITEMS", 1)
+    response = client.get(TEST_LOGS.format(run["id"]))
+    assert response.status_code == 413 and response.json() == {"detail": "parser_test_run_too_large"}

@@ -266,6 +266,14 @@ def code_parsers(db: DbSession, principal: Admin):
         return result
 
 
+@router.get("/code-test-runs/{identifier}/logs")
+def code_test_logs(identifier: str, db: DbSession, principal: Admin):
+    with errors(db):
+        result = code_probe.test_logs(db, identifier, _actor(principal))
+        db.commit()
+        return result
+
+
 @router.post("/compare-code")
 def compare_code(request: Request, db: DbSession, principal: Admin,
                  payload: Annotated[CodeComparison, Depends(_code_comparison_input)]):
