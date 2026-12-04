@@ -143,6 +143,13 @@ test("a saved parser opens a new official Test with only the candidate UUID", ()
   assert.equal(readAppHash(`#configure/parsers?candidate_parser_version_id=${id}`), null);
 });
 
+test("the pinned HTTP v3 baseline can be tested from a parser comparison", () => {
+  const hash = "#evaluate/tests/new?candidate_parser_version_id=generic-http-v3";
+  assert.equal(writeAppHash(applyAppRoute(initial(), readAppHash(hash))), hash);
+  assert.equal(readAppHash(hash.replace("candidate_parser_version_id", "source_analysis_id")), null);
+  assert.equal(readAppHash(hash.replace("http-v3", "http-v5")), null);
+});
+
 test("saved parser details have a URL for reload and Back", () => {
   const hash = `#configure/parsers/rules/${id}/vendor-http_1`;
   const route = readAppHash(hash);

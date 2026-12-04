@@ -1,0 +1,97 @@
+"""Ephemeral inspection of bundled HTTP parsers for administrators."""
+from types import SimpleNamespace
+from typing import Literal, get_args
+
+from sqlalchemy import func, select
+
+from ..models import Analysis, ParserConfiguration, ParserVersion, TestRunItem, ValidationDatasetItem
+from . import parser_workbench as workbench
+from .parser_engine import DEFAULT_OPTIONS, parse_capture_payload, valid_source_spans
+from .parser_management import COMPARISON_FIELDS, MAX_SOURCE_BYTES, audit, selected_sources
+from .parser_versions import ParserVersionError, get_version
+
+CodeEngine = Literal["generic-http-v3", "generic-http-v4", "generic-http-v5"]
+CODE_ENGINES = get_args(CodeEngine)
+# A JSON string may escape each byte as a six-character Unicode sequence.
+MAX_REQUEST_BYTES = MAX_SOURCE_BYTES * 6 + 4096
+
+
+def catalog(db, actor):
+    configuration = db.get(ParserConfiguration, 1)
+    active_id = configuration.active_version_id if configuration else None
+    active = db.get(ParserVersion, active_id) if active_id else None
+    items = []
+    for engine in CODE_ENGINES:
+        row = active if active is not None and active.engine_version == engine else db.scalar(
+            select(ParserVersion).where(ParserVersion.engine_version == engine)
+            .order_by(ParserVersion.created_at.desc(), ParserVersion.id.desc()).limit(1))
+        if row is not None:
+            get_version(db, row.id, ensure_state=False)
+        items.append({"engine_version": engine, "name": "Generic HTTP " + engine.rsplit("-", 1)[-1],
+                      "version_id": row.id if row else None, "active": row is not None and row.id == active_id})
+    audit(db, actor, "list_code_parsers", "all", "parser_version")
+    return {"items": items, "active_version_id": active_id, "limits": {"source_bytes": MAX_SOURCE_BYTES}}
+
+
+def _dataset_source(db, crypto, source, actor):
+    version = workbench._dataset_version(db, source.dataset_version_id)
+    _, condition = workbench._dataset_members(version, [source.case_id])
+    size = db.scalar(select(func.length(ValidationDatasetItem.event_ciphertext)).where(*condition))
+    if size is None:
+        raise ParserVersionError("parser_dataset_version_unavailable")
+    if size > workbench.MAX_PREVIEW_CIPHERTEXT_BYTES:
+        raise ParserVersionError("parser_source_size_limit", 413)
+    row = db.execute(select(ValidationDatasetItem.event_ciphertext,
+        func.substr(ValidationDatasetItem.case_name, 1, 240).label("case_name"))
+                     .where(*condition)).one_or_none()
+    if row is None:
+        raise ParserVersionError("parser_dataset_version_unavailable")
+    event = workbench._decrypt(crypto, row.event_ciphertext)
+    audit(db, actor, "read_raw_for_code_parser", source.case_id, "validation_dataset_item")
+    return event.get("payload"), {"kind": "dataset_version", "case_id": source.case_id, "case_name": row.case_name}
+
+
+def _test_source(db, crypto, source, actor):
+    _, query = workbench._test_source_query(db, source.test_run_id)
+    selected = db.execute(query.add_columns(func.substr(TestRunItem.case_name, 1, 240).label("case_name"))
+        .where(query.selected_columns.analysis_id == source.case_id).limit(1)).one_or_none()
+    if selected is None:
+        raise ParserVersionError("parser_source_membership_changed")
+    size = db.scalar(select(func.length(Analysis.payload_ciphertext)).where(Analysis.id == source.case_id))
+    if size is not None and size > workbench.MAX_PREVIEW_CIPHERTEXT_BYTES:
+        raise ParserVersionError("parser_source_size_limit", 413)
+    logs, _ = selected_sources(db, crypto, SimpleNamespace(analysis_ids=[source.case_id]), actor)
+    return logs[0]["raw_payload"], {"kind": "test_run", "case_id": source.case_id, "case_name": selected.case_name}
+
+
+def compare(db, crypto, payload, actor):
+    source = None
+    if payload.source is None:
+        raw = payload.raw_payload
+    elif payload.source.dataset_version_id is not None:
+        raw, source = _dataset_source(db, crypto, payload.source, actor)
+    else:
+        raw, source = _test_source(db, crypto, payload.source, actor)
+    if not isinstance(raw, str):
+        raise ParserVersionError("parser_source_invalid", 422)
+    try:
+        size = len(raw.encode("utf-8"))
+    except UnicodeError:
+        raise ParserVersionError("parser_source_invalid", 422) from None
+    if size > MAX_SOURCE_BYTES:
+        raise ParserVersionError("parser_source_size_limit", 413)
+
+    results = []
+    for engine in payload.engine_versions:
+        parsed = parse_capture_payload(raw, engine, DEFAULT_OPTIONS)
+        results.append({"engine_version": engine, "parsed": parsed,
+                        "valid_source_spans": valid_source_spans(raw, parsed)})
+    first = results[0]["parsed"]
+    changed = [field for field in COMPARISON_FIELDS
+               if any(first.get(field) != other["parsed"].get(field) for other in results[1:])]
+    body_observed = bool(first["raw_source_spans"].get("body"))
+    if "body" not in changed and any(bool(row["parsed"]["raw_source_spans"].get("body")) != body_observed
+                                     for row in results[1:]):
+        changed.append("body")
+    audit(db, actor, "compare_code_parsers", source["case_id"] if source else "manual", "parser_workbench")
+    return {"raw_payload": raw, "source_bytes": size, "source": source, "results": results, "changed_fields": changed}

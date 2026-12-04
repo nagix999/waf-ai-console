@@ -89,7 +89,7 @@ function assertModel(job, profileId = chosenProfileId) {
   assert.equal(job.payload.internal_data_confirmed, true);
 }
 try {
-  await page.goto("https://fixture.invalid/#configure/parsers");
+  await page.goto("https://fixture.invalid/#configure/parsers/workbench");
   await button("새 파서 만들기").waitFor();
   await button("기존 표식 수집 형식").click();
   await page.waitForURL(/#configure\/parsers\/rules\//);

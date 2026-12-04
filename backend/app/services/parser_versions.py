@@ -10,7 +10,7 @@ from sqlalchemy import select
 
 from ..models import ParserConfiguration, ParserVersion
 from .parser_engine import (CAPTURE_ENGINE, CAPTURE_ENGINE_V2, DEFAULT_OPTIONS, LEGACY_ENGINE, PROTOCOL_ENGINE,
-                            parse_capture_payload, validate_options)
+                            SERIALIZED_HTTP_ENGINE, parse_capture_payload, validate_options)
 from .prompt_policies import _sqlite_write_transaction
 
 BASELINE_ID = LEGACY_ENGINE
@@ -55,8 +55,10 @@ def engine_artifact_hash(engine):
         return rule_engine_artifact_hash()
     # Only fixed bundled files; never a path supplied by a user or model.
     files = [Path(__file__).with_name("http_parser.py")]
-    if engine == PROTOCOL_ENGINE:
+    if engine in {PROTOCOL_ENGINE, SERIALIZED_HTTP_ENGINE}:
         files.append(Path(__file__).with_name("http_parser_v4.py"))
+    if engine == SERIALIZED_HTTP_ENGINE:
+        files.append(Path(__file__).with_name("http_parser_v5.py"))
     if engine in {CAPTURE_ENGINE, CAPTURE_ENGINE_V2}:
         files.append(Path(__file__).with_name("parser_engine_v1.py"))
     if engine == CAPTURE_ENGINE_V2:

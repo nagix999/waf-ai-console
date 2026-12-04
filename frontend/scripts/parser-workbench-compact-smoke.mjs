@@ -41,7 +41,7 @@ try {
     assert.equal(await confirm.isDisabled(), true);
     await dialog.getByRole("checkbox").check(); await confirm.click(); await dialog.waitFor({ state: "hidden" });
   }
-  await page.evaluate(() => { location.hash = "#configure/parsers"; }); await page.getByRole("button", { name: "파서 만들기", exact: true }).click();
+  await page.evaluate(() => { location.hash = "#configure/parsers/workbench"; }); await page.getByRole("button", { name: "파서 만들기", exact: true }).click();
   await page.getByRole("combobox", { name: "평가 데이터셋", exact: true }).selectOption("00000620-1111-4111-8111-111111111111");
   await page.getByRole("combobox", { name: "고정 버전", exact: true }).selectOption("00000621-1111-4111-8111-111111111111"); await snap("source-choice-KR");
   await page.locator(".pw-input-footer").getByRole("button", { name: "다음", exact: true }).click(); await page.locator(".pw-source-preview .tabulator-row").first().waitFor();

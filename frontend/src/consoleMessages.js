@@ -40,7 +40,7 @@ export const messages = {
   parsers: ["파서 관리", "Parser Management"],
   signatureExplanations: ["시그니처 설명", "Signature Explanations"],
   "signatureExplanations.description": ["벤더와 시그니처별 탐지 설명을 관리하고 테스트에 사용합니다.", "Manage detection context by vendor and signature for use in Tests."],
-  "parsers.description": ["로그 형식의 인식 결과를 비교하고 파서 버전을 관리합니다.", "Compare log format recognition and manage parser versions."],
+  "parsers.description": ["같은 로그에서 HTTP 파서 버전별 추출 결과를 비교합니다.", "Compare what each HTTP parser version extracts from the same log."],
   "status.description": ["운영 요청과 현재 설정을 확인합니다.", "Monitor Production requests and current settings."],
   "quality.description": ["현재 운영 구성에 연결된 공식 평가를 확인합니다.", "Review the official evaluation linked to the current Production configuration."],
   "diagnostics.description": ["보류와 실행 실패의 원인을 확인합니다.", "Review reasons for inconclusive results and execution failures."],

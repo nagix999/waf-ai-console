@@ -32,7 +32,7 @@ try {
     const overflows = await page.evaluate(() => [...document.querySelectorAll(".parser-workbench *")].filter(node => { const box = node.getBoundingClientRect(); return box.width && box.right > innerWidth + 2 && !node.closest(".table-wrap,.ux-dialog"); }).map(node => ({ tag: node.tagName, className: String(node.className), right: node.getBoundingClientRect().right })).slice(0, 8));
     assert.deepEqual(overflows, [], name + " layout overflow");
   };
-  await go("#configure/parsers"); await page.getByRole("button", { name: "파서 만들기", exact: true }).waitFor();
+  await go("#configure/parsers/workbench"); await page.getByRole("button", { name: "파서 만들기", exact: true }).waitFor();
   for (const theme of ["SK", "Light", "Dark"]) {
     await page.getByRole("button", { name: /^(테마|Theme)$/ }).click(); await page.getByRole("button", { name: theme, exact: true }).click();
     for (const locale of ["KR", "EN"]) { await page.getByRole("button", { name: locale, exact: true }).click(); await snap(`catalog-${locale}-${theme}`); }

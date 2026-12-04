@@ -73,7 +73,7 @@ export function ParserJobResult({ job, versions = [], onUseSuggestion, onReview,
   </div>;
 }
 
-export default function LegacyParserManagement() {
+export default function LegacyParserManagement({ codeOnly = false }) {
   const w = useWords(), mounted = useRef(true), pending = useRef(false), jobRequest = useRef(null), draftName = useRef(null);
   const [catalog, setCatalog] = useState(null), [profiles, setProfiles] = useState([]), [runs, setRuns] = useState([]), [jobs, setJobs] = useState([]);
   const [loading, setLoading] = useState(true), [reload, setReload] = useState(0), [error, setError] = useState(""), [notice, setNotice] = useState(""), [busy, setBusy] = useState(false);
@@ -85,14 +85,14 @@ export default function LegacyParserManagement() {
   useEffect(() => { if (draft) draftName.current?.focus(); }, [Boolean(draft)]);
   useEffect(() => {
     const controller = new AbortController(); setLoading(true); setError("");
-    Promise.all([api.parsers({ signal: controller.signal }), api.agentSettings({ signal: controller.signal }), api.testRuns({ limit: 100, offset: 0 }, { signal: controller.signal })]).then(([parsers, agents, tests]) => {
+    Promise.all([api.parsers({ signal: controller.signal }), codeOnly ? {} : api.agentSettings({ signal: controller.signal }), api.testRuns({ limit: 100, offset: 0 }, { signal: controller.signal })]).then(([parsers, agents, tests]) => {
       if (controller.signal.aborted) return;
       setCatalog(parsers); setProfiles((agents.profiles || []).filter(p => p.provider === "vllm" && p.can_assign)); setRuns(tests.items || []);
       setSelectedId(old => old || parsers.items.find(v => v.id !== parsers.active_version_id)?.id || parsers.active_version_id || BASELINE_PARSER_ID);
       setBaselineId(old => old || parsers.active_version_id || BASELINE_PARSER_ID); setLoading(false);
     }).catch(() => { if (!controller.signal.aborted) { setError("load"); setLoading(false); } });
     return () => controller.abort();
-  }, [reload]);
+  }, [reload, codeOnly]);
   useEffect(() => {
     const controller = new AbortController(); setJobsLoading(true); setJobsError(false);
     api.parserJobs({ limit: 5, offset: jobsOffset }, { signal: controller.signal }).then(history => {
@@ -111,7 +111,7 @@ export default function LegacyParserManagement() {
   const supportsProtocol = catalog?.engines?.includes(PROTOCOL_PARSER_ENGINE) === true;
   const protocolDraft = draft?.engine_version === PROTOCOL_PARSER_ENGINE;
   let sourcePayload = null; try { sourcePayload = parserSourcePayload({ source, testRunId, analysisIds, maxCases }); } catch { /* Keep the form editable. Server validates again. */ }
-  const canSuggest = Boolean(sourcePayload && !isVendorRuleBundle(baseline) && Number(maxCases) <= 20 && profiles.some(p => p.id === profileId) && internalConfirmed && !busy);
+  const canSuggest = Boolean(!codeOnly && sourcePayload && !isVendorRuleBundle(baseline) && Number(maxCases) <= 20 && profiles.some(p => p.id === profileId) && internalConfirmed && !busy);
   const canDraft = Boolean(catalog && !busy && (supportsProtocol || !isVendorRuleBundle(draftSource)));
   function newDraft() {
     if (!canDraft) return;
@@ -141,14 +141,14 @@ export default function LegacyParserManagement() {
       if (!mounted.current) return; setSelectedId(value.id); setDraft(null); setReload(n => n + 1); setNotice(w("새 버전을 저장했습니다. 운영은 바뀌지 않았습니다.", "Version saved. Production is unchanged."));
     });
   }
-  return <div className="page-stack parser-management" aria-busy={loading}>
+  return <div className={`page-stack parser-management${codeOnly ? " parser-comparison-only" : ""}`} aria-busy={loading}>
     <section className="panel parser-current"><div className="parser-heading"><div><h2>{w("현재 운영 파서", "Current Production parser")}</h2><p>{w("공식 테스트 → 운영 반영 검토 → 운영에 반영을 통해서만 변경합니다.", "Changes require Official Test → Production Review → Apply to Production.")}</p></div><div className="parser-actions"><button type="button" className="secondary" disabled={loading || busy} onClick={() => setReload(n => n + 1)}>{w("새로고침", "Refresh")}</button><NavigationAction href="#evaluate/tests/new">{w("공식 테스트 만들기", "Create Official Test")}</NavigationAction></div></div>
       <strong>{active ? parserVersionLabel(active) : loading ? w("불러오는 중…", "Loading…") : w("확인할 수 없음", "Unavailable")}</strong><p className="ux-muted">{w("원문은 보존하며 인식 결과와 원문 위치를 별도로 기록합니다. 파싱 성공은 로그 완전성이나 판정 정확도를 보장하지 않습니다.", "Raw input is preserved with separate parsed values and source spans. Parsing success does not guarantee completeness or verdict accuracy.")}</p>
       <ParserVersionFacts version={active} />
     </section>
-    {isVendorRuleBundle(draftSource) && <p className="notice">{w("벤더별 규칙을 변경하려면 새 규칙 작업을 만드세요.", "Start a rule workbench to edit vendor rules.")} <NavigationAction href="#configure/parsers/new/data">{w("규칙 작업 만들기", "Create rule work")}</NavigationAction></p>}
+    {!codeOnly && isVendorRuleBundle(draftSource) && <p className="notice">{w("벤더별 규칙을 변경하려면 새 규칙 작업을 만드세요.", "Start a rule workbench to edit vendor rules.")} <NavigationAction href="#configure/parsers/new/data">{w("규칙 작업 만들기", "Create rule work")}</NavigationAction></p>}
     {error && <p role="alert" className="error">{error === "load" ? w("파서 정보를 불러오지 못했습니다. 다시 조회하세요.", "Could not load parser information. Please refresh.") : w("작업을 처리하지 못했습니다. 선택한 버전·문항·모델 상태를 확인하세요.", "Could not complete the request. Check the selected versions, cases and model readiness.")}</p>}{notice && <p role="status" className="notice">{notice}</p>}
-    <section className="panel"><div className="parser-heading"><div><h2>{w("저장 버전", "Saved versions")}</h2><p>{w("저장한 버전은 수정하지 않습니다. 변경할 때 새 버전을 만드세요.", "Saved versions are immutable. Create a new version for changes.")}</p></div><button type="button" className="primary" disabled={!canDraft} onClick={newDraft}>{w("새 버전 작성", "Create version")}</button></div>
+    <section className="panel"><div className="parser-heading"><div><h2>{w("저장 버전", "Saved versions")}</h2><p>{w("저장한 버전은 수정하지 않습니다. 변경할 때 새 버전을 만드세요.", "Saved versions are immutable. Create a new version for changes.")}</p></div>{!codeOnly && <button type="button" className="primary" disabled={!canDraft} onClick={newDraft}>{w("새 버전 작성", "Create version")}</button>}</div>
       {catalog?.limited && <p className="notice">{w("최근", "Showing the latest")} {catalog.recent_limit ?? 200}{w("개 버전과 현재 운영 버전을 표시합니다. 이전 버전은 삭제되지 않았습니다.", " versions plus the current Production version. Older versions have not been deleted.")}</p>}
       <DataTable data={versions.slice(versionsOffset, versionsOffset + 5)} label={w("파서 버전", "Parser versions")} empty={loading ? w("불러오는 중…", "Loading…") : w("저장 버전이 없습니다.", "No saved versions.")} rowClassName={row => row.id === selectedId ? "parser-version-selected" : ""} columns={[
         { id: "name", header: w("버전", "Version"), render: row => <><button type="button" className="text-button" aria-pressed={row.id === selectedId} onClick={() => setSelectedId(row.id)}>{parserVersionLabel(row)}</button>{row.id === catalog?.active_version_id && <small>{w("운영 적용 중", "In Production")}</small>}</> },
@@ -164,12 +164,12 @@ export default function LegacyParserManagement() {
         {source === "test" ? <label>{w("테스트", "Test")}<select aria-label={w("테스트", "Test")} value={testRunId} disabled={busy} onChange={e => setTestRunId(e.target.value)}><option value="">{w("테스트 선택", "Select Test")}</option>{runs.map(run => <option key={run.id} value={run.id}>{run.name || w("이름 없는 테스트", "Unnamed Test")}</option>)}</select><small>{w("최근 100개 테스트에서 선택합니다. 더 오래된 입력은 분석 ID로 지정할 수 있습니다.", "Select from the latest 100 Tests. Use analysis IDs for older inputs.")}</small></label> : <label>{w("분석 ID", "Analysis IDs")}<textarea rows={3} value={analysisIds} disabled={busy} onChange={e => setAnalysisIds(e.target.value)} placeholder={w("쉼표 또는 줄바꿈으로 구분", "Separate with commas or line breaks")} spellCheck={false} /></label>}
         {source === "test" && runs.some(run => run.id === testRunId) && <NavigationAction href={`#evaluate/tests/${testRunId}/statistics`}>{w("선택 테스트 통계 보기", "View test statistics")}</NavigationAction>}
         <ParserRetentionNotice />
-        <label>{w("최대 문항 수", "Maximum cases")}<input aria-label={w("최대 문항 수", "Maximum cases")} type="number" min={1} max={100} step={1} value={maxCases} disabled={busy} onChange={e => setMaxCases(e.target.value)} /><small>{w("파싱 비교는 최대 100건, LLM 개선안은 최대 20건입니다. 서버가 유효한 문항을 고정해 처리합니다.", "Up to 100 cases for parsing comparisons and 20 for LLM suggestions. The server pins eligible cases.")}</small></label>
+        <label>{w("최대 문항 수", "Maximum cases")}<input aria-label={w("최대 문항 수", "Maximum cases")} type="number" min={1} max={100} step={1} value={maxCases} disabled={busy} onChange={e => setMaxCases(e.target.value)} /><small>{codeOnly ? w("비교에 사용할 문항을 최대 100건까지 선택할 수 있습니다.", "Compare up to 100 cases.") : w("파싱 비교는 최대 100건, LLM 개선안은 최대 20건입니다. 서버가 유효한 문항을 고정해 처리합니다.", "Up to 100 cases for parsing comparisons and 20 for LLM suggestions. The server pins eligible cases.")}</small></label>
         <button type="button" className="primary" disabled={loading || busy || !sourcePayload || !selectedId || baselineId === selectedId} onClick={() => runJob("comparison")}>{w("파싱 비교 실행", "Compare parsing")}</button>
         <p className="ux-muted">{w("검증 조건은 바꾸지 않습니다. 경고 감소만으로 Verifier를 생략하거나 운영에 적용하지 않습니다.", "Verifier rules are unchanged. Fewer warnings do not automatically skip verification or apply a parser to Production.")}</p>
       </div>
     </section>
-    <section className="panel"><div className="parser-heading"><div><h2>{w("LLM으로 개선안 검토", "Review improvements with an LLM")}</h2><p>{w("왼쪽에서 선택한 입력의 형식을 내부 모델로 검토합니다.", "Review the selected input format using an internal model.")}</p></div></div>
+    {!codeOnly && <section className="panel"><div className="parser-heading"><div><h2>{w("LLM으로 개선안 검토", "Review improvements with an LLM")}</h2><p>{w("왼쪽에서 선택한 입력의 형식을 내부 모델로 검토합니다.", "Review the selected input format using an internal model.")}</p></div></div>
       <p className="parser-safety">{w("지원하는 형식 옵션만 제안합니다. Python·정규식 코드를 생성해 실행하지 않으며, 제안은 자동으로 저장·적용하지 않습니다.", "Suggestions are limited to supported format options. No generated Python or regex is executed, and suggestions are never saved or applied automatically.")}</p>
       <div className="parser-form"><label>{w("내부 vLLM 프로필", "Internal vLLM profile")}<select value={profileId} disabled={busy} onChange={e => { setProfileId(e.target.value); setInternalConfirmed(false); }}><option value="">{w("검증된 내부 모델 선택", "Select a validated internal model")}</option>{profiles.map(p => <option key={p.id} value={p.id}>{p.name}</option>)}</select></label>
         {!profiles.length && !loading && <p className="notice">{w("사용 가능한 내부 vLLM 프로필이 없습니다. 모델 등록과 전체 검증이 필요합니다.", "No validated internal vLLM profile is available. Register and fully validate a model first.")}</p>}
@@ -177,7 +177,7 @@ export default function LegacyParserManagement() {
         <small>{w("OpenAI·외부 모델은 사용하지 않습니다. GPU 자원과 처리 시간이 사용되며 원문 열람·작업 이력이 남습니다.", "OpenAI and external models are not used. This consumes GPU resources and processing time; raw-data access and job history are audited.")}</small>
         <button type="button" className="secondary" disabled={!canSuggest} onClick={() => setConfirm(true)}>{w("개선안 생성", "Generate suggestion")}</button><NavigationAction href="#configure/llm-profiles">{w("LLM 프로필 보기", "View LLM Profiles")}</NavigationAction>
       </div>
-    </section></div>
+    </section>}</div>
     <section className="panel"><div className="parser-heading"><div><h2>{w("비교·개선 이력", "Comparison & suggestion history")}</h2><p>{w("상세를 열 때 원문 열람 이력을 남깁니다. 이력 조회만으로 모델을 호출하지 않습니다.", "Opening details records raw-data access. Viewing history does not call a model.")}</p></div></div>
       {jobsError && <p className="error" role="alert">{w("작업 이력을 불러오지 못했습니다. 다시 조회하세요.", "Could not load job history. Please refresh.")}</p>}
       <DataTable label={w("파서 작업 이력", "Parser jobs")} data={jobs} empty={jobsLoading ? w("불러오는 중…", "Loading…") : jobsError ? w("이력 확인 불가", "History unavailable") : w("아직 실행한 작업이 없습니다.", "No jobs yet.")} columns={[
@@ -211,6 +211,6 @@ export default function LegacyParserManagement() {
       <div className="action-row"><button type="button" className="secondary" disabled={busy} onClick={() => setConfirm(false)}>{w("취소", "Cancel")}</button><button type="button" className="primary" disabled={!canSuggest} onClick={() => runJob("suggestion")}>{busy ? w("접수 중…", "Submitting…") : w("확인 후 생성", "Confirm and generate")}</button></div>
     </Dialog>
     <Dialog open={technical} title={w("파서 기술정보", "Parser technical details")} onClose={() => setTechnical(false)} className="parser-dialog"><TextInspector label={w("선택한 버전", "Selected version")} value={selected} /><p>{w("분석마다 파서 버전과 원문 위치를 고정합니다. 과거 결과는 다시 쓰지 않습니다.", "Parser versions and source spans are pinned per execution. Historical results are not rewritten.")}</p></Dialog>
-    <Dialog open={jobOpen} title={job?.kind === "suggestion" ? w("LLM 개선안", "LLM suggestion") : w("파싱 비교 결과", "Parsing comparison result")} onClose={() => { if (!busy) { jobRequest.current?.abort(); setJobOpen(false); setJob(null); } }} className="parser-dialog">{jobLoading ? <p role="status">{w("열람 이력을 기록하고 불러오는 중…", "Recording access and loading…")}</p> : jobError ? <p role="alert" className="error">{w("결과를 읽지 못했습니다. 이력을 다시 열어주세요.", "Could not read the result. Open the history item again.")}</p> : job && <ParserJobResult key={job.id} job={job} versions={versions} reviewBusy={busy} onReview={job.kind === "comparison" ? () => mutate(async () => { await api.reviewParserComparison(job.id); await openJob(job.id); setReload(n => n + 1); }) : undefined} onUseSuggestion={value => { setJobOpen(false); setJob(null); setDraft(value); }} />}{error && <p role="alert" className="error">{w("작업을 처리하지 못했습니다. 이력을 다시 열어 확인하세요.", "Could not complete the request. Reopen the history item to check.")}</p>}</Dialog>
+    <Dialog open={jobOpen} title={job?.kind === "suggestion" ? w("LLM 개선안", "LLM suggestion") : w("파싱 비교 결과", "Parsing comparison result")} onClose={() => { if (!busy) { jobRequest.current?.abort(); setJobOpen(false); setJob(null); } }} className="parser-dialog">{jobLoading ? <p role="status">{w("열람 이력을 기록하고 불러오는 중…", "Recording access and loading…")}</p> : jobError ? <p role="alert" className="error">{w("결과를 읽지 못했습니다. 이력을 다시 열어주세요.", "Could not read the result. Open the history item again.")}</p> : job && <ParserJobResult key={job.id} job={job} versions={versions} reviewBusy={busy} onReview={job.kind === "comparison" ? () => mutate(async () => { await api.reviewParserComparison(job.id); await openJob(job.id); setReload(n => n + 1); }) : undefined} onUseSuggestion={codeOnly ? undefined : value => { setJobOpen(false); setJob(null); setDraft(value); }} />}{error && <p role="alert" className="error">{w("작업을 처리하지 못했습니다. 이력을 다시 열어 확인하세요.", "Could not complete the request. Reopen the history item to check.")}</p>}</Dialog>
   </div>;
 }

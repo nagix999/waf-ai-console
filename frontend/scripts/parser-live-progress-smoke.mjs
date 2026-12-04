@@ -53,7 +53,7 @@ try {
   await page.addStyleTag({ content: bundle.outputFiles.find(file => file.path.endsWith(".css")).text });
   await page.addScriptTag({ content: bundle.outputFiles.find(file => file.path.endsWith(".js")).text });
   await page.locator(".r3-overview").waitFor();
-  await page.evaluate(() => { location.hash = "#configure/parsers"; });
+  await page.evaluate(() => { location.hash = "#configure/parsers/workbench"; });
   await page.getByRole("button", { name: "파서 만들기", exact: true }).click();
   await page.getByRole("combobox", { name: "평가 데이터셋", exact: true }).selectOption("00000620-1111-4111-8111-111111111111");
   await page.getByRole("combobox", { name: "고정 버전", exact: true }).selectOption("00000621-1111-4111-8111-111111111111");

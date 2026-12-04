@@ -8,7 +8,7 @@ import pytest
 from app.models import Analysis
 from app.result_contracts import validate_new_result
 from app.services import parser_rule_versions_v4, parser_rule_versions_v5
-from app.services.parser_engine import PROTOCOL_ENGINE
+from app.services.parser_engine import PROTOCOL_ENGINE, SERIALIZED_HTTP_ENGINE
 from app.services.parser_management import parse_version_payload
 from app.services.parser_rule_versions_v5 import RULE_ENGINE_VERSION
 from app.services.parser_versions import (
@@ -33,18 +33,22 @@ from test_result_contract_v3 import result_fixture
 RAW = r"POST /orders?item=1 HTTP/1.1#015#012Host: example.test#015#012#015#012quantity=2"
 
 
-def save_protocol_candidate(client):
+def save_protocol_candidate(client, engine=PROTOCOL_ENGINE):
     response = client.post(PREFIX, json={"name": "HTTP version candidate",
-        "engine_version": PROTOCOL_ENGINE, "parent_id": BASELINE_ID})
+        "engine_version": engine, "parent_id": BASELINE_ID})
     assert response.status_code == 201, response.text
     return response.json()
 
 
 @pytest.mark.usefixtures("registered_vllm_target", "legacy_evidence_editor_admissions")
-def test_protocol_candidate_runs_pinned_and_requires_both_reviews(client, event_payload, candidate):
-    created = save_protocol_candidate(client)
+@pytest.mark.parametrize(("engine", "status", "headers", "body"), [
+    (PROTOCOL_ENGINE, "partial", {}, ""),
+    (SERIALIZED_HTTP_ENGINE, "success", {"host": ["example.test"]}, "quantity=2"),
+])
+def test_protocol_candidate_runs_pinned_and_requires_both_reviews(client, event_payload, candidate, engine, status, headers, body):
+    created = save_protocol_candidate(client, engine)
     versions = client.get(PREFIX).json()
-    assert PROTOCOL_ENGINE in versions["engines"]
+    assert engine in versions["engines"]
     assert versions["active_version_id"] == BASELINE_ID
     assert client.post(f"{PREFIX}/{created['id']}/activate").json()["detail"] == "production_promotion_required"
 
@@ -53,7 +57,7 @@ def test_protocol_candidate_runs_pinned_and_requires_both_reviews(client, event_
     identifier = run["items"][0]["analysis_id"]
     with client.app.state.session_factory() as db:
         snapshot = read_parser_snapshot(client.app.state.crypto, db.get(Analysis, identifier))
-    assert snapshot["engine_version"] == PROTOCOL_ENGINE
+    assert snapshot["engine_version"] == engine
     assert snapshot["content_hash"] == created["content_hash"]
     parsed = apply_parser_snapshot(RAW, snapshot)
     assert parsed["protocol"] == "HTTP/1.1"
@@ -62,7 +66,7 @@ def test_protocol_candidate_runs_pinned_and_requires_both_reviews(client, event_
     document = result_fixture()
     document["agent"]["parser"] = parser_metadata(snapshot)
     assert validate_new_result(document)["agent"]["parser"] == {
-        "version_id": created["id"], "engine_version": PROTOCOL_ENGINE,
+        "version_id": created["id"], "engine_version": engine,
         "content_hash": created["content_hash"],
     }
 
@@ -74,9 +78,9 @@ def test_protocol_candidate_runs_pinned_and_requires_both_reviews(client, event_
     assert item["raw_payload"] == RAW
     assert item["baseline"]["protocol"] is None
     assert item["candidate"]["protocol"] == "HTTP/1.1"
-    assert item["baseline"]["parse_status"] == item["candidate"]["parse_status"] == "partial"
-    assert item["baseline"]["headers"] == item["candidate"]["headers"] == {}
-    assert item["baseline"]["body"] == item["candidate"]["body"] == ""
+    assert item["baseline"]["parse_status"] == "partial" and item["candidate"]["parse_status"] == status
+    assert item["baseline"]["headers"] == {} and item["candidate"]["headers"] == headers
+    assert item["baseline"]["body"] == "" and item["candidate"]["body"] == body
 
     preflight = f"{BASE}/preflight/{run['id']}"
     assert client.get(preflight).json()["eligible"] is False
@@ -84,6 +88,16 @@ def test_protocol_candidate_runs_pinned_and_requires_both_reviews(client, event_
     assert reviewed.status_code == 200, reviewed.text
     assert client.get(preflight).json()["eligible"] is True
     assert client.get(PREFIX).json()["active_version_id"] == BASELINE_ID
+    prior = SimpleNamespace()
+    with client.app.state.session_factory() as db:
+        pin_parser(db, client.app.state.crypto, prior)
+    active = client.get(BASE).json()
+    promoted = client.post(f"{BASE}/promote", json={"candidate_test_run_id": run["id"],
+        "expected_production_configuration_hash": active["configuration_hash"], "acknowledge_schema_change": True})
+    assert promoted.status_code == 200, promoted.text
+    assert client.get(PREFIX).json()["active_version_id"] == created["id"]
+    assert read_parser_snapshot(client.app.state.crypto, prior)["version_id"] == BASELINE_ID
+    assert apply_parser_snapshot(RAW, read_parser_snapshot(client.app.state.crypto, prior))["protocol"] is None
 
 
 def test_legacy_workbench_cannot_use_new_fallback(client):
@@ -215,9 +229,10 @@ def test_production_snapshot_uses_its_pinned_fallback_on_unsuitable_vendor_rules
                 assert rejected["reason_code"] == "parser_request_not_qualified"
 
 
-def test_protocol_candidate_uses_only_fixed_options(client):
+@pytest.mark.parametrize("engine", [PROTOCOL_ENGINE, SERIALIZED_HTTP_ENGINE])
+def test_protocol_candidate_uses_only_fixed_options(client, engine):
     login(client)
     response = client.post(PREFIX, json={"name": "Unexpected capture options",
-        "engine_version": PROTOCOL_ENGINE, "options": {"line_endings": "escaped_crlf"}})
+        "engine_version": engine, "options": {"line_endings": "escaped_crlf"}})
     assert response.status_code == 422
     assert response.json()["detail"] == "parser_definition_invalid"

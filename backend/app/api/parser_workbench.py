@@ -1,10 +1,11 @@
 """Admin-only encrypted parser authoring. No direct Production activation."""
 from typing import Annotated, Literal
 
-from fastapi import APIRouter, Depends, Query, Request
+from fastapi import APIRouter, Depends, HTTPException, Query, Request
 from pydantic import BaseModel, ConfigDict, Field, StrictBool, StrictInt, model_validator
 from sqlalchemy import select
 from sqlalchemy.orm import Session
+from starlette.requests import ClientDisconnect
 
 from ..database import get_db
 from ..models import ParserWorkbenchJob
@@ -12,6 +13,7 @@ from ..parser_rule_schemas import RuleProposalV1
 from ..parser_rule_schemas_v2 import RuleProposalV2
 from ..parser_rule_schemas_v3 import FramingV3, RuleProposalV3
 from ..security import Principal, require_scope
+from ..services import parser_code_probe as code_probe
 from ..services import parser_workbench as service
 from ..services.parser_workbench_jobs import enqueue_job
 from .parsers import errors
@@ -82,6 +84,45 @@ class Preview(Closed):
     max_cases: StrictInt = Field(default=100, ge=2, le=100)
     limit: StrictInt = Field(default=50, ge=1, le=100)
     offset: StrictInt = Field(default=0, ge=0, le=100000)
+
+
+class CodeSource(Closed):
+    case_id: str = Field(min_length=1, max_length=36)
+    dataset_version_id: str | None = Field(default=None, min_length=1, max_length=36)
+    test_run_id: str | None = Field(default=None, min_length=1, max_length=36)
+
+    @model_validator(mode="after")
+    def one_source(self):
+        if (self.dataset_version_id is None) == (self.test_run_id is None):
+            raise ValueError("parser_code_input_invalid")
+        return self
+
+
+class CodeComparison(Closed):
+    engine_versions: list[code_probe.CodeEngine] = Field(min_length=1, max_length=3)
+    raw_payload: str | None = None
+    source: CodeSource | None = None
+
+    @model_validator(mode="after")
+    def valid_comparison(self):
+        if ((self.raw_payload is None) == (self.source is None)
+                or len(set(self.engine_versions)) != len(self.engine_versions)):
+            raise ValueError("parser_code_input_invalid")
+        return self
+
+
+async def _code_comparison_input(request: Request, _principal: Admin):
+    # Authenticate before reading the body and cap both the encoded request and
+    # its decoded source. Fixed errors never expose input or validation details.
+    body = bytearray()
+    try:
+        async for chunk in request.stream():
+            if len(body) + len(chunk) > code_probe.MAX_REQUEST_BYTES:
+                raise HTTPException(413, "parser_source_size_limit")
+            body.extend(chunk)
+        return CodeComparison.model_validate_json(body)
+    except (ValueError, ClientDisconnect):
+        raise HTTPException(422, "parser_code_input_invalid") from None
 
 
 class JobCreate(Revision):
@@ -193,6 +234,23 @@ def catalog(request: Request, db: DbSession, principal: Admin):
     with errors(db):
         from ..services import parser_workbench_v2
         result = parser_workbench_v2.catalog(db, request.app.state.crypto, _actor(principal))
+        db.commit()
+        return result
+
+
+@router.get("/code-parsers")
+def code_parsers(db: DbSession, principal: Admin):
+    with errors(db):
+        result = code_probe.catalog(db, _actor(principal))
+        db.commit()
+        return result
+
+
+@router.post("/compare-code")
+def compare_code(request: Request, db: DbSession, principal: Admin,
+                 payload: Annotated[CodeComparison, Depends(_code_comparison_input)]):
+    with errors(db):
+        result = code_probe.compare(db, request.app.state.crypto, payload, _actor(principal))
         db.commit()
         return result
 

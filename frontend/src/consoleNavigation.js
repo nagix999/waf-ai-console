@@ -11,6 +11,7 @@ const settings = { profiles: "models", agents: "agents", instructions: "instruct
 export function consoleDestination(state, key) {
   if (["promote", "runtime"].includes(key)) return { ...state, page: key };
   if (["concurrency", "diagnostics"].includes(key)) return { ...state, page: "runtime" };
+  if (key === "parsers") return { ...state, page: "settings", settingsTab: "parsers", parserRoute: { view: "list" } };
   if (Object.hasOwn(settings, key)) return { ...state, page: "settings", settingsTab: settings[key] };
   if (["quality", "diagnostics", "deployment", "changes", "feedback"].includes(key)) return { ...state, page: key };
   if (key === "runs") return { ...state, page: "analyses", resultsPurpose: "test", testResults: { ...state.testResults, view: "runs", runId: null } };

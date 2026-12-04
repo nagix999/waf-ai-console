@@ -49,7 +49,7 @@ test("a parser work restores only its own latest eligible model, with explicit s
 
 function load(file, name = "default") {
   const source = buildSync({ entryPoints: [fileURLToPath(new URL(file, import.meta.url))], bundle: true, write: false, platform: "node", format: "cjs", packages: "external", jsx: "automatic", loader: { ".css": "empty" }, logLevel: "silent" }).outputFiles[0].text;
-  const module = { exports: {} }; runInNewContext(source, { module, exports: module.exports, require: createRequire(import.meta.url), console, URL, setTimeout, clearTimeout, AbortController }); return module.exports[name];
+  const module = { exports: {} }; runInNewContext(source, { module, exports: module.exports, require: createRequire(import.meta.url), console, URL, TextEncoder, setTimeout, clearTimeout, AbortController }); return module.exports[name];
 }
 
 test("verified Python codepoint offsets highlight the intended text after an emoji", () => {
@@ -157,10 +157,31 @@ test("workbench API uses authenticated noncached admin JSON with revision guards
     assert.ok(!calls.some(call => /activate|promote|payload=/.test(call.url)));
   } finally { globalThis.fetch = previous; }
 });
-test("default page is the real rule catalog, while legacy features remain linked", () => {
-  const Page = load("./ParserManagement.jsx"); const html = renderToStaticMarkup(createElement(Page));
-  assert.match(html, /벤더별 파서/); assert.match(html, /이전 파서 \/ 비교 이력/);
-  assert.match(html, /불러오는 중/); assert.doesNotMatch(html, /운영 사용 중|실제 정규식 실행 완료/);
+test("default parser management compares code; existing work is readable on its route", () => {
+  const Page = load("./ParserManagement.jsx"), html = renderToStaticMarkup(createElement(Page));
+  assert.match(html, /파싱 비교/);
+  assert.match(html, /운영 검토용 비교/);
+  assert.match(html, /로그 출처/);
+  assert.doesNotMatch(html, /새 파서 만들기|개선안 생성/);
+  const archive = renderToStaticMarkup(createElement(Page, { route: { view: "workbench" } }));
+  assert.match(archive, /벤더별 파서/);
+  const review = renderToStaticMarkup(createElement(Page, { route: { view: "legacy" } }));
+  assert.match(review, /기존 입력으로 비교/);
+  assert.doesNotMatch(review, /개선안 생성|내부 vLLM 프로필/);
+});
+
+test("code bench inputs use only authenticated no-store requests", async () => {
+  const previous = globalThis.fetch, calls = [];
+  globalThis.fetch = async (url, options) => { calls.push({ url, options }); return new Response("{}"); };
+  try {
+    await parserWorkbenchApi.codeParsers();
+    const payload = { raw_payload: "synthetic log", engine_versions: ["generic-http-v4", "generic-http-v5"] };
+    await parserWorkbenchApi.compareCode(payload);
+    assert.equal(calls[0].url, "/api/v1/admin/parser-workbench/code-parsers");
+    assert.equal(calls[1].url, "/api/v1/admin/parser-workbench/compare-code");
+    assert.deepEqual(JSON.parse(calls[1].options.body), payload);
+    assert.ok(calls.every(call => call.options.credentials === "include" && call.options.cache === "no-store"));
+  } finally { globalThis.fetch = previous; }
 });
 test("vendor options use Korean display ordering without changing or duplicating stored names", () => {
   const Page = load("./ParserWorkbench.jsx", "ParserRuleCatalog");

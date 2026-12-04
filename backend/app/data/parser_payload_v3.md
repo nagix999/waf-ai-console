@@ -1,5 +1,20 @@
 # Payload normalization and parser workbench v2
 
+## Code parser comparison
+
+Parser Management compares HTTP v3, v4 and v5 on the same log using local code.
+Choose a pasted log, a saved Evaluation Dataset item or an accepted case from
+a Test. The comparison returns extracted fields and original source positions.
+The quick comparison records an access audit. The existing Production review
+comparison stores encrypted evidence for approval on the current baseline.
+
+HTTP v5 recognizes actual line breaks and stored `\r\n`, `\n`, `/@/`,
+`#015#12` and `#015#012` between a recognizable request line and headers. The
+parser reads the headers and starts the body only when it finds the blank
+separator. Unconfirmed framing leaves the result partial. Body text and source
+positions remain in the original log's coordinates. HTTP v5 is a standalone
+candidate that can be registered and selected for an Official Test.
+
 ## Versioned scope
 
 Rule work uses `vendor-payload-v4` for earlier baselines and `vendor-payload-v5`

@@ -47,7 +47,7 @@ try {
     assert.deepEqual(await page.evaluate(() => [...document.querySelectorAll('body *')].filter(node => { const rect = node.getBoundingClientRect(); return rect.width && rect.right > innerWidth + 2 && !node.closest('.data-table-wrap,.table-wrap'); }).map(node => ({ tag: node.tagName, className: String(node.className), width: node.getBoundingClientRect().width, right: node.getBoundingClientRect().right, text: node.innerText?.slice(0, 70) })).slice(0, 12)), [], name);
     assert.equal(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth), true, name);
   };
-  await go("#configure/parsers/legacy"); await page.locator(".parser-current strong").filter({ hasText: "기존 기본 파서" }).waitFor();
+  await go("#configure/parsers/legacy/archived"); await page.locator(".parser-current strong").filter({ hasText: "기존 기본 파서" }).waitFor();
   assert.equal(await page.locator("aside [aria-current=page]").innerText(), "파서 관리");
   assert.equal(await page.evaluate(() => fixture.parserRawReads || 0), 0);
   for (const theme of ["SK", "Light", "Dark"]) {
@@ -146,7 +146,7 @@ try {
   await snap("protocol-candidate-test-selection");
   await parser.selectOption("00000201-1111-4111-8111-111111111111"); await snap("candidate-parser");
   await page.goBack(); await page.locator(".parser-management").waitFor(); await page.goForward(); await openProcessing();
-  await go("#configure/parsers/legacy"); await page.locator(".parser-management").waitFor();
+  await go("#configure/parsers/legacy/archived"); await page.locator(".parser-management").waitFor();
   await page.setViewportSize({ width: 390, height: 844 });
   await snap("management-mobile-KR");
   await page.getByRole("button", { name: "EN", exact: true }).click(); await snap("management-mobile-EN");

@@ -62,7 +62,7 @@ function controls(current) {
 
 async function createPartial(current) {
   const actions = controls(current), { formats, openFormats, model } = actions;
-  await current.evaluate(() => { location.hash = "#configure/parsers"; });
+  await current.evaluate(() => { location.hash = "#configure/parsers/workbench"; });
   await current.getByRole("button", { name: "파서 만들기", exact: true }).click();
   await current.getByRole("combobox", { name: "평가 데이터셋", exact: true }).selectOption(caseId(620));
   await current.getByRole("combobox", { name: "고정 버전", exact: true }).selectOption(caseId(621));
