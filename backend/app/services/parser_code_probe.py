@@ -6,7 +6,7 @@ from sqlalchemy import case, func, select
 
 from ..models import Analysis, ParserConfiguration, ParserVersion, TestRunItem, ValidationDatasetItem
 from . import parser_workbench as workbench
-from .http_parser_v6 import observed_body_status
+from .http_parser_v6 import HTTP_PARSER_VERSION as BODY_AWARE_ENGINE, observed_body_status
 from .parser_engine import DEFAULT_OPTIONS, parse_capture_payload, valid_source_spans
 from .parser_management import COMPARISON_FIELDS, MAX_SOURCE_BYTES, audit, selected_sources
 from .parser_versions import ParserVersionError, get_version
@@ -18,6 +18,7 @@ CODE_ENGINES = get_args(CodeEngine)
 MAX_REQUEST_BYTES = MAX_SOURCE_BYTES * 6 + 4096
 DATASET_READ_BATCH_SIZE = 16
 RESULT_STATUSES = ("success", "partial", "failed", "unavailable")
+HEADER_ONLY_WARNINGS = {"headers_terminator_missing", "capture_serialization_unverified"}
 
 
 def catalog(db, actor):
@@ -91,6 +92,25 @@ def _source_size(raw):
     return size
 
 
+def _comparison_status(engine, parsed):
+    status = parsed["parse_status"]
+    if engine != BODY_AWARE_ENGINE:
+        return status
+    if status == "success" and parsed.get("body_status") == "unrecognized":
+        return "partial"
+    if status == "partial" and parsed.get("body_status") == "absent":
+        warnings = set(parsed["warnings"])
+        if "headers_terminator_missing" in warnings and warnings <= HEADER_ONLY_WARNINGS:
+            return "success"
+    return status
+
+
+def _query_status(parsed, spans_valid):
+    if not spans_valid or not any(start < end for start, end in parsed["raw_source_spans"].get("request_target", [])):
+        return "unrecognized"
+    return "present" if parsed["query"] else "absent"
+
+
 def compare_dataset(db, crypto, payload, actor):
     version = workbench._dataset_version(db, payload.dataset_version_id)
     case_ids = _dataset_case_ids(version)
@@ -120,7 +140,8 @@ def compare_dataset(db, crypto, payload, actor):
                 statuses = dict.fromkeys(engines, "unavailable")
             else:
                 error_code = None
-                statuses = {engine: parse_capture_payload(raw, engine, DEFAULT_OPTIONS)["parse_status"] for engine in engines}
+                statuses = {engine: _comparison_status(engine, parse_capture_payload(raw, engine, DEFAULT_OPTIONS))
+                            for engine in engines}
             for engine, status in statuses.items():
                 counts[engine][status] += 1
             items.append({"case_id": identifier, "case_name": row.case_name, "statuses": statuses,
@@ -148,12 +169,16 @@ def compare(db, crypto, payload, actor):
         parsed = parse_capture_payload(raw, engine, DEFAULT_OPTIONS)
         if "body_status" not in parsed:
             parsed["body_status"] = observed_body_status(parsed)
-        results.append({"engine_version": engine, "parsed": parsed,
-                        "valid_source_spans": valid_source_spans(raw, parsed)})
+        spans_valid = valid_source_spans(raw, parsed)
+        parsed["query_status"] = _query_status(parsed, spans_valid)
+        results.append({"engine_version": engine, "parsed": parsed, "comparison_status": _comparison_status(engine, parsed),
+                        "valid_source_spans": spans_valid})
     first = results[0]["parsed"]
     changed = [field for field in COMPARISON_FIELDS
                if any(first.get(field) != other["parsed"].get(field) for other in results[1:])]
-    if "body" not in changed and any(row["parsed"]["body_status"] != first["body_status"] for row in results[1:]):
-        changed.append("body")
+    for field in ("body", "query"):
+        key = f"{field}_status"
+        if field not in changed and any(row["parsed"][key] != first[key] for row in results[1:]):
+            changed.append(field)
     audit(db, actor, "compare_code_parsers", source["case_id"] if source else "manual", "parser_workbench")
     return {"raw_payload": raw, "source_bytes": size, "source": source, "results": results, "changed_fields": changed}

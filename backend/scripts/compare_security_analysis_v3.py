@@ -28,7 +28,9 @@ from sqlalchemy.engine import make_url
 from sqlalchemy.orm import Session
 
 from app import worker
-from app.agent import legacy_prompts_v214, legacy_prompts_v226, legacy_prompts_v227, legacy_prompts_v228, legacy_prompts_v229, legacy_prompts_v230, legacy_prompts_v231, legacy_prompts_v232, prompts, result_editor
+from app.agent import (legacy_prompts_v214, legacy_prompts_v226, legacy_prompts_v227, legacy_prompts_v228,
+                       legacy_prompts_v229, legacy_prompts_v230, legacy_prompts_v231, legacy_prompts_v232,
+                       legacy_prompts_v239, legacy_prompts_v240, prompts, result_editor)
 from app.agent.contracts import (SecurityAnalysisOutput, SecurityAnalysisOutputV216, SecurityAnalysisOutputV220,
                                  SemanticAssessmentOutput, EvidenceSelectionCorrectionOutput)
 from app.agent.contracts_v224 import SecurityAnalysisOutputV224
@@ -143,7 +145,8 @@ def wire_model_for_revision(revision):
               "waf-system-v2.36": SecurityAnalysisOutputV234,
               "waf-system-v2.37": SecurityAnalysisOutputV237,
               "waf-system-v2.38": SecurityAnalysisOutputV238,
-              "waf-system-v2.39": SecurityAnalysisOutputV238}
+              "waf-system-v2.39": SecurityAnalysisOutputV238,
+              "waf-system-v2.40": SecurityAnalysisOutputV238}
     try:
         return models[revision.FIXED_RULES_VERSION]
     except KeyError:
@@ -220,7 +223,9 @@ def source_configuration(engine, crypto, profile_name):
 def revision_capture(revision):
     original = prompt_snapshots._build_snapshot
     def snapshot(version, crypto, *, origin="enqueue", rules=None):
-        return original(version, crypto, origin=origin, rules=rules or revision)
+        # This scratch evaluation explicitly selects its immutable rules for
+        # each arm. The administrator admission default must not override it.
+        return original(version, crypto, origin=origin, rules=revision)
     with patch.object(prompt_snapshots, "_build_snapshot", snapshot):
         if revision is legacy_prompts_v214:
             with patch.object(evidence_editor, "VERSION", result_editor.VERSION), patch.object(
@@ -333,6 +338,7 @@ def pipeline_hashes():
              root / "backend/app/worker_v237.py", root / "backend/app/worker_entrypoint_v237.py",
              root / "backend/app/worker_v238.py", root / "backend/app/worker_entrypoint_v238.py",
              root / "backend/app/worker_v239.py", root / "backend/app/worker_entrypoint_v239.py",
+             root / "backend/app/worker_v240.py", root / "backend/app/worker_entrypoint_v240.py",
              root / "backend/app/signature_explanation_schemas.py"]
     paths.extend((root / "backend/app/agent").glob("*.py"))
     paths.extend(root / "backend/app/services" / (name + ".py") for name in (
@@ -369,6 +375,7 @@ def pipeline_hashes():
         "evidence_display_worker_v238", "evidence_display_jobs_v4", "evidence_relation_dispatch",
         "worker_runtime_v239", "worker_concurrency_v239", "model_validation_worker_v239", "worker_coordinator_v239",
         "evidence_display_worker_v239", "evidence_relation_dispatch_v239",
+        "worker_runtime_v240", "worker_concurrency_v240", "worker_coordinator_v240", "evidence_relation_dispatch_v240",
         "core_evidence_v4", "evidence_display_plan_v3"))
     hashes = {str(path.relative_to(root)): hashlib.sha256(path.read_bytes()).hexdigest() for path in sorted(set(paths))}
     digest = hashlib.sha256(json.dumps(hashes, sort_keys=True, separators=(",", ":")).encode()).hexdigest()
@@ -494,8 +501,11 @@ def run(args):
     baseline = {"v2.14": legacy_prompts_v214, "v2.26": legacy_prompts_v226,
                 "v2.27": legacy_prompts_v227, "v2.28": legacy_prompts_v228,
                 "v2.29": legacy_prompts_v229, "v2.30": legacy_prompts_v230, "v2.31": legacy_prompts_v231,
-                "v2.32": legacy_prompts_v232}[args.baseline_version]
-    revisions = (frozen_diagnostic_revision(),) if diagnostic else (baseline, prompts)
+                "v2.32": legacy_prompts_v232, "v2.39": legacy_prompts_v239}[args.baseline_version]
+    candidate_revision = {"v2.39": legacy_prompts_v239, "v2.40": legacy_prompts_v240}[args.candidate_version]
+    if not diagnostic and baseline.FIXED_RULES_VERSION == candidate_revision.FIXED_RULES_VERSION:
+        raise ValueError("evaluation_revisions_must_differ")
+    revisions = (frozen_diagnostic_revision(),) if diagnostic else (baseline, candidate_revision)
     cases = diagnostic_cases(args.samples_root) if diagnostic else synthetic_cases(args.samples_root)
     mode = "frozen-v215-diagnostic-ten" if diagnostic else "paired-comparison-thirty"
     if not args.execute_model_calls:
@@ -535,7 +545,7 @@ def run(args):
             "rules_hashes": {revision.FIXED_RULES_VERSION: hashlib.sha256(revision.FIXED_INSTRUCTIONS.encode()).hexdigest()
                              for revision in revisions},
             "wire_schema_hashes": {revision.FIXED_RULES_VERSION: hashlib.sha256(json.dumps(
-                (compact_strict_schema(model.model_json_schema()) if revision.FIXED_RULES_VERSION in {"waf-system-v2.26", "waf-system-v2.27", "waf-system-v2.28", "waf-system-v2.29", "waf-system-v2.30", "waf-system-v2.31", "waf-system-v2.32", "waf-system-v2.34", "waf-system-v2.35", "waf-system-v2.36", "waf-system-v2.37", "waf-system-v2.38", "waf-system-v2.39"}
+                (compact_strict_schema(model.model_json_schema()) if revision.FIXED_RULES_VERSION in {"waf-system-v2.26", "waf-system-v2.27", "waf-system-v2.28", "waf-system-v2.29", "waf-system-v2.30", "waf-system-v2.31", "waf-system-v2.32", "waf-system-v2.34", "waf-system-v2.35", "waf-system-v2.36", "waf-system-v2.37", "waf-system-v2.38", "waf-system-v2.39", "waf-system-v2.40"}
                  else strict_json_schema(model.model_json_schema()) if values["provider"] == "openai" else model.model_json_schema()),
                 ensure_ascii=False, separators=(",", ":")).encode()).hexdigest()
                 for revision, model in ((revision, wire_model_for_revision(revision))
@@ -590,7 +600,7 @@ def run(args):
                     started, previous_wait = time.monotonic(), authority.wait_ms
                     try:
                         authority()
-                        from app.services.worker_runtime_v239 import process_moduagent
+                        from app.services.worker_runtime_v240 import process_moduagent
                         process_moduagent(db, crypto, row, "", settings.verifier_confidence_threshold, request_check=authority)
                     except Exception as exc:
                         db.rollback()
@@ -631,8 +641,10 @@ def main(argv=None):
     parser.add_argument("--profile-name")
     parser.add_argument("--output-dir", type=Path)
     parser.add_argument("--execute-model-calls", action="store_true")
-    parser.add_argument("--baseline-version", choices=("v2.14", "v2.26", "v2.27", "v2.28", "v2.29", "v2.30", "v2.31", "v2.32"), default="v2.14",
+    parser.add_argument("--baseline-version", choices=("v2.14", "v2.26", "v2.27", "v2.28", "v2.29", "v2.30", "v2.31", "v2.32", "v2.39"), default="v2.14",
                         help="Pinned baseline for comparison; no calls without --execute-model-calls")
+    parser.add_argument("--candidate-version", choices=("v2.39", "v2.40"), default="v2.39",
+                        help="Pinned comparison revision; choose v2.40 for field-aware evidence")
     parser.add_argument("--diagnostic-ten", action="store_true", help="Exactly ten targeted cases, frozen v2.15 only; no baseline calls")
     parser.add_argument("--runtime-config-stdin", "--context-stdin", action="store_true",
                         help="Read only DB URL, encryption key/version and threshold from a direct private runtime pipe")

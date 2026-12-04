@@ -28,7 +28,7 @@ const body = "본문 /@/ 값";
 const raw = [requestLine, header, "", body].join("#015#12");
 const endMarker = '" /@/';
 const emptyBodyRaw = [requestLine, header, "", endMarker].join("#015#12");
-const emptyBodyDatasetRaw = ["GET /health?item=1 HTTP/1.1", header, "Content-Length: 0"].join("#015#12");
+const emptyBodyDatasetRaw = ["GET /health HTTP/1.1", header, "Content-Length: 0"].join("#015#12");
 const span = value => {
   const start = raw.indexOf(value);
   assert.ok(start >= 0);
@@ -36,7 +36,7 @@ const span = value => {
 };
 const parsed = {
   parse_status: "success", method: "POST", uri: "/health", protocol: "HTTP/1.1",
-  query: [["item", "1"]], headers: { host: ["example.test"] }, body, body_status: "present",
+  query: [["item", "1"]], query_status: "present", headers: { host: ["example.test"] }, body, body_status: "present",
   raw_source_spans: { method: [span("POST")], path: [span("/health")], protocol: [span("HTTP/1.1")],
     query: [span("item=1")], headers: [span(header)], body: [span(body)] },
   warnings: ["capture_serialization_unverified"],
@@ -69,32 +69,32 @@ const batch = { dataset_version_id: datasetId, engine_versions: [baseline, candi
     datasetCase(unavailableId, "원문 확인 불가", "unavailable", "unavailable", "parser_source_unreadable")],
 };
 function partialParsed(value, uri, contentLength = "5") {
-  const targetStart = value.indexOf(uri), protocolStart = value.indexOf("HTTP/1.1"), queryStart = value.indexOf("item=1");
+  const targetStart = value.indexOf(uri), protocolStart = value.indexOf("HTTP/1.1");
   return { parse_status: "partial", method: "GET", uri, protocol: "HTTP/1.1", query: [],
     headers: { host: ["example.test"], "content-length": [contentLength] }, body: "", body_status: "unrecognized", warnings: ["headers_terminator_missing"],
     raw_source_spans: { method: [[0, 3]], path: [[targetStart, targetStart + uri.length]],
       protocol: [[protocolStart, protocolStart + 8]], headers: [[value.indexOf(header), value.length]],
-      ...(queryStart >= 0 ? { query: [[queryStart, queryStart + 6]] } : {}) },
+      request_target: [[targetStart, targetStart + uri.length]] },
   };
 }
 const unreadParsed = { parse_status: "failed", method: null, uri: null, protocol: null, query: [],
   headers: {}, body: "", warnings: ["request_line_not_recognized"], raw_source_spans: {} };
-function detail(value, id, oldParsed, newParsed) {
+function detail(value, id, oldParsed, newParsed, comparisonStatus = newParsed.parse_status) {
   const changedFields = Object.keys(newParsed).filter(field => JSON.stringify(oldParsed[field]) !== JSON.stringify(newParsed[field]));
   return { raw_payload: value, source_bytes: Buffer.byteLength(value),
     source: { kind: "dataset_version", case_id: id, case_name: batch.items.find(item => item.case_id === id).case_name },
     results: [{ engine_version: baseline, parsed: oldParsed, valid_source_spans: true },
-      { engine_version: candidate, parsed: newParsed, valid_source_spans: true }],
+      { engine_version: candidate, parsed: newParsed, valid_source_spans: true, comparison_status: comparisonStatus }],
     changed_fields: changedFields,
   };
 }
 const firstPartialParsed = partialParsed(firstPartial, "/first");
 const secondPartialParsed = partialParsed(secondPartial, "/later");
-const emptyBodyDatasetParsed = { ...partialParsed(emptyBodyDatasetRaw, "/health", "0"), query: [["item", "1"]], body_status: "absent" };
+const emptyBodyDatasetParsed = partialParsed(emptyBodyDatasetRaw, "/health", "0");
 const details = { [caseId]: detail(emptyBodyDatasetRaw, caseId, emptyBodyDatasetParsed,
-    { ...emptyBodyDatasetParsed, parse_status: "success", warnings: [] }),
+    { ...emptyBodyDatasetParsed, query_status: "absent", body_status: "absent" }, "success"),
   [firstPartialId]: detail(firstPartial, firstPartialId, { ...firstPartialParsed, body_status: undefined }, firstPartialParsed),
-  [unreadId]: detail(unread, unreadId, unreadParsed, unreadParsed),
+  [unreadId]: detail(unread, unreadId, unreadParsed, { ...unreadParsed, query_status: "unrecognized" }),
   [secondPartialId]: detail(secondPartial, secondPartialId, secondPartialParsed, secondPartialParsed),
 };
 
@@ -234,6 +234,7 @@ try {
   await original.waitFor();
   assert.equal(await original.textContent(), emptyBodyRaw);
   const bodyCells = results.getByRole("row").filter({ has: page.getByRole("rowheader", { name: /^본문/ }) }).getByRole("cell");
+  const queryCells = results.getByRole("row").filter({ has: page.getByRole("rowheader", { name: /^쿼리/ }) }).getByRole("cell");
   assert.deepEqual(await bodyCells.allTextContents(), [endMarker, "본문 없음"]);
   assert.equal(await results.getByRole("button", { name: "HTTP v6 본문", exact: true }).count(), 0);
 
@@ -268,7 +269,9 @@ try {
   const waitForRaw = value => page.waitForFunction(text => document.querySelector(".parser-code-bench pre.pw-raw-source")?.textContent === text, value);
   assert.equal(await selectedLog.inputValue(), caseId);
   await waitForRaw(emptyBodyDatasetRaw);
-  assert.deepEqual(await bodyCells.allTextContents(), ["본문 없음", "본문 없음"]);
+  assert.deepEqual(await bodyCells.allTextContents(), ["미인식", "본문 없음"]);
+  assert.deepEqual(await queryCells.allTextContents(), ["쿼리 없음", "쿼리 없음"]);
+  assert.deepEqual(await results.locator(".parser-code-state").allTextContents(), ["일부 인식", "인식"]);
   await capture("03-dataset-comparison");
 
   await status("HTTP v6 인식").click();
@@ -298,6 +301,7 @@ try {
   await status("HTTP v6 미인식").click();
   await waitForRaw(unread);
   assert.equal(await selectedLog.inputValue(), unreadId);
+  assert.deepEqual(await queryCells.allTextContents(), ["미인식", "미인식"]);
   await status("전체 보기").click();
   assert.equal(await selectedLog.inputValue(), unreadId);
   assert.equal(await original.textContent(), unread);

@@ -98,10 +98,16 @@ def test_v6_body_correction_compares_with_the_original_capture(client):
         response = client.post(COMPARE, json={"engine_versions": [V5, V6], "raw_payload": raw})
         assert response.status_code == 200, response.text
         result = response.json()
-        before, after = [row["parsed"] for row in result["results"]]
+        baseline, candidate = result["results"]
+        before, after = baseline["parsed"], candidate["parsed"]
         assert result["raw_payload"] == raw and "body" in result["changed_fields"]
         assert (before["body_status"], after["body_status"]) == (previous, "absent")
         assert after["body"] == ""
+        assert candidate["comparison_status"] == "success"
+        assert (before["query_status"], after["query_status"]) == ("present", "present")
+        if not suffix:
+            assert baseline["comparison_status"] == after["parse_status"] == "partial"
+            assert "headers_terminator_missing" in after["warnings"]
 
 
 def test_dataset_comparison_checks_exact_membership_and_audits_source(client):
@@ -182,7 +188,38 @@ def test_whole_dataset_comparison_returns_ordered_counts_and_lazy_detail(client,
     assert response.status_code == 200, response.text
     detail = response.json()
     assert detail["raw_payload"] == raw_examples[1]
-    assert {row["engine_version"]: row["parsed"]["parse_status"] for row in detail["results"]} == result["items"][-2]["statuses"]
+    assert {row["engine_version"]: row["comparison_status"] for row in detail["results"]} == result["items"][-2]["statuses"]
+
+
+def test_recognized_absence_and_unread_fields_have_consistent_detail_and_batch_status(client):
+    login(client)
+    examples = [
+        ("GET /sample HTTP/1.1\r\nHost: example.invalid\r\n", "partial", "success", "absent", "absent"),
+        ("POST /sample HTTP/1.1\r\nContent-Length: 4\r\n\r\n", "success", "partial", "absent", "unrecognized"),
+        ("GET /sample?q=1 HTTP/1.1\r\nHost: example.invalid\r\nX-Cli", "partial", "partial", "present", "unrecognized"),
+        ("unrecognized-fixture", "failed", "failed", "unrecognized", "unrecognized"),
+    ]
+    _, version_id, captures = _dataset(client, len(examples))
+    crypto = client.app.state.crypto
+    with client.app.state.session_factory() as db:
+        for case_id, (raw, *_expected) in zip(captures, examples, strict=True):
+            db.get(ValidationDatasetItem, case_id).event_ciphertext = crypto.encrypt_text(json.dumps({"payload": raw}))
+        db.commit()
+
+    response = client.post(DATASET_COMPARE, json={"engine_versions": [V6], "dataset_version_id": version_id})
+    assert response.status_code == 200, response.text
+    batch = response.json()
+    assert batch["counts"][V6] == {"success": 1, "partial": 2, "failed": 1, "unavailable": 0}
+    for row, case in zip(batch["items"], examples, strict=True):
+        raw, runtime_status, comparison_status, query_status, body_status = case
+        response = client.post(COMPARE, json={"engine_versions": [V6],
+            "source": {"dataset_version_id": version_id, "case_id": row["case_id"]}})
+        assert response.status_code == 200, response.text
+        result = response.json()["results"][0]
+        assert response.json()["raw_payload"] == raw
+        assert result["comparison_status"] == row["statuses"][V6] == comparison_status
+        parsed = result["parsed"]
+        assert (parsed["parse_status"], parsed["query_status"], parsed["body_status"]) == (runtime_status, query_status, body_status)
 
 
 def test_whole_dataset_comparison_rejects_invalid_input_and_cross_dataset_membership(client):

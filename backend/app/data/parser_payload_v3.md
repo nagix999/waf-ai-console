@@ -28,6 +28,13 @@ the marker inside a longer body and keeps declared-but-missing body data
 unrecognized. An absent body refers to the capture and does not establish
 whether the live request was fully collected.
 
+In Parser Management, HTTP v6 counts a recognized request with an absent body
+as recognized when the only structural warning is the omitted blank separator.
+The parser's original status and warning remain visible in the details.
+The dataset counts and selected log use the same comparison status. The query
+cell distinguishes missing parameters on a recognized target from a target
+whose query could not be read.
+
 ## Versioned scope
 
 Rule work uses `vendor-payload-v4` for earlier baselines and `vendor-payload-v5`

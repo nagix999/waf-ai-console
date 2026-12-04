@@ -9,7 +9,7 @@ from .analysis import AnalysisIngestError
 from .evidence_editor import EditorSnapshot, capture_editor_profile
 from .input_schemas import read_schema_snapshot
 from .prompt_policies import get_policy_version, read_policy_text
-from .prompt_snapshots import load_analysis_prompt
+from .prompt_snapshots import SIGNATURE_SNAPSHOT_RULES, load_analysis_prompt
 from .parser_versions import parser_metadata, read_parser_snapshot
 from .signature_explanations import read_snapshot as read_explanations, metadata as explanation_metadata, event_snapshot
 
@@ -69,8 +69,8 @@ def snapshot_from_run(run, crypto, *, include_parser=None):
     if display:
         snapshot["evidence_editor"] = editor_metadata(display)
     explanations = read_explanations(crypto, run,
-        allow_legacy=prompt.fixed_rules_version not in {"waf-system-v2.23", "waf-system-v2.24", "waf-system-v2.25", "waf-system-v2.26", "waf-system-v2.27", "waf-system-v2.28", "waf-system-v2.29", "waf-system-v2.30", "waf-system-v2.31", "waf-system-v2.32", "waf-system-v2.34", "waf-system-v2.35", "waf-system-v2.36", "waf-system-v2.37", "waf-system-v2.38", "waf-system-v2.39"})
-    if prompt.fixed_rules_version in {"waf-system-v2.23", "waf-system-v2.24", "waf-system-v2.25", "waf-system-v2.26", "waf-system-v2.27", "waf-system-v2.28", "waf-system-v2.29", "waf-system-v2.30", "waf-system-v2.31", "waf-system-v2.32", "waf-system-v2.34", "waf-system-v2.35", "waf-system-v2.36", "waf-system-v2.37", "waf-system-v2.38", "waf-system-v2.39"}:
+        allow_legacy=prompt.fixed_rules_version not in SIGNATURE_SNAPSHOT_RULES)
+    if prompt.fixed_rules_version in SIGNATURE_SNAPSHOT_RULES:
         snapshot["schema_version"] = 4
         snapshot["signature_explanations"] = explanation_metadata(explanations)
     elif explanations["version_id"] is not None:
@@ -111,11 +111,11 @@ def verify_configuration(run, crypto, analysis=None):
             if queued_parser != run_parser:
                 raise ValueError()
             run_explanations = read_explanations(crypto, run,
-                allow_legacy=run_prompt.fixed_rules_version not in {"waf-system-v2.23", "waf-system-v2.24", "waf-system-v2.25", "waf-system-v2.26", "waf-system-v2.27", "waf-system-v2.28", "waf-system-v2.29", "waf-system-v2.30", "waf-system-v2.31", "waf-system-v2.32", "waf-system-v2.34", "waf-system-v2.35", "waf-system-v2.36", "waf-system-v2.37", "waf-system-v2.38", "waf-system-v2.39"})
+                allow_legacy=run_prompt.fixed_rules_version not in SIGNATURE_SNAPSHOT_RULES)
             queued_explanations = read_explanations(crypto, analysis,
-                allow_legacy=run_prompt.fixed_rules_version not in {"waf-system-v2.23", "waf-system-v2.24", "waf-system-v2.25", "waf-system-v2.26", "waf-system-v2.27", "waf-system-v2.28", "waf-system-v2.29", "waf-system-v2.30", "waf-system-v2.31", "waf-system-v2.32", "waf-system-v2.34", "waf-system-v2.35", "waf-system-v2.36", "waf-system-v2.37", "waf-system-v2.38", "waf-system-v2.39"})
+                allow_legacy=run_prompt.fixed_rules_version not in SIGNATURE_SNAPSHOT_RULES)
             expected_explanations = event_snapshot(run_explanations, analysis.waf_vendor, analysis.signature)
-            if run_prompt.fixed_rules_version in {"waf-system-v2.23", "waf-system-v2.24", "waf-system-v2.25", "waf-system-v2.26", "waf-system-v2.27", "waf-system-v2.28", "waf-system-v2.29", "waf-system-v2.30", "waf-system-v2.31", "waf-system-v2.32", "waf-system-v2.34", "waf-system-v2.35", "waf-system-v2.36", "waf-system-v2.37", "waf-system-v2.38", "waf-system-v2.39"}:
+            if run_prompt.fixed_rules_version in SIGNATURE_SNAPSHOT_RULES:
                 if queued_explanations != expected_explanations:
                     raise ValueError()
             elif queued_explanations["version_id"] is not None:

@@ -1,6 +1,7 @@
 """One transactional Production mutation path, qualified by frozen evidence."""
 from sqlalchemy import select
 
+from ..agent.legacy_prompts_v240 import FIXED_RULES_VERSION as FIELD_AWARE_RULES_VERSION
 from ..models import (AccessAudit, AgentConfiguration, Analysis, ProductionPromotion,
                       PromptPolicyState, PromptPolicyVersion, InputSchemaVersion, TestEvaluation, TestRun, VLLMProfile, ValidationDatasetItem,
                       ValidationDatasetVersion, ParserJob)
@@ -13,7 +14,7 @@ from .input_schemas import (activate_schema_version, get_schema_state, get_schem
                             load_definition, pin_schema)
 from .official_evaluations import METRICS_VERSION, ground_truth_metadata
 from .prompt_policies import get_active_policy, get_policy_version, read_policy_text
-from .prompt_snapshots import pin_analysis_prompt
+from .prompt_snapshots import SIGNATURE_SNAPSHOT_RULES, pin_analysis_prompt
 from .test_runs import describe_run, write_lock
 from .vllm_profiles import profile_fingerprint
 from .parser_versions import (BASELINE_ID, VENDOR_RULE_ENGINES, activate_parser_version, ensure_parser_state,
@@ -27,7 +28,7 @@ def fail(code):
 
 
 def live_snapshot(db, crypto, settings, *, roles=None, prompt_id=None, schema_id=None,
-                  parser_id=None, include_parser=None, signature_explanation_id=None):
+                  parser_id=None, include_parser=None, signature_explanation_id=None, use_candidate_rules=False):
     production = roles is None and prompt_id is None
     roles = roles or configuration_document(db)["assignments"]["production"]
     primary = db.get(VLLMProfile, roles["primary_profile_id"]) if roles["primary_profile_id"] else None
@@ -39,9 +40,10 @@ def live_snapshot(db, crypto, settings, *, roles=None, prompt_id=None, schema_id
         profile_metadata={"verifier_profile": profile_metadata(verifier) if verifier else {
             "model_profile_id": None, "profile_fingerprint": None},
             "verifier_confidence_threshold": settings.verifier_confidence_threshold})
-    queued_prompt = pin_analysis_prompt(db, crypto, temporary, version_id=prompt_id, production=production)
+    queued_prompt = pin_analysis_prompt(db, crypto, temporary, version_id=prompt_id, production=production,
+                                        use_candidate_rules=use_candidate_rules)
     selected_explanations = explanation_state(db).active_version_id if production else signature_explanation_id
-    if queued_prompt.fixed_rules_version in {"waf-system-v2.23", "waf-system-v2.24", "waf-system-v2.25", "waf-system-v2.26", "waf-system-v2.27", "waf-system-v2.28", "waf-system-v2.29", "waf-system-v2.30", "waf-system-v2.31", "waf-system-v2.32", "waf-system-v2.34", "waf-system-v2.35", "waf-system-v2.36", "waf-system-v2.37", "waf-system-v2.38", "waf-system-v2.39"}:
+    if queued_prompt.fixed_rules_version in SIGNATURE_SNAPSHOT_RULES:
         pin_explanations(db, crypto, temporary, version_id=selected_explanations,
                          selection_origin="production" if production else "candidate")
     elif selected_explanations is not None:
@@ -187,7 +189,8 @@ def preflight(db, crypto, settings, identifier):
                 prompt_id=snapshot["prompt"]["policy_version_id"], schema_id=snapshot["input_schema"]["version_id"],
                 parser_id=parser["version_id"] if parser else BASELINE_ID,
                 signature_explanation_id=snapshot.get("signature_explanations", {}).get("version_id"),
-                include_parser=snapshot["schema_version"] >= 2)
+                include_parser=snapshot["schema_version"] >= 2,
+                use_candidate_rules=snapshot["prompt"]["fixed_rules_version"] == FIELD_AWARE_RULES_VERSION)
             same_instructions = candidate_now == snapshot
         except ValueError:
             valid_profiles = False

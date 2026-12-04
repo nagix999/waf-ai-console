@@ -15,7 +15,7 @@ from .analysis import AnalysisIngestError
 from .evaluation import evaluation_relation, latest_labels, metadata_from_row, summarize_evaluations
 from .internal_egress import allowed_targets_from_db
 from .initial_assessment import split_admission
-from .prompt_snapshots import load_analysis_prompt, pin_analysis_prompt
+from .prompt_snapshots import SIGNATURE_SNAPSHOT_RULES, load_analysis_prompt, pin_analysis_prompt
 from .input_schemas import InputSchemaError, get_schema_version, pin_schema
 from .parser_versions import ParserVersionError, copy_parser_snapshot, pin_parser
 from .upload_expected_labels import enqueue_test_upload_row
@@ -95,7 +95,8 @@ def create_run_record(db, crypto, settings, *, name, idempotency_key, request_ha
         profile = None
         metadata.update(model_profile="stub", llm_called=False)
     temporary = Analysis()
-    pin_analysis_prompt(db, crypto, temporary, version_id=candidate.prompt_policy_version_id if candidate else None)
+    pin_analysis_prompt(db, crypto, temporary, version_id=candidate.prompt_policy_version_id if candidate else None,
+                        use_candidate_rules=candidate is not None)
     from .evidence_editor import capture_editor
     from .evidence_display_jobs_v4 import DisplayEditorSnapshot, capture_for_purpose
     editor = candidate_editor if candidate is not None else capture_for_purpose(db, crypto, "test") if mode == "moduagent" and not model_test else None
@@ -153,7 +154,7 @@ def create_run_record(db, crypto, settings, *, name, idempotency_key, request_ha
             selected_explanations = defaults.signature_explanation_version_id if defaults else None
         else:
             selected_explanations = None
-        if load_analysis_prompt(run, crypto).fixed_rules_version in {"waf-system-v2.23", "waf-system-v2.24", "waf-system-v2.25", "waf-system-v2.26", "waf-system-v2.27", "waf-system-v2.28", "waf-system-v2.29", "waf-system-v2.30", "waf-system-v2.31", "waf-system-v2.32", "waf-system-v2.34", "waf-system-v2.35", "waf-system-v2.36", "waf-system-v2.37", "waf-system-v2.38", "waf-system-v2.39"}:
+        if load_analysis_prompt(run, crypto).fixed_rules_version in SIGNATURE_SNAPSHOT_RULES:
             pin_explanations(db, crypto, run, version_id=selected_explanations,
                              selection_origin="candidate" if candidate else "test")
             if model_test is not None:

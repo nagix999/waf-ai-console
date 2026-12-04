@@ -11,7 +11,7 @@ from ..models import Analysis, Review
 from ..schemas import AnalysisDetail, AnalysisInput, AnalysisSummary
 from .crypto import CryptoService
 from .timing import analysis_timings
-from .prompt_snapshots import PromptSnapshot, PromptSnapshotError, load_analysis_prompt, pin_analysis_prompt
+from .prompt_snapshots import SIGNATURE_SNAPSHOT_RULES, PromptSnapshot, PromptSnapshotError, load_analysis_prompt, pin_analysis_prompt
 from .prompt_policies import PromptPolicyError
 from .evaluation import attach_evaluations
 from .input_schemas import InputSchemaError, pin_schema, read_schema_snapshot, schema_metadata, validate_event
@@ -197,7 +197,7 @@ def enqueue_analysis(
             row.prompt_version = prompt_snapshot.prompt_version
             row.prompt_snapshot_ciphertext = crypto.encrypt_text(prompt_snapshot.model_dump_json())
             admitted_prompt = load_analysis_prompt(row, crypto)
-        if admitted_prompt.fixed_rules_version in {"waf-system-v2.23", "waf-system-v2.24", "waf-system-v2.25", "waf-system-v2.26", "waf-system-v2.27", "waf-system-v2.28", "waf-system-v2.29", "waf-system-v2.30", "waf-system-v2.31", "waf-system-v2.32", "waf-system-v2.34", "waf-system-v2.35", "waf-system-v2.36", "waf-system-v2.37", "waf-system-v2.38", "waf-system-v2.39"}:
+        if admitted_prompt.fixed_rules_version in SIGNATURE_SNAPSHOT_RULES:
             from .signature_explanations import ensure_state, pin_snapshot
             selected_explanations = ensure_state(db).active_version_id if analysis_purpose == "production" else None
             pin_snapshot(db, crypto, row, version_id=selected_explanations,

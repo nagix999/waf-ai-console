@@ -47,6 +47,25 @@ def test_dry_run_uses_only_fixed_synthetic_files_not_runtime_or_model(monkeypatc
         assert [values.count(verdict) for verdict in comparison.VERDICTS] == [4, 4, 2]
 
 
+def test_field_aware_comparison_pair_has_same_wire_contract_and_no_dry_run_calls(monkeypatch, capsys):
+    monkeypatch.setattr(comparison, "get_settings", lambda: pytest.fail("dry run must not read runtime"))
+    assert comparison.main(["--baseline-version", "v2.39", "--candidate-version", "v2.40", "--samples-root", str(ROOT)]) == 0
+    plan = json.loads(capsys.readouterr().out)
+    assert plan["revisions"] == ["waf-system-v2.39", "waf-system-v2.40"]
+    assert plan["analyses"] == 60 and plan["model_calls_made"] == 0
+    assert comparison.wire_model_for_revision(comparison.legacy_prompts_v240) is SecurityAnalysisOutputV238
+
+
+def test_synthetic_comparison_uses_each_arm_instead_of_test_admission_candidate(monkeypatch):
+    def record_revision(version, crypto, *, origin, rules):
+        return version, crypto, origin, rules
+
+    monkeypatch.setattr(comparison.prompt_snapshots, "_build_snapshot", record_revision)
+    with comparison.revision_capture(comparison.legacy_prompts_v239):
+        captured = comparison.prompt_snapshots._build_snapshot("policy", "synthetic", rules=comparison.legacy_prompts_v240)
+    assert captured == ("policy", "synthetic", "enqueue", comparison.legacy_prompts_v239)
+
+
 def test_diagnostic_ten_is_exact_frozen_single_revision_without_runtime_reads(monkeypatch, capsys):
     monkeypatch.setattr(comparison, "get_settings", lambda: pytest.fail("dry diagnostic must not read runtime"))
     assert comparison.main(["--diagnostic-ten", "--samples-root", str(ROOT)]) == 0

@@ -53,23 +53,39 @@ function fieldSpans(result, field) {
     .map(([start, end]) => ({ start, end }));
 }
 
+function hasQuerylessTarget(result, raw) {
+  if (typeof raw !== "string") return false;
+  const [range, other] = fieldSpans(result, "request_target");
+  if (!range || other || !Number.isInteger(range.start) || !Number.isInteger(range.end)
+      || range.start < 0 || range.end <= range.start) return false;
+  const characters = Array.from(raw);
+  return range.end <= characters.length && !characters.slice(range.start, range.end).includes("?");
+}
+
 function Comparison({ data, selected, onSelect, w }) {
   return <>
     <div className="parser-code-table">
-      <table><thead><tr><th scope="col">{w("항목", "Field")}</th>{data.results.map(result => <th scope="col" key={result.engine_version}>
-        {engineLabel(result.engine_version)} <span className="parser-code-state" data-status={result.parsed.parse_status}>
-          {w(...(STATUSES[result.parsed.parse_status] || STATUSES.failed))}</span>
-        {LINE_ENDINGS[result.parsed.capture_format?.line_endings] && <small>{w("줄바꿈", "Line breaks")} {LINE_ENDINGS[result.parsed.capture_format.line_endings]}</small>}
-      </th>)}</tr></thead><tbody>{FIELDS.map(([field, ko, en]) => <tr key={field} data-changed={data.changed_fields?.includes(field)}>
+      <table><thead><tr><th scope="col">{w("항목", "Field")}</th>{data.results.map(result => {
+        const status = result.comparison_status || result.parsed.parse_status;
+        const lineEnding = LINE_ENDINGS[result.parsed.capture_format?.line_endings];
+        return <th scope="col" key={result.engine_version}>
+          {engineLabel(result.engine_version)} <span className="parser-code-state" data-status={status}>
+            {w(...(STATUSES[status] || STATUSES.failed))}</span>
+          {lineEnding && <small>{w("줄바꿈", "Line breaks")} {lineEnding}</small>}
+        </th>;
+      })}</tr></thead><tbody>{FIELDS.map(([field, ko, en]) => <tr key={field} data-changed={data.changed_fields?.includes(field)}>
         <th scope="row">{w(ko, en)}{data.changed_fields?.includes(field) && <small>{w("차이", "Differs")}</small>}</th>
         {data.results.map(result => {
-          const bodyStatus = field === "body" ? result.parsed.body_status : null;
-          const value = bodyStatus === "absent" || bodyStatus === "unrecognized" ? "" : fieldText(result.parsed, field);
+          const status = field === "body" || field === "query" ? result.parsed[`${field}_status`] : null;
+          const value = status === "absent" || status === "unrecognized" ? "" : fieldText(result.parsed, field);
           const active = selected?.field === field && selected?.engine === result.engine_version;
           let empty = "—";
           if (field === "body" && !value) {
-            const absent = bodyStatus === "absent" || (bodyStatus == null && fieldSpans(result, field).length > 0);
+            const absent = status === "absent" || (status == null && fieldSpans(result, field).length > 0);
             empty = absent ? w("본문 없음", "No body") : w("미인식", "Unread");
+          } else if (field === "query" && !value) {
+            const absent = status === "absent" || (status == null && hasQuerylessTarget(result, data.raw_payload));
+            empty = absent ? w("쿼리 없음", "No query") : w("미인식", "Unread");
           }
           return <td key={result.engine_version} data-active={active}>{value ? <button className="parser-code-value" type="button"
             aria-pressed={active} aria-label={`${engineLabel(result.engine_version)} ${w(ko, en)}`}
