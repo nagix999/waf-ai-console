@@ -5,11 +5,13 @@ import os
 import pytest
 from pydantic import ValidationError
 
+from app.core_result_contracts import core_legacy_result_projection
 from app.models import Analysis
 from app.result_contracts import AnalysisResultV3, legacy_result_projection, validate_new_result
 from app.schemas import AnalysisDetail
 from app.services.analysis_exports import build_report
 from app.services.analyst_presentation import assessment_view
+from app.services.core_evidence_v4 import build_core_result
 from app.services.test_run_exports import evidence_columns, selected_columns
 from app.services.test_export_columns import column_catalog
 
@@ -129,6 +131,38 @@ def test_explicit_compatibility_projection_preserves_source_and_saved_result():
     assert old["analyst_assessment"]["evidence"][0]["supports"] == "false_positive"
     assert old["tuning_recommendation"]["recommended"] is False
     assert old["analyst_checks"] == []
+
+
+def test_field_aligned_long_excerpt_preserves_v3_source_and_v2_compatibility():
+    original = result_fixture()
+    original["policy"].update(fixed_rules_version="waf-system-v2.45", prompt_version="waf-judgment-v2.45/policy-1")
+    excerpt = "한🧩" * 250
+    original["evidence"][0].update(excerpt=excerpt, source_spans=[{"start": 5, "end": 505}, {"start": 900, "end": 1400}])
+    saved = validate_new_result(original)
+    public = build_core_result(saved)["result"]
+    assert public.model_dump(mode="json")["evidence"] == saved["evidence"]
+    for projection in (legacy_result_projection(saved), core_legacy_result_projection(public)):
+        assert projection["evidence"][0]["excerpt"] == excerpt[:300]
+        assert projection["primary"]["evidence"][0]["excerpt"] == excerpt[:300]
+        item = projection["analyst_assessment"]["evidence"][0]
+        assert item["excerpt"] == excerpt[:300]
+        assert item["source_spans"] == [{"start": 5, "end": 305}, {"start": 900, "end": 1200}]
+    assert saved["evidence"] == original["evidence"]
+
+
+@pytest.mark.parametrize(("rules", "length", "span_length"), [
+    ("waf-system-v2.44", 301, 301),
+    ("waf-system-v2.45", 501, 501),
+    ("waf-system-v2.45", 301, 300),
+    ("waf-system-v2.45", 301, 0),
+])
+def test_long_excerpt_requires_v245_and_an_exact_length_source_span(rules, length, span_length):
+    result = result_fixture()
+    result["policy"]["fixed_rules_version"] = rules
+    result["evidence"][0].update(excerpt="가" * length,
+        source_spans=[{"start": 5, "end": 5 + span_length}] if span_length else [])
+    with pytest.raises(ValidationError):
+        validate_new_result(result)
 
 
 def test_new_and_legacy_display_same_fixed_classification_without_rewrites():

@@ -6,7 +6,7 @@ from types import SimpleNamespace
 import httpx
 import pytest
 
-from app import worker, worker_entrypoint_embeddings, worker_v244
+from app import worker, worker_v244
 from app.agent import evidence_pipeline_v243, evidence_pipeline_v244, legacy_prompts_v243, legacy_prompts_v244, prompts
 from app.models import AgentRun, Analysis
 from app.services import worker_coordinator_v244, worker_runtime_v243, worker_runtime_v244
@@ -17,10 +17,6 @@ from test_candidate_configurations import candidate, direct
 from test_context_input_v244 import note_parts, request as multipart_request
 from test_flat_evidence_v228 import wire
 from test_source_repair_length_recovery_v239 import stage, user_document
-
-
-def test_compose_entrypoint_uses_new_coordinator():
-    assert worker_entrypoint_embeddings.serve_analyses is worker_coordinator_v244.serve
 
 
 @pytest.mark.parametrize("version,worker", [
@@ -38,7 +34,7 @@ def test_compact_multipart_runtime_routes_by_fixed_version(monkeypatch, version,
     assert calls == [((None, None, row, "", .75), {"request_check": check})]
 
 
-def test_newer_unknown_version_fails_closed(monkeypatch):
+def test_newer_version_fails_closed_on_frozen_v244_runtime(monkeypatch):
     monkeypatch.setattr(worker_runtime_v244, "load_analysis_prompt",
                         lambda *_: SimpleNamespace(fixed_rules_version="waf-system-v2.45"))
     with pytest.raises(PromptSnapshotError):
@@ -49,6 +45,7 @@ def test_compact_multipart_manifest_preserves_previous_files_and_shared_instruct
     previous = evidence_pipeline_v243.pipeline_artifact()
     current = evidence_pipeline_v244.pipeline_artifact()
     assert previous["sha256"] == "fcec130b8190ba26ae2bc803331de60aaafa6a262e9acd29b9ea270e184eedb2"
+    assert current["sha256"] == "6614d973bc89e2733f7696ab6ea3d02dcbc8bb2318998085c66995f58db4b393"
     assert evidence_pipeline_v244.pipeline_for_rules(legacy_prompts_v243.FIXED_RULES_VERSION) == previous
     assert current["version"] == "evidence-pipeline-v24"
     assert current["input_version"] == "agent-input-v9"
@@ -56,7 +53,6 @@ def test_compact_multipart_manifest_preserves_previous_files_and_shared_instruct
     assert current["relations_version"] == previous["relations_version"]
     assert set(previous["files"].items()) < set(current["files"].items())
     assert {"body_context_v244.py", "input_builder_v244.py"} <= set(current["files"])
-    assert prompts.TEST_CANDIDATE_RULES is legacy_prompts_v244
     assert legacy_prompts_v244.build_role_instructions("Synthetic policy") == legacy_prompts_v243.build_role_instructions("Synthetic policy")
     with pytest.raises(ValueError, match="evidence_pipeline_snapshot_invalid"):
         evidence_pipeline_v244.validate_pipeline_snapshot(previous, legacy_prompts_v244.FIXED_RULES_VERSION)
@@ -64,6 +60,7 @@ def test_compact_multipart_manifest_preserves_previous_files_and_shared_instruct
 
 @pytest.mark.usefixtures("registered_vllm_target")
 def test_named_test_keeps_multipart_context_internal_and_public_quotes_exact(client, candidate, event_payload, monkeypatch):
+    monkeypatch.setattr(prompts, "TEST_CANDIDATE_RULES", legacy_prompts_v244)
     separator = "#015#12"
     raw = multipart_request(note_parts(separator), separator)
     prepared = client.post("/api/v1/admin/parsers/bundled-candidates")

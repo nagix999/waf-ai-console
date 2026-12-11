@@ -40,6 +40,24 @@ test("Python and JavaScript v3 display plans bind the same mixed references and 
   assert.equal(JSON.stringify([result, relations, view]), before);
 });
 
+test("field-aligned v3 display keeps exact quotes of up to 500 Unicode characters", () => {
+  const { result, relations } = fresh();
+  const source = result.evidence[0], excerpt = "한🧩".repeat(250);
+  result.policy.fixed_rules_version = "waf-system-v2.45";
+  Object.assign(source, { excerpt, source_spans: [{ start: 9, end: 509 }] });
+  const plan = buildEvidenceDisplayPlan(result, null, relations);
+  assert.equal(validateEvidenceDisplayPlan(result, plan, relations), true);
+  assert.equal(evidenceDisplayView(result, null, relations).items[0].excerpt, excerpt);
+
+  result.policy.fixed_rules_version = "waf-system-v2.44";
+  assert.equal(buildEvidenceDisplayPlan(result, null, relations).reason, "relations_invalid");
+  result.policy.fixed_rules_version = "waf-system-v2.45";
+  source.source_spans[0].end = 508;
+  assert.equal(buildEvidenceDisplayPlan(result, null, relations).reason, "relations_invalid");
+  Object.assign(source, { excerpt: excerpt + "끝", source_spans: [{ start: 9, end: 510 }] });
+  assert.equal(buildEvidenceDisplayPlan(result, null, relations).reason, "relations_invalid");
+});
+
 test("v2 required references keep their full transitive closure without hiding counter-evidence", () => {
   const { result, relations } = fresh();
   relations.groups = [ref("e1", "e3"), ref("e3", "e2")];

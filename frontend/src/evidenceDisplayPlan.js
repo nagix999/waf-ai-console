@@ -96,11 +96,16 @@ function validModernSource(result, items) {
     if (output != null && (!record(output) || !validIssues(output.decision_issues ?? [], 2))) return false;
   }
   const decisionIds = result.policy?.decision_evidence_ids ?? [];
+  const excerptLimit = result.policy?.fixed_rules_version === "waf-system-v2.45" ? 500 : 300;
   return Array.isArray(decisionIds) && decisionIds.length <= 5 && decisionIds.every(id => typeof id === "string" && identifiers.has(id))
-    && items.every(item => item.field.length <= 120 && [...item.excerpt].length <= 300 && [...item.interpretation_ko].length <= 2000
-      && (item.source_spans === undefined || Array.isArray(item.source_spans) && item.source_spans.length <= 10
-        && item.source_spans.every(span => record(span) && Object.keys(span).sort().join() === "end,start"
-          && Number.isInteger(span.start) && Number.isInteger(span.end) && span.start >= 0 && span.end > span.start)));
+    && items.every(item => {
+      const excerptLength = [...item.excerpt].length, spans = item.source_spans;
+      const validSpans = spans === undefined || Array.isArray(spans) && spans.length <= 10
+        && spans.every(span => record(span) && Object.keys(span).sort().join() === "end,start"
+          && Number.isInteger(span.start) && Number.isInteger(span.end) && span.start >= 0 && span.end > span.start);
+      return item.field.length <= 120 && excerptLength <= excerptLimit && [...item.interpretation_ko].length <= 2000
+        && validSpans && (excerptLength <= 300 || (spans?.length > 0 && spans.every(span => span.end - span.start === excerptLength)));
+    });
 }
 
 export function evidenceSourceHash(result, relations = null) {

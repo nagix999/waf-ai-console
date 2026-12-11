@@ -6,7 +6,7 @@ import pytest
 
 from app.agent import (
     legacy_prompts_v239, legacy_prompts_v240, legacy_prompts_v241, legacy_prompts_v242,
-    legacy_prompts_v243, legacy_prompts_v244, prompts,
+    legacy_prompts_v243, legacy_prompts_v244, legacy_prompts_v245, prompts,
 )
 from app.agent import evidence_pipeline_v239 as previous
 from app.agent import evidence_pipeline_v240 as candidate_pipeline
@@ -62,7 +62,7 @@ def test_explicit_test_pins_candidate_and_default_keeps_v239(client, candidate, 
 
 
 @pytest.mark.parametrize("rules", [legacy_prompts_v239, legacy_prompts_v240, legacy_prompts_v241,
-                                    legacy_prompts_v242, legacy_prompts_v243, legacy_prompts_v244])
+                                    legacy_prompts_v242, legacy_prompts_v243, legacy_prompts_v244, legacy_prompts_v245])
 def test_official_test_approval_keeps_its_own_rules(client, event_payload, candidate, monkeypatch, rules):
     before = client.get(BASE).json()
     with monkeypatch.context() as patch:

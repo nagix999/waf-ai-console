@@ -19,7 +19,7 @@ SIGNATURE_SNAPSHOT_RULES = frozenset({
     "waf-system-v2.28", "waf-system-v2.29", "waf-system-v2.30", "waf-system-v2.31", "waf-system-v2.32",
     "waf-system-v2.34", "waf-system-v2.35", "waf-system-v2.36", "waf-system-v2.37", "waf-system-v2.38",
     "waf-system-v2.39", "waf-system-v2.40", "waf-system-v2.41", "waf-system-v2.42", "waf-system-v2.43",
-    "waf-system-v2.44",
+    "waf-system-v2.44", "waf-system-v2.45",
 })
 
 
@@ -56,7 +56,7 @@ class PromptSnapshot(BaseModel):
 
     @model_validator(mode="after")
     def pipeline_binding(self):
-        from ..agent.evidence_pipeline_v244 import RULES_VERSIONS, validate_pipeline_snapshot
+        from ..agent.evidence_pipeline_v245 import RULES_VERSIONS, validate_pipeline_snapshot
         if (self.schema_version == 2) != (self.fixed_rules_version in RULES_VERSIONS):
             raise ValueError("prompt_snapshot_invalid")
         validate_pipeline_snapshot(self.evidence_pipeline, self.fixed_rules_version)
@@ -121,7 +121,7 @@ def pin_analysis_prompt(
 
 def _build_snapshot(version, crypto, *, origin="enqueue", rules=None):
     from ..agent import prompts
-    from ..agent.evidence_pipeline_v244 import pipeline_for_rules
+    from ..agent.evidence_pipeline_v245 import pipeline_for_rules
     rules = rules or prompts
     try:
         policy_text = read_policy_text(version, crypto)
@@ -170,7 +170,7 @@ def _baseline_rules(expected):
         legacy_prompts_v218, legacy_prompts_v219, legacy_prompts_v220,
         legacy_prompts_v221, legacy_prompts_v221_compact, legacy_prompts_v221_reasoning,
         legacy_prompts_v222, legacy_prompts_v222_capture, legacy_prompts_v223,
-        legacy_prompts_v224, legacy_prompts_v224_semantics, legacy_prompts_v225, legacy_prompts_v226, legacy_prompts_v227, legacy_prompts_v228, legacy_prompts_v229, legacy_prompts_v230, legacy_prompts_v231, legacy_prompts_v232, legacy_prompts_v234, legacy_prompts_v235, legacy_prompts_v236, legacy_prompts_v237, legacy_prompts_v238, legacy_prompts_v239, legacy_prompts_v240, legacy_prompts_v241, legacy_prompts_v242, legacy_prompts_v243, legacy_prompts_v244, prompts,
+        legacy_prompts_v224, legacy_prompts_v224_semantics, legacy_prompts_v225, legacy_prompts_v226, legacy_prompts_v227, legacy_prompts_v228, legacy_prompts_v229, legacy_prompts_v230, legacy_prompts_v231, legacy_prompts_v232, legacy_prompts_v234, legacy_prompts_v235, legacy_prompts_v236, legacy_prompts_v237, legacy_prompts_v238, legacy_prompts_v239, legacy_prompts_v240, legacy_prompts_v241, legacy_prompts_v242, legacy_prompts_v243, legacy_prompts_v244, legacy_prompts_v245, prompts,
     )
     modules = dict.fromkeys((
         legacy_prompts_v212, legacy_prompts_v213, legacy_prompts_v214,
@@ -178,7 +178,7 @@ def _baseline_rules(expected):
         legacy_prompts_v218, legacy_prompts_v219, legacy_prompts_v220,
         legacy_prompts_v221, legacy_prompts_v221_compact, legacy_prompts_v221_reasoning,
         legacy_prompts_v222, legacy_prompts_v222_capture, legacy_prompts_v223,
-        legacy_prompts_v224, legacy_prompts_v224_semantics, legacy_prompts_v225, legacy_prompts_v226, legacy_prompts_v227, legacy_prompts_v228, legacy_prompts_v229, legacy_prompts_v230, legacy_prompts_v231, legacy_prompts_v232, legacy_prompts_v234, legacy_prompts_v235, legacy_prompts_v236, legacy_prompts_v237, legacy_prompts_v238, legacy_prompts_v239, legacy_prompts_v240, legacy_prompts_v241, legacy_prompts_v242, legacy_prompts_v243, legacy_prompts_v244, prompts,
+        legacy_prompts_v224, legacy_prompts_v224_semantics, legacy_prompts_v225, legacy_prompts_v226, legacy_prompts_v227, legacy_prompts_v228, legacy_prompts_v229, legacy_prompts_v230, legacy_prompts_v231, legacy_prompts_v232, legacy_prompts_v234, legacy_prompts_v235, legacy_prompts_v236, legacy_prompts_v237, legacy_prompts_v238, legacy_prompts_v239, legacy_prompts_v240, legacy_prompts_v241, legacy_prompts_v242, legacy_prompts_v243, legacy_prompts_v244, legacy_prompts_v245, prompts,
     ))
     matches = [module for module in modules
         if module.FIXED_RULES_VERSION == expected["fixed_rules_version"]
@@ -201,7 +201,7 @@ def approved_production_prompt(db, crypto):
         if configuration_digest(record.snapshot_json) != record.configuration_hash:
             raise ValueError()
         expected = record.snapshot_json["prompt"]
-        from ..agent.evidence_pipeline_v244 import validate_pipeline_snapshot
+        from ..agent.evidence_pipeline_v245 import validate_pipeline_snapshot
         approved_pipeline = record.snapshot_json.get("evidence_pipeline")
         validate_pipeline_snapshot(approved_pipeline, expected["fixed_rules_version"])
         if record.kind == "promotion":

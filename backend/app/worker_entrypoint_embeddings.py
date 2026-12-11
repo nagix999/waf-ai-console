@@ -9,7 +9,7 @@ from .config import get_settings
 from .database import build_engine, build_session_factory
 from .services.crypto import CryptoService
 from .services.evidence_display_worker_embeddings import serve as serve_display
-from .services.worker_coordinator_v244 import serve as serve_analyses
+from .services.worker_coordinator_v245 import serve as serve_analyses
 
 
 def main():

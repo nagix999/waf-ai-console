@@ -14,6 +14,11 @@ from .parser_schemas import ParserOptions
 from .services.parser_rule_versions import RuleSnapshotOptions
 
 
+LEGACY_EXCERPT_LIMIT = 300
+FIELD_ALIGNED_EXCERPT_LIMIT = 500
+FIELD_ALIGNED_RULES_VERSION = "waf-system-v2.45"
+
+
 class StoredResultInvalid(ValueError):
     """Payload-free read error; never expose a Pydantic input/error document."""
     def __init__(self):
@@ -40,7 +45,7 @@ class EvidenceOrigin(StrictContract):
 class ResultEvidence(StrictContract):
     evidence_id: str = Field(pattern=r"^e[1-9][0-9]?$")
     field: str = Field(min_length=1, max_length=120)
-    excerpt: str = Field(min_length=1, max_length=300)
+    excerpt: str = Field(min_length=1, max_length=FIELD_ALIGNED_EXCERPT_LIMIT)
     interpretation_ko: str = Field(min_length=1, max_length=2000)
     supports: Literal["attack_request", "normal_request", "context"]
     origins: list[EvidenceOrigin] = Field(min_length=1, max_length=10)
@@ -268,6 +273,18 @@ class AnalysisResultV3(ResultCore):
     evidence_presentation: EvidencePresentation | None = None
 
     @model_validator(mode="after")
+    def excerpts_match_pinned_rules(self):
+        for item in self.evidence:
+            length = len(item.excerpt)
+            if length <= LEGACY_EXCERPT_LIMIT:
+                continue
+            if self.policy.fixed_rules_version != FIELD_ALIGNED_RULES_VERSION:
+                raise ValueError("result_evidence_excerpt_limit_exceeded")
+            if not item.source_spans or any(span.end - span.start != length for span in item.source_spans):
+                raise ValueError("result_evidence_excerpt_span_invalid")
+        return self
+
+    @model_validator(mode="after")
     def references_are_closed(self):
         ids = [item.evidence_id for item in self.evidence]
         if len(ids) != len(set(ids)):
@@ -304,12 +321,20 @@ def validate_new_result(value: dict) -> dict:
     return AnalysisResultV3.model_validate(value).model_dump(mode="json", exclude_unset=True)
 
 
+def _legacy_v2_evidence(evidence):
+    if len(evidence["excerpt"]) <= LEGACY_EXCERPT_LIMIT:
+        return evidence
+    return {**evidence, "excerpt": evidence["excerpt"][:LEGACY_EXCERPT_LIMIT],
+            "source_spans": [{"start": span["start"], "end": span["start"] + LEGACY_EXCERPT_LIMIT}
+                             for span in evidence["source_spans"]]}
+
+
 def legacy_result_projection(value: dict) -> dict:
     """An explicit v2 service response, never persisted or used for inference."""
     if value.get("schema_version") != "waf-analysis-v3":
         return value
     data = AnalysisResultV3.model_validate(value).model_dump(mode="json", exclude_unset=True)
-    indexed = {item["evidence_id"]: item for item in data["evidence"]}
+    indexed = {item["evidence_id"]: _legacy_v2_evidence(item) for item in data["evidence"]}
     def core(record, ids):
         return {**{key: deepcopy(record[key]) for key in ("verdict", "confidence_score", "summary_ko",
                     "threat_analysis", "signature_assessment", "input_truncated")},
@@ -328,7 +353,7 @@ def legacy_result_projection(value: dict) -> dict:
                          data["verifier"]["output"]["evidence_ids"]) if data["verifier"].get("output") else None})
     directions = {"attack_request": "true_positive", "normal_request": "false_positive", "context": "context"}
     projected["analyst_assessment"] = {"version": "analyst-assessment-v1",
-        "evidence": [{**item, "supports": directions[item["supports"]]} for item in data["evidence"]],
+        "evidence": [{**item, "supports": directions[item["supports"]]} for item in indexed.values()],
         "decision_issues": data["decision_issues"], "omitted_issue_count": data["omitted_issue_count"]}
     if data.get("evidence_presentation"):
         projected["evidence_presentation"] = data["evidence_presentation"]

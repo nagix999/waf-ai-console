@@ -1,7 +1,10 @@
 """One transactional Production mutation path, qualified by frozen evidence."""
 from sqlalchemy import select
 
-from ..agent import legacy_prompts_v240, legacy_prompts_v241, legacy_prompts_v242, legacy_prompts_v243, legacy_prompts_v244
+from ..agent import (
+    legacy_prompts_v240, legacy_prompts_v241, legacy_prompts_v242,
+    legacy_prompts_v243, legacy_prompts_v244, legacy_prompts_v245,
+)
 from ..models import (AccessAudit, AgentConfiguration, Analysis, EvidenceEmbeddingProfile, ProductionPromotion,
                       PromptPolicyState, PromptPolicyVersion, InputSchemaVersion, TestEvaluation, TestRun, VLLMProfile, ValidationDatasetItem,
                       ValidationDatasetVersion, ParserJob)
@@ -28,7 +31,7 @@ from .signature_explanations import (ensure_state as explanation_state, pin_snap
 # Recheck a versioned candidate with the same engine that produced its official evaluation.
 QUALIFIED_CANDIDATE_RULES = {
     rules.FIXED_RULES_VERSION: rules for rules in (legacy_prompts_v240, legacy_prompts_v241, legacy_prompts_v242,
-                                                  legacy_prompts_v243, legacy_prompts_v244)
+                                                  legacy_prompts_v243, legacy_prompts_v244, legacy_prompts_v245)
 }
 
 

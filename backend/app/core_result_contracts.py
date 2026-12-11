@@ -12,7 +12,7 @@ import json
 
 from pydantic import PrivateAttr, ValidationInfo, model_validator
 
-from .result_contracts import AnalysisResultV3, validate_new_result
+from .result_contracts import AnalysisResultV3, _legacy_v2_evidence, validate_new_result
 
 
 VERSION = "core-evidence-v2"
@@ -180,7 +180,7 @@ def core_legacy_result_projection(value):
     """Explicit v2 conversion of an already proven core response, never stored."""
     checked = revalidate_core_result(value)
     data = checked.model_dump(mode="json", exclude_unset=True)
-    indexed = {item["evidence_id"]: item for item in data["evidence"]}
+    indexed = {item["evidence_id"]: _legacy_v2_evidence(item) for item in data["evidence"]}
 
     def core(record, ids):
         return {**{key: deepcopy(record[key]) for key in ("verdict", "confidence_score", "summary_ko",
@@ -200,6 +200,6 @@ def core_legacy_result_projection(value):
                   if data["verifier"].get("output") else None})
     directions = {"attack_request": "true_positive", "normal_request": "false_positive", "context": "context"}
     projected["analyst_assessment"] = {"version": "analyst-assessment-v1",
-        "evidence": [{**item, "supports": directions[item["supports"]]} for item in data["evidence"]],
+        "evidence": [{**item, "supports": directions[item["supports"]]} for item in indexed.values()],
         "decision_issues": data["decision_issues"], "omitted_issue_count": data["omitted_issue_count"]}
     return projected
