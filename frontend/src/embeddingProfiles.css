@@ -8,6 +8,9 @@
 .embedding-profile-footer p { flex: 1 1 240px; margin: 0; }
 .embedding-profile-actions { display: flex; flex-wrap: wrap; align-items: center; gap: 7px; }
 .embedding-profile-actions .small { white-space: nowrap; }
+.embedding-profile-problem { overflow-wrap: anywhere; }
+.embedding-profile-problem > strong { display: block; margin-bottom: 4px; }
+.embedding-profile-problem > code { display: inline; margin-inline-start: 6px; font-size: 10px; }
 .embedding-profile-editor { max-width: 900px; }
 .embedding-profile-editor fieldset { display: grid; gap: 15px; min-width: 0; margin: 0; padding: 0; border: 0; }
 .embedding-profile-editor :is(p, .form-grid) { margin: 0; }

@@ -5,14 +5,30 @@ import DataTable from "./DataTable.jsx";
 import Dialog from "./Dialog.jsx";
 import MoreActions from "./MoreActions.jsx";
 import NavigationAction from "./NavigationAction.jsx";
-import { embeddingBaseURL, embeddingDraft, embeddingProfileError, embeddingProfilePayload, embeddingTargetChanged } from "./embeddingProfiles.js";
+import { embeddingBaseURL, embeddingDraft, embeddingProfileError, embeddingProfilePayload, embeddingProfileProblem, embeddingTargetChanged, safeEmbeddingIssue } from "./embeddingProfiles.js";
 import { allowedInternalTarget, internalTargetAddress } from "./internalEgress.js";
 import { useR5Words } from "./R5Evaluation.jsx";
 import "./embeddingProfiles.css";
 
-const initialRead = { profiles: null, targets: null, loading: true, profileError: false, targetError: false };
+const initialRead = { profiles: null, targets: null, loading: true, profileError: null, targetError: null };
 
-function Verification({ profile, targetAvailable }) {
+function ProfileProblem({ issue, operation, compact = false }) {
+  const w = useR5Words();
+  if (!issue) return null;
+  const { message, reference } = embeddingProfileProblem(issue, w, operation);
+  const prefixes = {
+    profiles: w("임베딩 프로필 조회", "Load embedding profiles"),
+    targets: w("내부 연결 대상 조회", "Load internal targets"),
+    verify: w("연결 검증", "Connection validation"),
+  };
+  const Tag = compact ? "small" : "p";
+  return <Tag className={compact ? "embedding-profile-problem" : "error embedding-profile-problem"} role={compact ? undefined : "alert"}>
+    {!compact && prefixes[operation] && <strong>{prefixes[operation]}</strong>}
+    <span>{message}</span>{reference && <code dir="ltr">{reference}</code>}
+  </Tag>;
+}
+
+function Verification({ profile, targetAvailable, alertShown }) {
   const w = useR5Words();
   const verified = profile.verification_status === "verified" && targetAvailable;
   const failed = profile.verification_status === "failed";
@@ -22,7 +38,8 @@ function Verification({ profile, targetAvailable }) {
       {verified ? w("검증 완료", "Validated") : failed ? w("검증 실패", "Validation failed") : w("미검증", "Unvalidated")}
     </span>
     {at && targetAvailable && <small><time dateTime={at.toISOString()}>{at.toLocaleString(w("ko-KR", "en-US"))}</time></small>}
-    {(failed || profile.is_active && !verified) && profile.verification_error && <small>{embeddingProfileError(profile.verification_error, w)}</small>}
+    {!alertShown && (failed || (profile.is_active && !verified && profile.verification_error)) &&
+      <ProfileProblem issue={safeEmbeddingIssue(profile.verification_error)} operation="verify" compact />}
   </>;
 }
 
@@ -64,20 +81,21 @@ export default function EmbeddingProfiles() {
   const w = useR5Words();
   const [read, setRead] = useState(initialRead);
   const [editor, setEditor] = useState(null), [deleting, setDeleting] = useState(null);
-  const [busy, setBusy] = useState(null), [issue, setIssue] = useState(""), [notice, setNotice] = useState("");
+  const [busy, setBusy] = useState(null), [issue, setIssue] = useState(null), [notice, setNotice] = useState("");
   const readRequest = useRef(null), actionRequest = useRef(null), listHeading = useRef(null), wasEditing = useRef(false);
 
   const reload = useCallback(async () => {
     readRequest.current?.abort();
     const controller = new AbortController(), options = { signal: controller.signal };
     readRequest.current = controller;
-    setRead(previous => ({ ...previous, loading: true, profileError: false, targetError: false }));
+    setRead(previous => ({ ...previous, loading: true, profileError: null, targetError: null }));
     const [profiles, targets] = await Promise.allSettled([api.embeddingProfiles(options), api.internalEgress(options)]);
     if (controller.signal.aborted) return;
     const items = profiles.status === "fulfilled" && Array.isArray(profiles.value?.items) ? profiles.value.items : null;
     const allowed = targets.status === "fulfilled" && Array.isArray(targets.value) ? targets.value : null;
     setRead(previous => ({ profiles: items ?? previous.profiles, targets: allowed, loading: false,
-      profileError: items === null, targetError: allowed === null }));
+      profileError: items === null ? safeEmbeddingIssue(profiles.status === "rejected" ? profiles.reason : "embedding_profile_response_invalid") : null,
+      targetError: allowed === null ? safeEmbeddingIssue(targets.status === "rejected" ? targets.reason : null) : null }));
   }, []);
 
   useEffect(() => {
@@ -85,10 +103,10 @@ export default function EmbeddingProfiles() {
     return () => { readRequest.current?.abort(); actionRequest.current?.abort(); };
   }, [reload]);
 
-  const blocked = Boolean(busy) || read.loading || read.profileError;
+  const blocked = Boolean(busy || read.loading || read.profileError);
   const editorProfile = editor?.profile;
   const editChanged = editorProfile && read.profiles?.find(profile => profile.id === editorProfile.id)?.revision !== editorProfile.revision;
-  const dismissEditor = () => { setEditor(null); setIssue(""); };
+  const dismissEditor = () => { setEditor(null); setIssue(null); };
   const editing = Boolean(editor);
   useEffect(() => {
     if (wasEditing.current && !editing) listHeading.current?.focus({ preventScroll: true });
@@ -96,21 +114,22 @@ export default function EmbeddingProfiles() {
   }, [editing]);
 
   function edit(profile = null) {
-    setIssue(""); setNotice(""); setEditor({ profile, draft: embeddingDraft(profile, read.targets) });
+    setIssue(null); setNotice(""); setEditor({ profile, draft: embeddingDraft(profile, read.targets) });
   }
 
   async function run(kind, profile, action, onSuccess) {
     if (actionRequest.current || blocked) return;
     const controller = new AbortController();
     actionRequest.current = controller;
-    setBusy({ kind, id: profile?.id }); setIssue(""); setNotice("");
+    setBusy({ kind, id: profile?.id }); setIssue(null); setNotice("");
     try {
       const result = await action({ signal: controller.signal });
       if (!controller.signal.aborted) { onSuccess(result); await reload(); }
     } catch (error) {
       if (!controller.signal.aborted) {
-        setIssue(typeof error?.message === "string" ? error.message : "");
-        if (["embedding_profile_changed", "embedding_profile_not_found", "embedding_target_not_allowed"].includes(error?.message)) await reload();
+        const problem = safeEmbeddingIssue(error);
+        setIssue({ problem, operation: kind, profileId: profile?.id });
+        if (["embedding_profile_changed", "embedding_profile_not_found", "embedding_target_not_allowed"].includes(problem.code)) await reload();
       }
     } finally {
       if (!controller.signal.aborted) { actionRequest.current = null; setBusy(null); }
@@ -121,7 +140,7 @@ export default function EmbeddingProfiles() {
     event.preventDefault();
     if (!editor || editChanged) return;
     const { payload, error } = embeddingProfilePayload(editor.draft, editorProfile, read.targets);
-    if (error) { setIssue(error); return; }
+    if (error) { setIssue({ problem: safeEmbeddingIssue(error), operation: "save" }); return; }
     void run("save", editorProfile, options => editorProfile ? api.updateEmbeddingProfile(editorProfile.id, payload, options)
       : api.createEmbeddingProfile(payload, options), result => {
       dismissEditor(); setNotice(result?.verification_status === "verified" ? "saved" : "saved_unverified");
@@ -132,7 +151,11 @@ export default function EmbeddingProfiles() {
     const request = { verify: api.verifyEmbeddingProfile, activate: api.activateEmbeddingProfile,
       deactivate: api.deactivateEmbeddingProfile, remove: api.removeEmbeddingProfile }[kind];
     void run(kind, profile, options => request(profile.id, profile.revision, options), result => {
-      if (kind === "verify" && result?.verification_status !== "verified") { setIssue(result?.verification_error || "embedding_response_invalid"); return; }
+      if (kind === "verify" && result?.verification_status !== "verified") {
+        const recorded = result?.verification_status === "failed";
+        setIssue({ problem: safeEmbeddingIssue(recorded ? result.verification_error : "embedding_profile_response_invalid"), operation: kind, profileId: profile.id, recorded });
+        return;
+      }
       if (kind === "remove") setDeleting(null);
       setNotice(kind);
     });
@@ -142,13 +165,12 @@ export default function EmbeddingProfiles() {
     verify: w("검증을 완료했습니다. 이 모델을 테스트에 지정할 수 있습니다.", "Validation passed. This model can be used in Test."),
     activate: w("테스트의 근거 유사도 모델로 지정했습니다.", "Selected for Test evidence similarity."),
     deactivate: w("테스트용 지정을 해제했습니다.", "Removed from Test use."), remove: w("임베딩 프로필을 삭제했습니다.", "Embedding profile deleted.") };
-  const issueText = issue ? embeddingProfileError(issue, w) : "";
   const changingSelection = busy?.kind === "activate" || busy?.kind === "deactivate";
 
   return <div className="page-stack settings-workspace embedding-profiles">
-    {read.profileError && <p className="error" role="alert">{w("임베딩 프로필 목록을 불러오지 못했습니다. 새로고침한 뒤 다시 시도하세요.", "Could not load embedding profiles. Refresh and try again.")}</p>}
-    {read.targetError && <p className="error" role="alert">{w("내부 연결 대상 목록을 불러오지 못했습니다.", "Could not load the approved internal targets.")}</p>}
-    {issueText && !deleting && <p className="error" role="alert">{issueText}</p>}
+    <ProfileProblem issue={read.profileError} operation="profiles" />
+    <ProfileProblem issue={read.targetError} operation="targets" />
+    {!deleting && <ProfileProblem issue={issue?.problem} operation={issue?.operation} />}
     {notice && <p className="notice" role="status">{messages[notice]}</p>}
     {changingSelection && <p role="status" className="ux-muted">{busy.kind === "activate" ? w("테스트용으로 지정 중…", "Selecting for Test…") : w("테스트용 지정 해제 중…", "Removing from Test…")}</p>}
     {editor ? <EmbeddingEditor editor={editor} targets={read.targets} busy={busy} changed={editChanged} canSave={!blocked} setDraft={draft => setEditor({ ...editor, draft })} onSave={save} onCancel={dismissEditor} /> : <section className="panel profile-section">
@@ -158,7 +180,7 @@ export default function EmbeddingProfiles() {
       </div></div>
       <DataTable label={w("임베딩 모델 목록", "Embedding model list")} data={read.profiles || []} columns={[
         { id: "name", header: w("프로필 / 모델", "Profile / model"), minWidth: 180, render: profile => <><strong>{profile.name}</strong><small>{profile.model_name}</small><small>{profile.base_url}</small></> },
-        { id: "verification", header: w("연결 검증", "Connection validation"), minWidth: 145, render: profile => <Verification profile={profile} targetAvailable={Boolean(allowedInternalTarget(profile.base_url, read.targets))} /> },
+        { id: "verification", header: w("연결 검증", "Connection validation"), minWidth: 145, render: profile => <Verification profile={profile} targetAvailable={Boolean(allowedInternalTarget(profile.base_url, read.targets))} alertShown={issue?.recorded && issue.profileId === profile.id} /> },
         { id: "usage", header: w("테스트 사용", "Test use"), minWidth: 140, render: profile => {
           const available = Boolean(allowedInternalTarget(profile.base_url, read.targets));
           return profile.is_active ? <span className={`status ${available && profile.verification_status === "verified" ? "status-production" : "status-inconclusive"}`}>
@@ -172,18 +194,18 @@ export default function EmbeddingProfiles() {
             <MoreActions label={`${profile.name} ${w("관리", "actions")}`}>
               <button type="button" disabled={blocked} onClick={() => edit(profile)}>{w("편집", "Edit")}</button>
               {profile.is_active && <button type="button" disabled={blocked} onClick={() => execute("deactivate", profile)}>{w("테스트 사용 해제", "Remove from Test")}</button>}
-              <button type="button" disabled={blocked} onClick={() => { setIssue(""); setDeleting(profile); }}>{w("삭제", "Delete")}</button>
+              <button type="button" disabled={blocked} onClick={() => { setIssue(null); setDeleting(profile); }}>{w("삭제", "Delete")}</button>
             </MoreActions>
           </div>;
         } },
       ]} empty={read.loading ? w("프로필을 불러오는 중…", "Loading profiles…") : read.profileError ? w("프로필을 조회할 수 없습니다.", "Profiles unavailable.") : w("등록된 임베딩 모델이 없습니다.", "No embedding models are registered.")} />
       <div className="embedding-profile-footer">{read.targets && !read.targets.length && <p className="ux-muted">{w("모델을 등록하기 전에 내부 IP와 포트를 허용 목록에 추가하세요.", "Add the internal IP and port to the allowlist before registering a model.")}</p>}<NavigationAction href="#connect/vllm-targets">{w("vLLM 연결 대상", "vLLM targets")}</NavigationAction></div>
     </section>}
-    <Dialog open={Boolean(deleting)} title={w("임베딩 프로필 삭제", "Delete embedding profile")} onClose={() => { if (!busy) { setDeleting(null); setIssue(""); } }}>
+    <Dialog open={Boolean(deleting)} title={w("임베딩 프로필 삭제", "Delete embedding profile")} onClose={() => { if (!busy) { setDeleting(null); setIssue(null); } }}>
       {deleting && <><p>{w(`${deleting.name} 프로필을 삭제합니다.`, `Delete the ${deleting.name} profile.`)}</p>
         {deleting.is_active && <p className="notice">{w("삭제하면 테스트용 지정이 해제됩니다. 기존 비교 기록은 열람할 수 있습니다.", "Deleting it clears the Test selection. Saved comparisons remain available.")}</p>}
-        {issueText && <p className="error" role="alert">{issueText}</p>}
-        <div className="action-row"><button type="button" className="secondary" disabled={Boolean(busy)} onClick={() => { setDeleting(null); setIssue(""); }}>{w("취소", "Cancel")}</button><button type="button" className="primary danger" disabled={blocked} onClick={() => execute("remove", deleting)}>{busy ? w("삭제 중…", "Deleting…") : w("프로필 삭제", "Delete profile")}</button></div>
+        <ProfileProblem issue={issue?.problem} operation={issue?.operation} />
+        <div className="action-row"><button type="button" className="secondary" disabled={Boolean(busy)} onClick={() => { setDeleting(null); setIssue(null); }}>{w("취소", "Cancel")}</button><button type="button" className="primary danger" disabled={blocked} onClick={() => execute("remove", deleting)}>{busy ? w("삭제 중…", "Deleting…") : w("프로필 삭제", "Delete profile")}</button></div>
       </>}
     </Dialog>
   </div>;

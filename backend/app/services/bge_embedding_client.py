@@ -17,6 +17,19 @@ MAX_EMBEDDING_TEXTS = 10
 MAX_EMBEDDING_TEXT_CHARS = 2000
 MAX_EMBEDDING_RESPONSE_BYTES = 512 * 1024
 EMBEDDING_TIMEOUT_SECONDS = 8
+_PROVIDER_STATUS_ERRORS = {
+    400: "embedding_upstream_input",
+    401: "embedding_upstream_auth",
+    403: "embedding_upstream_auth",
+    404: "embedding_upstream_endpoint",
+    405: "embedding_upstream_endpoint",
+    422: "embedding_upstream_input",
+    429: "embedding_upstream_rate_limit",
+}
+EMBEDDING_PROVIDER_ERROR_CODES = frozenset(_PROVIDER_STATUS_ERRORS.values()) | {
+    "embedding_call_failed", "embedding_connection_unavailable",
+    "embedding_upstream_unavailable", "embedding_upstream_redirect",
+}
 
 
 class EmbeddingConnectionError(ValueError):
@@ -70,8 +83,10 @@ def _validate_texts(texts):
 def _validated_vectors(body, model, count):
     try:
         document = json.loads(body)
-        if not isinstance(document, dict) or document.get("model") != model:
+        if not isinstance(document, dict) or not isinstance(document.get("model"), str):
             raise ValueError
+        if document["model"] != model:
+            raise EmbeddingConnectionError("embedding_response_model_mismatch")
         rows = document.get("data")
         if not isinstance(rows, list) or len(rows) != count:
             raise ValueError
@@ -88,8 +103,19 @@ def _validated_vectors(body, model, count):
                 raise ValueError
             vectors[index] = [float(value) for value in values]
         return [vectors[index] for index in range(count)]
+    except EmbeddingConnectionError:
+        raise
     except (ValueError, OverflowError, RecursionError):
         raise EmbeddingConnectionError("embedding_response_invalid") from None
+
+
+def _provider_error_code(status_code):
+    # Keep only a known classification. Provider messages can echo supplied evidence or credentials.
+    if 300 <= status_code < 400:
+        return "embedding_upstream_redirect"
+    if 500 <= status_code < 600:
+        return "embedding_upstream_unavailable"
+    return _PROVIDER_STATUS_ERRORS.get(status_code, "embedding_call_failed")
 
 
 async def embed_texts(spec: EmbeddingConnection, texts) -> list[list[float]]:
@@ -107,7 +133,7 @@ async def embed_texts(spec: EmbeddingConnection, texts) -> list[list[float]]:
                     "model": spec.model, "input": texts, "encoding_format": "float",
                 }) as response:
                     if not response.is_success:
-                        raise EmbeddingConnectionError("embedding_call_failed")
+                        raise EmbeddingConnectionError(_provider_error_code(response.status_code))
                     if response.headers.get("Content-Encoding", "identity").lower() != "identity":
                         raise EmbeddingConnectionError("embedding_response_invalid")
                     async for chunk in response.aiter_bytes():
@@ -116,6 +142,8 @@ async def embed_texts(spec: EmbeddingConnection, texts) -> list[list[float]]:
                         body.extend(chunk)
     except (TimeoutError, httpx.TimeoutException):
         raise EmbeddingConnectionError("embedding_timeout") from None
+    except httpx.ConnectError:
+        raise EmbeddingConnectionError("embedding_connection_unavailable") from None
     except httpx.HTTPError:
         raise EmbeddingConnectionError("embedding_call_failed") from None
     return _validated_vectors(body, spec.model, len(texts))

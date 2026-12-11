@@ -44,6 +44,9 @@ export function EvidenceSimilarityResult({ comparison }) {
   if (!comparison) return null;
   const items = Array.isArray(comparison.comparisons) ? [...comparison.comparisons] : [];
   items.sort((a, b) => (b.cosine_similarity ?? -Infinity) - (a.cosine_similarity ?? -Infinity));
+  const hasDifferentLinks = items.some(row => row.linked_context_differs === true);
+  const showThreshold = Number.isFinite(comparison.threshold) && items.some(row =>
+    row.linked_context_differs !== true && typeof row.possible_duplicate === "boolean");
   const completed = dateValue(comparison.completed_at);
   const duration = Number.isFinite(comparison.duration_ms) ? (comparison.duration_ms / 1000).toFixed(2) : null;
   const supportNames = {
@@ -54,12 +57,13 @@ export function EvidenceSimilarityResult({ comparison }) {
   return <div className="evidence-similarity-result">
     <p className="evidence-similarity-metadata muted">
       {comparison.model && <span><b>{w("비교 모델", "Comparison model")}</b> {comparison.profile_name ? `${comparison.profile_name} (${comparison.model})` : comparison.model}</span>}
-      {Number.isFinite(comparison.threshold) && <span><b>{w("중복 후보 기준", "Duplicate candidate threshold")}</b> {score(comparison.threshold)}</span>}
+      {showThreshold && <span><b>{w("중복 후보 기준", "Duplicate candidate threshold")}</b> {score(comparison.threshold)}</span>}
       {comparison.status === "completed" && duration && <span><b>{w("비교 소요", "Comparison time")}</b> {w(`${duration}초`, `${duration} s`)}</span>}
       {completed && <time dateTime={completed.toISOString()}>{completed.toLocaleString(w("ko-KR", "en-US"))}</time>}
     </p>
-    {comparison.status === "skipped" ? <p role="status" className="muted">{w("추가로 비교할 근거 쌍이 없습니다. 원문과 분류가 같고 설명이 다른 쌍에 점수를 계산합니다.", "There are no further pairs to compare. Scores are calculated for different explanations with the same source excerpt and classification.")}</p> : <>
+    {comparison.status === "skipped" ? <p role="status" className="muted">{w("비교 조건을 충족한 근거 쌍이 없습니다. 두 역할의 근거가 각각 있고 발췌 위치와 분류가 같으며 설명이 다를 때 비교합니다.", "No evidence pairs met the comparison criteria. The two roles must provide different explanations for the same source location and classification.")}</p> : <>
       <p className="evidence-similarity-count" role="status">{w(`${items.length}쌍 비교 완료`, `${items.length} evidence pairs compared`)}</p>
+      {hasDifferentLinks && <p className="muted">{w("연결 근거가 다른 쌍은 설명의 유사도만 표시합니다. 중복 후보 기준은 연결 근거가 같은 쌍에 적용합니다.", "Pairs with different linked evidence show text similarity. The duplicate threshold applies to pairs with matching linked evidence.")}</p>}
       {items.length > 0 && <DataTable className="evidence-similarity-table" label={w("근거 유사도 비교 결과", "Evidence similarity results")} data={items}
         getRowId={row => `${row.primary_evidence_id}:${row.verifier_evidence_id}`}
         columns={[
@@ -68,7 +72,9 @@ export function EvidenceSimilarityResult({ comparison }) {
           { id: "score", width: 84, minWidth: 70, className: "numeric", header: w("유사도", "Similarity"), render: row => <strong>{score(row.cosine_similarity)}</strong> },
           { id: "comparison", minWidth: 110, header: w("검토", "Review"), render: row => <div className="evidence-similarity-flags">
             {supportNames[row.supports] && <span className="muted">{supportNames[row.supports]}</span>}
-            {typeof row.possible_duplicate === "boolean" && <span className={`status${row.possible_duplicate ? " evidence-similarity-duplicate" : ""}`}>{row.possible_duplicate ? w("중복 후보", "Possible duplicate") : w("기준 미달", "Below threshold")}</span>}
+            {row.linked_context_differs === true
+              ? <span className="status">{w("연결 근거 다름", "Different linked evidence")}</span>
+              : typeof row.possible_duplicate === "boolean" && <span className={`status${row.possible_duplicate ? " evidence-similarity-duplicate" : ""}`}>{row.possible_duplicate ? w("중복 후보", "Possible duplicate") : w("기준 미달", "Below threshold")}</span>}
             {typeof row.editor_grouped === "boolean" && <span>{row.editor_grouped ? w("근거 정리에서 묶음", "Grouped by the Evidence Editor") : w("근거 정리에서 별도 표시", "Kept separate by the Evidence Editor")}</span>}
           </div> },
         ]} />}
@@ -114,7 +120,7 @@ export default function EvidenceSimilarity({ analysisId }) {
   const info = lookup.info, comparison = info?.comparison;
   return <section className="panel evidence-similarity" aria-labelledby={titleId}>
     <header className="evidence-similarity-header">
-      <div><h2 id={titleId}>{w("근거 유사도 비교", "Evidence similarity comparison")}</h2><p className="muted">{w("같은 원문을 인용한 1차 분석과 추가 검증의 설명을 비교합니다. 점수가 1에 가까울수록 의미가 비슷할 가능성이 큽니다.", "Compare Primary and Additional Verification explanations for the same source excerpt. Similar meanings tend to score closer to 1.")}</p></div>
+      <div><h2 id={titleId}>{w("근거 유사도 비교", "Evidence similarity comparison")}</h2><p className="muted">{w("같은 위치의 원문을 인용한 1차 분석과 추가 검증의 설명을 비교합니다. 점수가 1에 가까울수록 의미가 비슷할 가능성이 큽니다.", "Compare Primary and Additional Verification explanations for the same source location. Similar meanings tend to score closer to 1.")}</p></div>
       {info && <button type="button" className="secondary" disabled={!info.configured || lookup.loading || lookup.error || busy} onClick={compare}>
         {busy ? w("비교 중…", "Comparing…") : comparison ? w("다시 비교", "Compare again") : w("비교 시작", "Start comparison")}
       </button>}

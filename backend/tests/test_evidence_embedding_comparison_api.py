@@ -19,13 +19,15 @@ MODEL = "BAAI/bge-m3"
 PROFILES_PATH = "/api/v1/admin/embedding-profiles"
 
 
-def save_completed_analysis(client, event, headers, *, legacy=False):
+def save_completed_analysis(client, event, headers, *, legacy=False, result=None, relations=None):
     created = client.post("/api/v1/analyses?wait_seconds=0", headers=headers, json=event)
     assert created.status_code == 202, created.text
     identifier = created.json()["id"]
-    result = two_role_same_excerpt()
+    if result is None:
+        result = two_role_same_excerpt()
     if not legacy:
         result["policy"].update(fixed_rules_version=FIXED_RULES_VERSION, prompt_version=f"{PROMPT_VERSION}/policy-1")
+    finalize = result if relations is None else {**result, "evidence_relations": relations}
     crypto = client.app.state.crypto
     with client.app.state.session_factory() as db:
         analysis = db.get(Analysis, identifier)
@@ -41,7 +43,7 @@ def save_completed_analysis(client, event, headers, *, legacy=False):
             AgentStep(run_id=old_run.id, sequence=8, step_type=STEP_TYPE, name="Older comparison", status="completed",
                       output_ciphertext="synthetic-old-run-must-not-be-decrypted"),
             AgentStep(run_id=current.id, sequence=7, step_type="finalize", name="Synthetic finalize", status="completed",
-                      output_ciphertext=crypto.encrypt_text(json.dumps(result))),
+                      output_ciphertext=crypto.encrypt_text(json.dumps(finalize))),
         ])
         run_id = current.id
         db.commit()
@@ -67,8 +69,14 @@ def embedding_mock(monkeypatch):
             mode["after_request"]()
         if mode["failure"] == "timeout":
             raise httpx.ReadTimeout("synthetic private connection detail", request=request)
+        if type(mode["failure"]) is int:
+            return httpx.Response(mode["failure"], json={"error": "synthetic private upstream body"}, headers={
+                "X-Upstream-Detail": "synthetic private upstream header",
+                "Location": "https://example.test/synthetic-private-redirect",
+            })
         vector = [1.0] if mode["failure"] == "invalid_dimensions" else [1.0] + [0.0] * 1023
-        return httpx.Response(200, json={"model": body["model"], "data": [
+        response_model = "synthetic-first-served-model" if mode["failure"] == "model_mismatch" else body["model"]
+        return httpx.Response(200, json={"model": response_model, "data": [
             {"index": index, "embedding": vector} for index in reversed(range(len(body["input"])))
         ]})
 
@@ -158,6 +166,7 @@ def test_only_post_calls_private_embeddings_and_saves_the_selected_completed_run
     }
     for pair in pairs:
         assert pair["cosine_similarity"] == 1.0 and pair["possible_duplicate"] is True
+        assert "linked_context_differs" not in pair
         assert pair["primary_interpretation_ko"] == interpretations[pair["primary_evidence_id"]]
         assert pair["verifier_interpretation_ko"] == interpretations[pair["verifier_evidence_id"]]
         assert "excerpt" not in pair and "embedding" not in pair
@@ -176,9 +185,59 @@ def test_only_post_calls_private_embeddings_and_saves_the_selected_completed_run
         assert {"view_evidence_embedding_comparison", "compare_evidence_embeddings"} <= actions
 
 
+def test_related_context_difference_is_shown_only_in_admin_comparison_after_reload(
+        client, event_payload, embedding_mock, registered_vllm_target):
+    raw = event_payload["payload"].replace("q=test", "q=sample&sort=recent&view=list")
+    evidence_result = two_role_same_excerpt()
+    indexed = {item["evidence_id"]: item for item in evidence_result["evidence"]}
+    for identifier, quote, supports in (("e1", "q=sample", "attack_request"), ("e2", "sort=recent", "normal_request"),
+                                        ("e3", "q=sample", "attack_request"), ("e4", "view=list", "normal_request")):
+        start = raw.index(quote)
+        indexed[identifier].update(excerpt=quote, supports=supports,
+                                   source_spans=[{"start": start, "end": start + len(quote)}])
+    relations = {"version": "evidence-relations-v2", "groups": [
+        {"role": "primary", "representative_evidence_id": "e1", "related_evidence_ids": ["e2"]},
+        {"role": "verifier", "representative_evidence_id": "e3", "related_evidence_ids": ["e4"]},
+    ]}
+    identifier, run_id, original = save_completed_analysis(client, {**event_payload, "payload": raw}, key(client),
+                                                            result=evidence_result, relations=relations)
+    requests, _ = embedding_mock
+    login(client)
+    register_active_profile(client)
+    requests.clear()
+    detail = f"/api/v1/analyses/{identifier}?result_version=v3"
+    before = client.get(detail)
+    assert before.status_code == 200
+    original_response = before.json()["result"]
+    path = comparison_path(identifier)
+
+    response = client.post(path)
+    assert response.status_code == 200, response.text
+    pairs = response.json()["comparison"]["comparisons"]
+    assert len(pairs) == 1
+    pair = pairs[0]
+    assert (pair["primary_evidence_id"], pair["verifier_evidence_id"], pair["supports"]) == ("e1", "e3", "attack_request")
+    assert pair["cosine_similarity"] == 1.0 and pair["linked_context_differs"] is True
+    assert "possible_duplicate" not in pair
+    assert len(requests) == 1
+    assert requests[0][2]["input"] == [indexed["e1"]["interpretation_ko"], indexed["e3"]["interpretation_ko"]]
+    assert client.get(path).json() == response.json()
+    assert len(requests) == 1
+    assert client.get(detail).json()["result"] == original_response
+    with client.app.state.session_factory() as db:
+        analysis = db.get(Analysis, identifier)
+        assert analysis.verdict == original["verdict"] and analysis.result_json == original
+        saved = db.scalar(select(AgentStep).where(AgentStep.run_id == run_id, AgentStep.step_type == STEP_TYPE))
+        stored_comparison = json.loads(client.app.state.crypto.decrypt_text(saved.output_ciphertext))
+        stored_pair = stored_comparison["comparisons"][0]
+        assert stored_pair.get("possible_duplicate") is None and "linked_context_differs" not in stored_pair
+
+
 @pytest.mark.parametrize("failure, status, code", [
     ("timeout", 504, "embedding_connection_timeout"),
     ("invalid_dimensions", 502, "embedding_response_invalid"),
+    ("model_mismatch", 502, "embedding_response_invalid"),
+    (401, 502, "embedding_provider_rejected"),
 ])
 def test_failed_comparison_keeps_saved_comparison_and_analysis(
         client, completed_test, embedding_mock, registered_vllm_target, failure, status, code):

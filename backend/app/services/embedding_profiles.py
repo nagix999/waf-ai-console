@@ -17,7 +17,9 @@ from .internal_egress import lock_egress_mutation
 
 _PROBE_TEXTS = ("테스트 문장입니다.", "This is a synthetic embedding check.")
 _AUDIT_FIELDS = ("name", "model_name", "threshold", "is_active", "revision", "verification_status")
-_PROBE_ERRORS = {"embedding_timeout", "embedding_call_failed", "embedding_response_invalid"}
+_PROBE_ERRORS = transport.EMBEDDING_PROVIDER_ERROR_CODES | {
+    "embedding_timeout", "embedding_response_invalid", "embedding_response_model_mismatch",
+}
 
 
 class EmbeddingProfileError(transport.EmbeddingConnectionError):

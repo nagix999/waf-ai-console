@@ -1,5 +1,7 @@
 """Administrator lifecycle and real transport validation for embedding profiles."""
 
+import pytest
+
 from app.models import EvidenceEmbeddingProfile
 from test_evidence_embedding_comparison_api import (
     PROFILES_PATH,
@@ -71,6 +73,42 @@ def test_verification_requires_valid_vectors_and_does_not_activate_profile(
     activated = profile_action(client, verified, "activate")
     assert activated.status_code == 200 and activated.json()["is_active"] is True
     assert len(requests) == 2
+
+
+@pytest.mark.parametrize("upstream, expected", [
+    ("timeout", "embedding_timeout"),
+    (401, "embedding_upstream_auth"),
+    (404, "embedding_upstream_endpoint"),
+    (422, "embedding_upstream_input"),
+    (429, "embedding_upstream_rate_limit"),
+    (503, "embedding_upstream_unavailable"),
+    (307, "embedding_upstream_redirect"),
+    ("model_mismatch", "embedding_response_model_mismatch"),
+])
+def test_verification_persists_safe_connection_errors_without_upstream_details(
+        client, registered_vllm_target, embedding_mock, upstream, expected):
+    requests, mode = embedding_mock
+    login(client)
+    credential = "synthetic-profile-diagnostics-key"
+    draft = register_profile(client, api_key=credential)
+    mode["failure"] = upstream
+
+    checked = profile_action(client, draft, "verify")
+    assert checked.status_code == 200, checked.text
+    assert checked.headers["cache-control"] == "no-store"
+    state = checked.json()
+    assert state["verification_status"] == "failed" and state["verification_error"] == expected
+    assert state["last_verified_at"] is None and state["is_active"] is False
+    listed = client.get(PROFILES_PATH)
+    assert listed.status_code == 200 and listed.json() == {"items": [state], "active_profile_id": None}
+    for private in ("synthetic private upstream body", "synthetic private upstream header", "synthetic private connection detail",
+                    "synthetic-private-redirect", "synthetic-first-served-model", credential):
+        assert private not in checked.text and private not in listed.text
+    assert len(requests) == 1 and requests[0][3] == "Bearer " + credential
+    with client.app.state.session_factory() as db:
+        stored = db.get(EvidenceEmbeddingProfile, draft["id"])
+        assert stored.verification_status == "failed" and stored.verification_error == expected
+        assert stored.api_key_ciphertext != credential
 
 
 def test_new_selection_is_exclusive_and_material_changes_require_reverification(

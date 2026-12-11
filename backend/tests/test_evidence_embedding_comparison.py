@@ -73,7 +73,7 @@ def test_one_batch_of_interpretations_returns_only_existing_ids_and_scores():
     assert all("possible_duplicate" not in pair for pair in uncalibrated["comparisons"])
 
 
-def test_required_links_must_resolve_to_the_same_contributing_sources():
+def test_required_links_gate_duplicate_suggestions_without_blocking_similarity_scores():
     primary = evidence(1, "primary", "first interpretation")
     verifier = evidence(2, "verifier", "second interpretation")
     linked_primary = evidence(3, "primary", "related context", offset=40, supports="context")
@@ -83,17 +83,23 @@ def test_required_links_must_resolve_to_the_same_contributing_sources():
         {"role": "primary", "representative_evidence_id": "e1", "related_evidence_ids": ["e3"]},
         {"role": "verifier", "representative_evidence_id": "e2", "related_evidence_ids": ["e4"]},
     ]}
-    comparison = asyncio.run(compare_evidence_embeddings(value, relations=relations, embed=unexpected_call))
-    assert comparison["comparisons"] == []
-
     async def embed(texts):
         assert texts == ["first interpretation", "second interpretation"]
         return [[1.0], [1.0]]
 
+    comparison = asyncio.run(compare_evidence_embeddings(value, relations=relations, embed=embed, threshold=0.9))
+    assert comparison["status"] == "completed"
+    assert comparison["comparisons"] == [
+        {"primary_evidence_id": "e1", "verifier_evidence_id": "e2", "supports": "attack_request",
+         "cosine_similarity": 1.0},
+    ]
+
     linked_verifier["source_spans"] = deepcopy(linked_primary["source_spans"])
-    comparison = asyncio.run(compare_evidence_embeddings(value, relations=relations, embed=embed))
-    assert [(pair["primary_evidence_id"], pair["verifier_evidence_id"]) for pair in comparison["comparisons"]] == [
-        ("e1", "e2")]
+    comparison = asyncio.run(compare_evidence_embeddings(value, relations=relations, embed=embed, threshold=0.9))
+    assert comparison["comparisons"] == [
+        {"primary_evidence_id": "e1", "verifier_evidence_id": "e2", "supports": "attack_request",
+         "cosine_similarity": 1.0, "possible_duplicate": True},
+    ]
 
 
 @pytest.mark.parametrize("response", [None, [[1]], [[1], [1, 2]], [[0], [1]], [[float("inf")], [1]], [[True], [1]]])

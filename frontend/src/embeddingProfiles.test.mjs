@@ -3,7 +3,7 @@ import test from "node:test";
 import { api } from "./api.js";
 import { applyAppRoute, readAppHash, writeAppHash } from "./appRoutes.js";
 import { consoleLocation } from "./consoleNavigation.js";
-import { embeddingDraft, embeddingProfileError, embeddingProfilePayload } from "./embeddingProfiles.js";
+import { embeddingDraft, embeddingProfileError, embeddingProfilePayload, embeddingProfileProblem, safeEmbeddingIssue } from "./embeddingProfiles.js";
 
 const targets = [
   { id: "approved-one", ip_address: "10.2.3.4", port: 8800 },
@@ -70,4 +70,62 @@ test("validation, assignment and deletion use explicit revision-controlled reque
     { path: `${root}/test%2Fprofile/deactivate`, method: "POST", body: '{"expected_revision":5}' },
     { path: `${root}/test%2Fprofile?expected_revision=6`, method: "DELETE", body: undefined },
   ]);
+});
+
+test("stored validation failures explain both old transport codes and specific upstream faults", () => {
+  const w = ko => ko;
+  const expected = {
+    embedding_timeout: /응답 시간이 초과/,
+    embedding_call_failed: /서버 호출에 실패/,
+    embedding_upstream_auth: /인증을 거부/,
+    embedding_upstream_endpoint: /모델이나 임베딩 경로/,
+    embedding_upstream_input: /검증 요청을 거부/,
+    embedding_upstream_rate_limit: /서버의 요청 한도/,
+    embedding_upstream_unavailable: /서버에서 오류/,
+    embedding_upstream_redirect: /다른 주소로 이동/,
+    embedding_response_model_mismatch: /다른 모델 ID/,
+    embedding_connection_unavailable: /내부 IP, 포트/,
+  };
+  for (const [code, message] of Object.entries(expected)) {
+    const problem = embeddingProfileProblem(code, w, "verify");
+    assert.match(problem.message, message);
+    assert.equal(problem.reference, code);
+  }
+});
+
+test("transport and HTTP errors display a safe reference instead of the raw response", () => {
+  const w = ko => ko, privateDetail = "embedding_api_key_never_display_fixture";
+  const statusMessages = { 401: /다시 로그인/, 403: /관리자 권한/, 404: /배포 버전/, 422: /요청 형식/, 500: /운영 로그/, 502: /게이트웨이/, 504: /시간이 초과/ };
+  for (const [status, message] of Object.entries(statusMessages)) {
+    const state = safeEmbeddingIssue({ message: privateDetail, status: Number(status) });
+    const problem = embeddingProfileProblem(state, w, "verify");
+    assert.match(problem.message, message);
+    assert.equal(problem.reference, `HTTP ${status}`);
+    assert.doesNotMatch(JSON.stringify(state), new RegExp(privateDetail));
+  }
+  const network = embeddingProfileProblem(new TypeError(privateDetail), w, "verify");
+  assert.match(network.message, /네트워크/);
+  assert.equal(network.reference, "network_error");
+  const csrf = embeddingProfileProblem({ message: "csrf_origin_invalid", status: 403 }, w);
+  assert.match(csrf.message, /접속|콘솔 주소/);
+  assert.equal(csrf.reference, "csrf_origin_invalid / HTTP 403");
+  const saved = embeddingProfileProblem(privateDetail, w, "verify");
+  assert.match(saved.message, /검증 실패 원인/);
+  assert.equal(saved.reference, "embedding_verification_failed");
+});
+
+test("a rejected API request only exposes recognized field labels and status", async t => {
+  t.mock.method(globalThis, "fetch", async () => new Response(JSON.stringify({ detail: [
+    { field: "body.api_key", type: "value_error", message: "synthetic-secret-never-display" },
+    { field: "body.model_name", type: "value_error", message: "unused" },
+    { field: "body.synthetic-hidden-field", type: "value_error", message: "unused" },
+  ] }), { status: 422 }));
+  await assert.rejects(api.verifyEmbeddingProfile("fixture", 1), error => {
+    const state = safeEmbeddingIssue(error);
+    const problem = embeddingProfileProblem(state, (_ko, en) => en, "verify");
+    assert.equal(problem.reference, "HTTP 422");
+    assert.match(problem.message, /API key, Model ID/);
+    assert.doesNotMatch(JSON.stringify({ state, problem }), /synthetic|secret/);
+    return true;
+  });
 });

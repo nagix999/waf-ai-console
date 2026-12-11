@@ -65,6 +65,20 @@ test("English labels distinguish a duplicate candidate from the editor's group",
   assert.match(html, /Additional verification/);
 });
 
+test("different linked evidence shows a similarity score without a duplicate decision in either language", () => {
+  const value = comparison({ threshold: 0.9 });
+  Object.assign(value.comparisons[0], { linked_context_differs: true, cosine_similarity: 0.9999 });
+  const korean = render(EvidenceSimilarityResult, { comparison: value });
+  const english = render(EvidenceSimilarityResult, { comparison: value }, true);
+  assert.match(korean, /연결 근거 다름/);
+  assert.match(korean, /0\.9999/);
+  assert.match(korean, /중복 후보 기준은 연결 근거가 같은 쌍에 적용합니다/);
+  assert.doesNotMatch(korean, /<b>중복 후보 기준|>중복 후보<|>기준 미달</);
+  assert.match(english, /Different linked evidence/);
+  assert.match(english, /0\.9999/);
+  assert.doesNotMatch(english, /<b>Duplicate candidate threshold|>Possible duplicate<|>Below threshold</);
+});
+
 test("a skipped comparison explains the missing pairs instead of showing a zero score", () => {
   const html = render(EvidenceSimilarityResult, { comparison: comparison({ status: "skipped", comparisons: [] }) });
   assert.match(html, /근거 쌍이 없습니다/);

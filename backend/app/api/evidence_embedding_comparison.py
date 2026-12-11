@@ -16,12 +16,14 @@ from ..agent.evidence_relations import VERSION as LEGACY_RELATIONS_VERSION
 from ..agent.evidence_relations_v238 import VERSION as RELATIONS_VERSION
 from ..models import AgentRun, AgentStep, Analysis, utcnow
 from ..security import Principal, require_scope
-from ..services.bge_embedding_client import EmbeddingConnectionError, embed_texts
+from ..services.bge_embedding_client import EMBEDDING_PROVIDER_ERROR_CODES, EmbeddingConnectionError, embed_texts
 from ..services.embedding_profiles import resolve_active_embedding_profile
 from ..services.evidence_display_access import read_evidence_relations
 from ..services.evidence_display_jobs_v4 import get_display_view
 from ..services.evidence_display_plan_v3 import source_hash
-from ..services.evidence_embedding_comparison import EvidenceEmbeddingComparisonError, compare_evidence_embeddings
+from ..services.evidence_embedding_comparison import (
+    EvidenceEmbeddingComparisonError, compare_evidence_embeddings, eligible_pairs,
+)
 from ..services.test_runs import write_lock
 
 
@@ -36,8 +38,9 @@ _ERRORS = {
     "embedding_profile_not_verified": (409, "embedding_not_configured"),
     "embedding_target_not_allowed": (409, "embedding_target_not_allowed"),
     "embedding_timeout": (504, "embedding_connection_timeout"),
-    "embedding_call_failed": (502, "embedding_provider_rejected"),
+    **dict.fromkeys(EMBEDDING_PROVIDER_ERROR_CODES, (502, "embedding_provider_rejected")),
     "embedding_response_invalid": (502, "embedding_response_invalid"),
+    "embedding_response_model_mismatch": (502, "embedding_response_invalid"),
     "evidence_embedding_vectors_invalid": (502, "embedding_response_invalid"),
 }
 
@@ -105,18 +108,28 @@ def _binding(db, crypto, analysis):
     return relations, comparison_relations, source_hash(analysis.result_json, comparison_relations)
 
 
-def _public_comparison(db, crypto, analysis, relations, saved):
+def _public_comparison(db, crypto, analysis, relations, comparison_relations, saved):
     view = get_display_view(db, crypto, analysis, relations=relations)
     plan = view.get("plan")
     groups = ([set(group["member_ids"]) for group in plan["groups"]]
               if view["status"] == "completed" and plan is not None else None)
     indexed = {item["evidence_id"]: item["interpretation_ko"] for item in analysis.result_json["evidence"]}
+    # The saved result is already bound to these relations. Keep the encrypted
+    # comparison format unchanged so older deployments can still read the score.
+    different_contexts = set()
+    if saved.comparisons and comparison_relations["groups"]:
+        different_contexts = {(pair.primary_id, pair.verifier_id)
+                              for pair in eligible_pairs(analysis.result_json, comparison_relations)
+                              if pair.linked_context_differs}
     pairs = []
     for pair in saved.comparisons:
         left, right = pair.primary_evidence_id, pair.verifier_evidence_id
-        pairs.append({**pair.model_dump(exclude_none=True), "primary_interpretation_ko": indexed[left],
-                      "verifier_interpretation_ko": indexed[right],
-                      "editor_grouped": None if groups is None else any({left, right} <= group for group in groups)})
+        item = {**pair.model_dump(exclude_none=True), "primary_interpretation_ko": indexed[left],
+                "verifier_interpretation_ko": indexed[right],
+                "editor_grouped": None if groups is None else any({left, right} <= group for group in groups)}
+        if (left, right) in different_contexts:
+            item["linked_context_differs"] = True
+        pairs.append(item)
     return {**saved.model_dump(mode="json", exclude={"source_hash", "profile_id", "profile_revision", "comparisons"}),
             "comparisons": pairs}
 
@@ -137,9 +150,9 @@ def get_embedding_comparison(analysis_id: str, request: Request, response: Respo
         comparison = None
         if step is not None and step.output_ciphertext:
             saved = SavedComparison.model_validate_json(crypto.decrypt_text(step.output_ciphertext))
-            relations, _, digest = _binding(db, crypto, analysis)
+            relations, comparison_relations, digest = _binding(db, crypto, analysis)
             if saved.source_hash == digest:
-                comparison = _public_comparison(db, crypto, analysis, relations, saved)
+                comparison = _public_comparison(db, crypto, analysis, relations, comparison_relations, saved)
         return {"configured": connection is not None, "model": connection.model if connection else None,
                 "comparison": comparison}
     except (ValueError, KeyError, TypeError, SQLAlchemyError):
@@ -179,7 +192,7 @@ async def run_embedding_comparison(analysis_id: str, request: Request, response:
                                 duration_ms=round((perf_counter() - started) * 1000))
         write_lock(db)
         analysis = _find_test(db, analysis_id)
-        live_relations, _, live_digest = _binding(db, crypto, analysis)
+        live_relations, live_comparison_relations, live_digest = _binding(db, crypto, analysis)
         if _current_run(db, analysis_id) != run_id or live_digest != digest:
             raise _error(409, "embedding_result_changed")
         try:
@@ -199,7 +212,7 @@ async def run_embedding_comparison(analysis_id: str, request: Request, response:
         step.completed_at = saved.completed_at
         step.output_ciphertext = crypto.encrypt_text(saved.model_dump_json(exclude_none=False))
         step.encryption_key_version = request.app.state.settings.encryption_key_version
-        comparison = _public_comparison(db, crypto, analysis, live_relations, saved)
+        comparison = _public_comparison(db, crypto, analysis, live_relations, live_comparison_relations, saved)
         db.commit()
         return {"configured": True, "model": connection.model, "comparison": comparison}
     except (EmbeddingConnectionError, EvidenceEmbeddingComparisonError) as exc:
