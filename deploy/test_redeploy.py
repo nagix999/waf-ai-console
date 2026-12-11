@@ -72,13 +72,16 @@ class ConfigurationTests(unittest.TestCase):
             model, rows = fixture(web)
             self.assertEqual(redeploy.validate(model, rows), "existing-data")
 
-    def test_disabled_embedding_defaults_do_not_require_reconfiguring_existing_api(self):
+    def test_retired_embedding_environment_is_removed_on_api_upgrade(self):
         model, rows = fixture()
-        model["services"]["api"]["environment"].update(redeploy.DISABLED_EMBEDDING_ENV)
+        retired = {key: "synthetic-legacy-value" for key in redeploy.RETIRED_EMBEDDING_ENV}
+        rows["api"]["Config"]["Env"].extend(f"{key}={value}" for key, value in retired.items())
         self.assertEqual(redeploy.validate(model, rows), "existing-data")
-        model["services"]["api"]["environment"]["WAF_EVIDENCE_EMBEDDING_BASE_URL"] = "http://10.0.0.11:8080/v1"
-        with self.assertRaises(DeployError):
-            redeploy.validate(model, rows)
+        model["services"]["api"]["environment"].update(retired)
+        self.assertEqual(redeploy.validate(model, rows), "existing-data")
+        target = redeploy.target_model(model, "waf-test", "fixed")
+        self.assertTrue(redeploy.RETIRED_EMBEDDING_ENV.isdisjoint(target["services"]["api"]["environment"]))
+        self.assertTrue(redeploy.RETIRED_EMBEDDING_ENV <= model["services"]["api"]["environment"].keys())
 
     def test_existing_stopped_services_only_allowed_for_preflight(self):
         for web in ("frontend", "waf-web"):

@@ -20,12 +20,10 @@ from deploy.automation.common import (DeployError, Runner, compose_model, compos
 BACKENDS = ("api", "worker", "model-tester")
 WORKER_COMMAND = ("python", "-m", "app.worker_entrypoint_v242")
 DB_URL = "sqlite+pysqlite:////data/waf.db"
-DISABLED_EMBEDDING_ENV = {
-    "WAF_EVIDENCE_EMBEDDING_BASE_URL": "",
-    "WAF_EVIDENCE_EMBEDDING_MODEL": "BAAI/bge-m3",
-    "WAF_EVIDENCE_EMBEDDING_API_KEY": "",
-    "WAF_EVIDENCE_EMBEDDING_THRESHOLD": "",
-}
+RETIRED_EMBEDDING_ENV = frozenset({
+    "WAF_EVIDENCE_EMBEDDING_BASE_URL", "WAF_EVIDENCE_EMBEDDING_MODEL",
+    "WAF_EVIDENCE_EMBEDDING_API_KEY", "WAF_EVIDENCE_EMBEDDING_THRESHOLD",
+})
 
 
 def require(condition, message):
@@ -127,13 +125,11 @@ def validate(model, rows, *, allow_stopped=False):
         require(service.get("entrypoint", row["Config"]["Entrypoint"]) == row["Config"]["Entrypoint"], "기존 entrypoint가 달라졌습니다.")
         current = environment(row)
         desired = dict(service.get("environment", {}))
-        endpoint = "WAF_EVIDENCE_EMBEDDING_BASE_URL"
-        if role == "api" and not (current.get(endpoint) or desired.get(endpoint)):
-            # Adding disabled defaults to existing API containers does not enable egress.
-            for key, default in DISABLED_EMBEDDING_ENV.items():
-                if current.get(key, default) == desired.get(key, default) == default:
-                    current.pop(key, None)
-                    desired.pop(key, None)
+        if role == "api":
+            # A previous Compose file or container can still carry retired options.
+            for key in RETIRED_EMBEDDING_ENV:
+                current.pop(key, None)
+                desired.pop(key, None)
         require(all(current.get(key) == str(value) for key, value in desired.items()),
                 "현재 환경변수와 Compose가 다릅니다. 기존 env 파일을 지정하세요. 값은 출력하지 않습니다.")
         require(all(desired.get(key) == value for key, value in current.items() if key.startswith("WAF_")),
@@ -176,6 +172,9 @@ def target_model(model, project, stamp, source_root=None):
         # Runtime roles, Agent mode and model settings remain unchanged.
         if role in ("worker", "model-tester"):
             service["command"] = list(WORKER_COMMAND)
+        if role == "api":
+            for key in RETIRED_EMBEDDING_ENV:
+                service.get("environment", {}).pop(key, None)
         if not backend:
             service["sysctls"] = {**service.get("sysctls", {}), "net.ipv4.ip_unprivileged_port_start": "0"}
     # Reuse resources by exact name. Missing resources must not create a fresh DB/network.

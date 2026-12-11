@@ -30,10 +30,6 @@ services:
     command: ["sh", "-c", "alembic upgrade head && exec uvicorn app.main:app --host 0.0.0.0 --port 8000 --proxy-headers --no-access-log"]
     environment:
       <<: *backend-env
-      WAF_EVIDENCE_EMBEDDING_BASE_URL: ${WAF_EVIDENCE_EMBEDDING_BASE_URL:-}
-      WAF_EVIDENCE_EMBEDDING_MODEL: ${WAF_EVIDENCE_EMBEDDING_MODEL:-BAAI/bge-m3}
-      WAF_EVIDENCE_EMBEDDING_API_KEY: ${WAF_EVIDENCE_EMBEDDING_API_KEY:-}
-      WAF_EVIDENCE_EMBEDDING_THRESHOLD: ${WAF_EVIDENCE_EMBEDDING_THRESHOLD:-}
     volumes:
       - waf-data:/data
     networks:

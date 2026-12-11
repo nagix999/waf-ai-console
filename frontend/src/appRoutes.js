@@ -6,11 +6,12 @@ import { BASELINE_PARSER_ID } from "./parserManagement.js";
 const uuid = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
 const parserVersionRef = id => typeof id === "string" && (id === BASELINE_PARSER_ID || uuid.test(id));
 const parserRuleId = /^[a-z0-9_-]{1,80}$/i;
-const settingsTabs = new Set(["models", "agents", "instructions", "concurrency", "schema", "parsers", "signature-explanations", "egress", "keys"]);
+const settingsTabs = new Set(["models", "embeddings", "agents", "instructions", "concurrency", "schema", "parsers", "signature-explanations", "egress", "keys"]);
 const runtimePages = new Set(["quality", "diagnostics", "deployment", "changes"]);
 const detailTabs = new Set(["result", "agent", "raw", "json", "report"]);
 const canonical = {
   "#overview": "#dashboard", "#configure/llm-profiles": "#settings/models",
+  "#configure/llm-profiles/embeddings": "#settings/embeddings",
   "#configure/agent-roles": "#settings/agents", "#configure/instructions": "#settings/instructions",
   "#configure/parsers": "#settings/parsers",
   "#configure/signature-explanations": "#settings/signature-explanations",

@@ -2,6 +2,7 @@ import { useEffect, useId, useRef, useState } from "react";
 import { api } from "./api.js";
 import { dateValue } from "./analysisView.js";
 import DataTable from "./DataTable.jsx";
+import NavigationAction from "./NavigationAction.jsx";
 import { useR5Words } from "./R5Evaluation.jsx";
 import "./evidenceSimilarity.css";
 
@@ -24,6 +25,8 @@ function comparisonError(error, w) {
       return w("이 테스트에서 비교할 근거 기록을 확인할 수 없습니다.", "The evidence record for this test is unavailable.");
     case "embedding_result_changed":
       return w("분석 결과가 바뀌었습니다. 상세 화면을 다시 연 뒤 비교하세요.", "The analysis result changed. Reopen this detail before comparing.");
+    case "embedding_profile_changed":
+      return w("임베딩 프로필이 바뀌었습니다. 상세 화면을 다시 연 뒤 비교하세요.", "The embedding profile changed. Reopen this detail before comparing.");
     default:
       return w("근거 비교를 완료하지 못했습니다.", "Could not complete the evidence comparison.");
   }
@@ -50,7 +53,7 @@ export function EvidenceSimilarityResult({ comparison }) {
   };
   return <div className="evidence-similarity-result">
     <p className="evidence-similarity-metadata muted">
-      {comparison.model && <span><b>{w("비교 모델", "Comparison model")}</b> {comparison.model}</span>}
+      {comparison.model && <span><b>{w("비교 모델", "Comparison model")}</b> {comparison.profile_name ? `${comparison.profile_name} (${comparison.model})` : comparison.model}</span>}
       {Number.isFinite(comparison.threshold) && <span><b>{w("중복 후보 기준", "Duplicate candidate threshold")}</b> {score(comparison.threshold)}</span>}
       {comparison.status === "completed" && duration && <span><b>{w("비교 소요", "Comparison time")}</b> {w(`${duration}초`, `${duration} s`)}</span>}
       {completed && <time dateTime={completed.toISOString()}>{completed.toLocaleString(w("ko-KR", "en-US"))}</time>}
@@ -119,7 +122,7 @@ export default function EvidenceSimilarity({ analysisId }) {
     {lookup.loading && <p role="status" className="muted">{w("비교 기록을 불러오는 중…", "Loading comparison record…")}</p>}
     {busy && <p className="sr-only" role="status">{w("근거 유사도를 비교하고 있습니다.", "Comparing evidence similarity.")}</p>}
     {lookup.error && <div className="evidence-similarity-error"><p role="alert" className="error">{w("비교 기록을 불러오지 못했습니다.", "Could not load the comparison record.")}</p><button type="button" className="text-button" onClick={() => setRefresh(value => value + 1)}>{w("다시 불러오기", "Reload")}</button></div>}
-    {info && !info.configured && <p className="muted" role="status">{w("허용된 내부 임베딩 모델을 연결하면 비교할 수 있습니다.", "Connect an approved internal embedding model to run a comparison.")}</p>}
+    {info && !info.configured && <div className="evidence-similarity-settings"><p className="muted" role="status">{w("검증한 내부 임베딩 모델을 테스트용으로 지정하면 비교할 수 있습니다.", "Select a validated internal embedding model for Test to enable comparison.")}</p><NavigationAction href="#configure/llm-profiles/embeddings">{w("임베딩 모델 설정", "Embedding model settings")}</NavigationAction></div>}
     {info?.configured && !comparison && !lookup.loading && <p className="muted">{w("저장된 비교 기록이 없습니다.", "No saved comparison.")}{info.model ? ` (${info.model})` : ""}</p>}
     {error && <p role="alert" className="error">{comparisonError(error, w)}</p>}
     <EvidenceSimilarityResult comparison={comparison} />

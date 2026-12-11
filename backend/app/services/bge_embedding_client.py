@@ -31,16 +31,16 @@ class EmbeddingConnection:
     model: str
     threshold: float | None
     api_key: SecretStr | None = field(default=None, repr=False)
+    profile_id: str | None = None
+    profile_revision: int | None = None
+    profile_name: str | None = None
 
 
-def resolve_embedding_connection(db, settings) -> EmbeddingConnection:
-    """Resolve only administrator configuration against the live DB allowlist."""
-    if not settings.evidence_embedding_base_url:
-        raise EmbeddingConnectionError("embedding_not_configured")
-    model = settings.evidence_embedding_model
+def resolve_embedding_connection(db, *, base_url, model, threshold=None, api_key=None,
+                                 profile_id=None, profile_revision=None, profile_name=None) -> EmbeddingConnection:
+    """Validate a registered embedding connection against the live DB allowlist."""
     if not model or len(model) > 256 or any(not 33 <= ord(char) <= 126 for char in model):
         raise EmbeddingConnectionError("embedding_configuration_invalid")
-    api_key = settings.evidence_embedding_api_key
     if api_key is not None:
         secret = api_key.get_secret_value()
         if len(secret) > 4096 or any(not 33 <= ord(char) <= 126 for char in secret):
@@ -48,12 +48,11 @@ def resolve_embedding_connection(db, settings) -> EmbeddingConnection:
         if not secret:
             api_key = None
     try:
-        base_url = normalize_and_validate_base_url(
-            settings.evidence_embedding_base_url, allowed_targets_from_db(db),
-        )
+        base_url = normalize_and_validate_base_url(base_url, allowed_targets_from_db(db))
     except ValueError:
         raise EmbeddingConnectionError("embedding_target_not_allowed") from None
-    return EmbeddingConnection(base_url, model, settings.evidence_embedding_threshold, api_key)
+    return EmbeddingConnection(base_url=base_url, model=model, threshold=threshold, api_key=api_key,
+        profile_id=profile_id, profile_revision=profile_revision, profile_name=profile_name)
 
 
 def _validate_texts(texts):

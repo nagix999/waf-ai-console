@@ -1,6 +1,6 @@
 from functools import lru_cache
 
-from pydantic import Field, SecretStr, field_validator, model_validator
+from pydantic import Field, field_validator, model_validator
 from pydantic_settings import BaseSettings, SettingsConfigDict
 
 from .browser_security import normalize_origin
@@ -33,15 +33,6 @@ class Settings(BaseSettings):
     vllm_allowed_targets: str = ""
     vllm_test_lease_seconds: int = Field(default=900, ge=60, le=3600)
     verifier_confidence_threshold: float = Field(default=0.75, ge=0, le=1)
-    evidence_embedding_base_url: str = ""
-    evidence_embedding_model: str = "BAAI/bge-m3"
-    evidence_embedding_api_key: SecretStr | None = None
-    evidence_embedding_threshold: float | None = Field(default=None, ge=-1, le=1)
-
-    @field_validator("evidence_embedding_threshold", mode="before")
-    @classmethod
-    def optional_evidence_embedding_threshold(cls, value):
-        return None if value == "" else value
 
     @field_validator("public_origin")
     @classmethod

@@ -143,6 +143,13 @@ export const api = {
     return request("/api/v1/test-runs/uploads", { method: "POST", body });
   },
   modelProfiles: (options = {}) => request("/api/v1/model-profiles", options),
+  embeddingProfiles: (options = {}) => request("/api/v1/admin/embedding-profiles", { ...options, cache: "no-store" }),
+  createEmbeddingProfile: (payload, options = {}) => request("/api/v1/admin/embedding-profiles", { ...options, method: "POST", body: JSON.stringify(payload), cache: "no-store" }),
+  updateEmbeddingProfile: (id, payload, options = {}) => request(`/api/v1/admin/embedding-profiles/${encodeURIComponent(id)}`, { ...options, method: "PATCH", body: JSON.stringify(payload), cache: "no-store" }),
+  removeEmbeddingProfile: (id, revision, options = {}) => request(`/api/v1/admin/embedding-profiles/${encodeURIComponent(id)}?${new URLSearchParams({ expected_revision: revision })}`, { ...options, method: "DELETE", cache: "no-store" }),
+  verifyEmbeddingProfile: (id, revision, options = {}) => request(`/api/v1/admin/embedding-profiles/${encodeURIComponent(id)}/verify`, { ...options, method: "POST", body: JSON.stringify({ expected_revision: revision }), cache: "no-store" }),
+  activateEmbeddingProfile: (id, revision, options = {}) => request(`/api/v1/admin/embedding-profiles/${encodeURIComponent(id)}/activate`, { ...options, method: "POST", body: JSON.stringify({ expected_revision: revision }), cache: "no-store" }),
+  deactivateEmbeddingProfile: (id, revision, options = {}) => request(`/api/v1/admin/embedding-profiles/${encodeURIComponent(id)}/deactivate`, { ...options, method: "POST", body: JSON.stringify({ expected_revision: revision }), cache: "no-store" }),
   serviceApiKeys: (options = {}) => request("/api/v1/admin/service-api-keys", { ...options, cache: "no-store" }),
   createServiceApiKey: (payload) => request("/api/v1/admin/service-api-keys", { method: "POST", body: JSON.stringify(payload), cache: "no-store" }),
   renameServiceApiKey: (id, payload) => request(`/api/v1/admin/service-api-keys/${encodeURIComponent(id)}`, { method: "PATCH", body: JSON.stringify(payload), cache: "no-store" }),

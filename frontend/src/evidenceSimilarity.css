@@ -5,7 +5,7 @@
 .evidence-similarity-header h2 { margin-bottom: 5px; }
 .evidence-similarity-header button { white-space: nowrap; }
 .evidence-similarity :is(.muted, .error) { font-size: 12px; overflow-wrap: anywhere; }
-.evidence-similarity-error { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; }
+.evidence-similarity :is(.evidence-similarity-error, .evidence-similarity-settings) { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; }
 .evidence-similarity-result { display: grid; gap: 9px; min-width: 0; }
 .evidence-similarity-metadata { display: flex; flex-wrap: wrap; align-items: baseline; gap: 5px 14px; }
 .evidence-similarity-count { font-size: 12px; font-weight: 650; }

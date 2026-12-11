@@ -8,7 +8,7 @@ import pytest
 from sqlalchemy import select
 
 from app.agent.legacy_prompts_v242 import FIXED_RULES_VERSION, PROMPT_VERSION
-from app.models import AccessAudit, AgentRun, AgentStep, Analysis, utcnow
+from app.models import AccessAudit, AgentRun, AgentStep, Analysis, EvidenceEmbeddingProfile, utcnow
 from app.services import bge_embedding_client
 from test_core_evidence_meaning_groups import two_role_same_excerpt
 from test_validation_data import key, login
@@ -16,6 +16,7 @@ from test_validation_data import key, login
 
 STEP_TYPE = "embedding_evidence_comparison"
 MODEL = "BAAI/bge-m3"
+PROFILES_PATH = "/api/v1/admin/embedding-profiles"
 
 
 def save_completed_analysis(client, event, headers, *, legacy=False):
@@ -54,27 +55,50 @@ def completed_test(client, event_payload):
 
 
 @pytest.fixture
-def embedding_mock(client, monkeypatch):
-    monkeypatch.setattr(client.app.state.settings, "evidence_embedding_base_url", "http://10.0.0.10:8000/v1")
-    monkeypatch.setattr(client.app.state.settings, "evidence_embedding_model", MODEL)
-    monkeypatch.setattr(client.app.state.settings, "evidence_embedding_threshold", 0.95)
-    mode = {"failure": None}
+def embedding_mock(monkeypatch):
+    mode = {"failure": None, "after_request": None}
     requests = []
     real_client = httpx.AsyncClient
 
     def send(request):
         body = json.loads(request.content)
-        requests.append((request.method, str(request.url), body))
+        requests.append((request.method, str(request.url), body, request.headers.get("Authorization")))
+        if mode["after_request"] is not None:
+            mode["after_request"]()
         if mode["failure"] == "timeout":
             raise httpx.ReadTimeout("synthetic private connection detail", request=request)
         vector = [1.0] if mode["failure"] == "invalid_dimensions" else [1.0] + [0.0] * 1023
-        return httpx.Response(200, json={"model": MODEL, "data": [
+        return httpx.Response(200, json={"model": body["model"], "data": [
             {"index": index, "embedding": vector} for index in reversed(range(len(body["input"])))
         ]})
 
     monkeypatch.setattr(bge_embedding_client.httpx, "AsyncClient",
                         lambda **options: real_client(transport=httpx.MockTransport(send), **options))
     return requests, mode
+
+
+def profile_payload(**overrides):
+    return {"name": "Synthetic embedding", "base_url": "http://10.0.0.10:8000/v1",
+            "model_name": MODEL, "threshold": 0.95, **overrides}
+
+
+def register_profile(client, **overrides):
+    response = client.post(PROFILES_PATH, json=profile_payload(**overrides))
+    assert response.status_code == 201, response.text
+    return response.json()
+
+
+def profile_action(client, profile, action):
+    return client.post(f"{PROFILES_PATH}/{profile['id']}/{action}", json={"expected_revision": profile["revision"]})
+
+
+def register_active_profile(client, **overrides):
+    draft = register_profile(client, **overrides)
+    verified = profile_action(client, draft, "verify")
+    assert verified.status_code == 200 and verified.json()["verification_status"] == "verified", verified.text
+    activated = profile_action(client, verified.json(), "activate")
+    assert activated.status_code == 200 and activated.json()["is_active"] is True, activated.text
+    return activated.json()
 
 
 def comparison_path(identifier):
@@ -105,6 +129,8 @@ def test_only_post_calls_private_embeddings_and_saves_the_selected_completed_run
     requests, _ = embedding_mock
     path = comparison_path(identifier)
     login(client)
+    register_active_profile(client)
+    requests.clear()
     detail = f"/api/v1/analyses/{identifier}?result_version=v3"
     before = client.get(detail).json()["result"]
     first = client.get(path)
@@ -116,7 +142,7 @@ def test_only_post_calls_private_embeddings_and_saves_the_selected_completed_run
     assert response.status_code == 200, response.text
     assert response.headers["cache-control"] == "no-store"
     assert len(requests) == 1
-    method, url, document = requests[0]
+    method, url, document, _ = requests[0]
     assert method == "POST" and url == "http://10.0.0.10:8000/v1/embeddings"
     assert document["model"] == MODEL and document["encoding_format"] == "float"
     assert set(document) == {"model", "input", "encoding_format"}
@@ -159,6 +185,8 @@ def test_failed_comparison_keeps_saved_comparison_and_analysis(
     identifier, run_id, expected, _ = completed_test
     requests, mode = embedding_mock
     login(client)
+    register_active_profile(client)
+    requests.clear()
     path = comparison_path(identifier)
     original = client.post(path)
     assert original.status_code == 200, original.text
@@ -175,11 +203,85 @@ def test_failed_comparison_keeps_saved_comparison_and_analysis(
                                                            AgentStep.step_type == STEP_TYPE)))) == 1
 
 
-def test_comparison_never_contacts_a_target_missing_from_live_allowlist(client, completed_test, embedding_mock):
+def test_comparison_never_contacts_an_active_target_removed_from_allowlist(
+        client, completed_test, embedding_mock, registered_vllm_target):
     identifier, _, _, _ = completed_test
+    requests, _ = embedding_mock
     login(client)
+    register_active_profile(client)
+    requests.clear()
+    revoked = client.delete(f"/api/v1/admin/internal-egress/{registered_vllm_target}?expected_revision=1")
+    assert revoked.status_code == 204, revoked.text
     path = comparison_path(identifier)
     assert client.get(path).json() == {"configured": False, "model": None, "comparison": None}
     denied = client.post(path)
     assert denied.status_code == 409 and denied.json() == {"detail": "embedding_target_not_allowed"}
-    assert embedding_mock[0] == []
+    assert requests == []
+
+    replacement = client.post("/api/v1/admin/internal-egress", json={"ip_address": "10.0.0.10", "port": 8000})
+    assert replacement.status_code == 201 and replacement.json()["id"] != registered_vllm_target
+    assert client.get(path).json()["configured"] is False
+    assert client.post(path).status_code == 409
+    assert client.get(PROFILES_PATH).json()["items"][0]["verification_status"] == "unverified"
+    assert requests == []
+
+
+def test_comparison_resolves_current_db_profile_and_threshold_on_each_request(
+        client, completed_test, embedding_mock, registered_vllm_target):
+    identifier, _, original, _ = completed_test
+    requests, _ = embedding_mock
+    path = comparison_path(identifier)
+    login(client)
+    assert client.get(path).json() == {"configured": False, "model": None, "comparison": None}
+    inactive = client.post(path)
+    assert inactive.status_code == 409 and inactive.json() == {"detail": "embedding_not_configured"}
+    assert requests == []
+    register_active_profile(client)
+    requests.clear()
+    first = client.post(path)
+    assert first.status_code == 200 and first.json()["comparison"]["threshold"] == 0.95
+    assert len(requests) == 1 and requests[0][2]["model"] == MODEL
+
+    second_model = "synthetic-bge-m3-alias"
+    register_active_profile(client, name="Second synthetic embedding", model_name=second_model, threshold=None)
+    requests.clear()
+    second = client.post(path)
+    assert second.status_code == 200 and second.json()["model"] == second_model
+    comparison = second.json()["comparison"]
+    assert comparison["threshold"] is None and all("possible_duplicate" not in pair for pair in comparison["comparisons"])
+    assert len(requests) == 1 and requests[0][2]["model"] == second_model
+    with client.app.state.session_factory() as db:
+        assert db.get(Analysis, identifier).result_json == original
+
+
+def test_inflight_comparison_cannot_replace_saved_score_after_profile_deactivation(
+        client, completed_test, embedding_mock, registered_vllm_target):
+    identifier, run_id, original, _ = completed_test
+    requests, mode = embedding_mock
+    path = comparison_path(identifier)
+    login(client)
+    profile = register_active_profile(client)
+    first = client.post(path)
+    assert first.status_code == 200, first.text
+    saved_step = select(AgentStep.output_ciphertext).where(AgentStep.run_id == run_id, AgentStep.step_type == STEP_TYPE)
+    with client.app.state.session_factory() as db:
+        original_ciphertext = db.scalar(saved_step)
+
+    def deactivate():
+        with client.app.state.session_factory() as db:
+            current = db.get(EvidenceEmbeddingProfile, profile["id"])
+            current.is_active = False
+            current.revision += 1
+            db.commit()
+
+    mode["after_request"] = deactivate
+    requests.clear()
+    changed = client.post(path)
+    assert changed.status_code == 409 and changed.json() == {"detail": "embedding_profile_changed"}
+    assert len(requests) == 1
+    current = client.get(path).json()
+    assert current["configured"] is False and current["comparison"] == first.json()["comparison"]
+    with client.app.state.session_factory() as db:
+        assert db.scalar(saved_step) == original_ciphertext
+        row = db.get(Analysis, identifier)
+        assert row.status == "completed" and row.verdict == original["verdict"] and row.result_json == original

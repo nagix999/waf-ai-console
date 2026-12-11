@@ -16,7 +16,8 @@ from ..agent.evidence_relations import VERSION as LEGACY_RELATIONS_VERSION
 from ..agent.evidence_relations_v238 import VERSION as RELATIONS_VERSION
 from ..models import AgentRun, AgentStep, Analysis, utcnow
 from ..security import Principal, require_scope
-from ..services.bge_embedding_client import EmbeddingConnectionError, embed_texts, resolve_embedding_connection
+from ..services.bge_embedding_client import EmbeddingConnectionError, embed_texts
+from ..services.embedding_profiles import resolve_active_embedding_profile
 from ..services.evidence_display_access import read_evidence_relations
 from ..services.evidence_display_jobs_v4 import get_display_view
 from ..services.evidence_display_plan_v3 import source_hash
@@ -32,6 +33,7 @@ _SLOT = BoundedSemaphore(1)
 _NO_STORE = {"Cache-Control": "no-store"}
 _ERRORS = {
     "embedding_not_configured": (409, "embedding_not_configured"),
+    "embedding_profile_not_verified": (409, "embedding_not_configured"),
     "embedding_target_not_allowed": (409, "embedding_target_not_allowed"),
     "embedding_timeout": (504, "embedding_connection_timeout"),
     "embedding_call_failed": (502, "embedding_provider_rejected"),
@@ -56,6 +58,9 @@ class SavedComparison(BaseModel):
     version: Literal["evidence-embedding-comparison-v1"]
     status: Literal["completed", "skipped"]
     model: str = Field(min_length=1, max_length=256)
+    profile_name: str | None = Field(default=None, max_length=120)
+    profile_id: str | None = Field(default=None, max_length=36)
+    profile_revision: int | None = Field(default=None, ge=1)
     threshold: float | None = Field(ge=-1, le=1, allow_inf_nan=False)
     completed_at: datetime
     duration_ms: int = Field(ge=0)
@@ -112,7 +117,8 @@ def _public_comparison(db, crypto, analysis, relations, saved):
         pairs.append({**pair.model_dump(exclude_none=True), "primary_interpretation_ko": indexed[left],
                       "verifier_interpretation_ko": indexed[right],
                       "editor_grouped": None if groups is None else any({left, right} <= group for group in groups)})
-    return {**saved.model_dump(mode="json", exclude={"source_hash", "comparisons"}), "comparisons": pairs}
+    return {**saved.model_dump(mode="json", exclude={"source_hash", "profile_id", "profile_revision", "comparisons"}),
+            "comparisons": pairs}
 
 
 @router.get(PATH)
@@ -120,16 +126,16 @@ def get_embedding_comparison(analysis_id: str, request: Request, response: Respo
     response.headers.update(_NO_STORE)
     _find_test(db, analysis_id)
     record_access(db, principal, "view_evidence_embedding_comparison", "analysis", analysis_id)
+    crypto = request.app.state.crypto
     try:
         try:
-            connection = resolve_embedding_connection(db, request.app.state.settings)
+            connection = resolve_active_embedding_profile(db, crypto)
         except EmbeddingConnectionError:
             connection = None
         analysis = _find_test(db, analysis_id)
         step = _latest_step(db, _current_run(db, analysis_id))
         comparison = None
         if step is not None and step.output_ciphertext:
-            crypto = request.app.state.crypto
             saved = SavedComparison.model_validate_json(crypto.decrypt_text(step.output_ciphertext))
             relations, _, digest = _binding(db, crypto, analysis)
             if saved.source_hash == digest:
@@ -153,7 +159,7 @@ async def run_embedding_comparison(analysis_id: str, request: Request, response:
         run_id = _current_run(db, analysis_id)
         _, comparison_relations, digest = _binding(db, crypto, analysis)
         result = analysis.result_json
-        connection = resolve_embedding_connection(db, request.app.state.settings)
+        connection = resolve_active_embedding_profile(db, crypto)
         # Release the DB connection before contacting the model.
         db.close()
 
@@ -167,13 +173,22 @@ async def run_embedding_comparison(analysis_id: str, request: Request, response:
         started = perf_counter()
         scored = await compare_evidence_embeddings(result, relations=comparison_relations, embed=embed,
                                                    threshold=connection.threshold)
-        saved = SavedComparison(**scored, model=connection.model, source_hash=digest, completed_at=utcnow(),
+        saved = SavedComparison(**scored, model=connection.model, profile_id=connection.profile_id,
+                                profile_name=connection.profile_name, profile_revision=connection.profile_revision,
+                                source_hash=digest, completed_at=utcnow(),
                                 duration_ms=round((perf_counter() - started) * 1000))
         write_lock(db)
         analysis = _find_test(db, analysis_id)
         live_relations, _, live_digest = _binding(db, crypto, analysis)
         if _current_run(db, analysis_id) != run_id or live_digest != digest:
             raise _error(409, "embedding_result_changed")
+        try:
+            live_connection = resolve_active_embedding_profile(db, crypto)
+        except EmbeddingConnectionError:
+            raise _error(409, "embedding_profile_changed") from None
+        if (live_connection.profile_id, live_connection.profile_revision) != (
+                connection.profile_id, connection.profile_revision):
+            raise _error(409, "embedding_profile_changed")
         step = _latest_step(db, run_id)
         if step is None:
             last_sequence = db.scalar(select(func.max(AgentStep.sequence)).where(AgentStep.run_id == run_id)) or 0

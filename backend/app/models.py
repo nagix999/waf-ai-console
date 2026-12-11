@@ -418,6 +418,39 @@ class VLLMProfile(Base):
     )
 
 
+class EvidenceEmbeddingProfile(Base):
+    """A Test comparison profile, separate from all generation model roles."""
+    __tablename__ = "evidence_embedding_profiles"
+    __table_args__ = (
+        UniqueConstraint("name", name="uq_evidence_embedding_profile_name"),
+        CheckConstraint("revision >= 1", name="ck_evidence_embedding_profile_revision"),
+        CheckConstraint("threshold >= -1 AND threshold <= 1", name="ck_evidence_embedding_profile_threshold"),
+        CheckConstraint("verification_status IN ('unverified', 'verified', 'failed')",
+                        name="ck_evidence_embedding_profile_status"),
+        CheckConstraint("NOT is_active OR verification_status = 'verified'",
+                        name="ck_evidence_embedding_profile_active_verified"),
+        Index("uq_evidence_embedding_profile_active", "is_active", unique=True,
+              sqlite_where=text("is_active = 1"), postgresql_where=text("is_active = true")),
+    )
+
+    id: Mapped[str] = mapped_column(String(36), primary_key=True, default=lambda: str(uuid.uuid4()))
+    name: Mapped[str] = mapped_column(String(120), nullable=False)
+    base_url: Mapped[str] = mapped_column(String(500), nullable=False)
+    model_name: Mapped[str] = mapped_column(String(255), nullable=False)
+    threshold: Mapped[float | None] = mapped_column(Float)
+    api_key_ciphertext: Mapped[str | None] = mapped_column(Text)
+    encryption_key_version: Mapped[str | None] = mapped_column(String(64))
+    is_active: Mapped[bool] = mapped_column(Boolean, default=False, server_default=text("false"), nullable=False)
+    revision: Mapped[int] = mapped_column(Integer, default=1, server_default="1", nullable=False)
+    verification_status: Mapped[str] = mapped_column(String(20), default="unverified",
+                                                     server_default="unverified", nullable=False)
+    verification_fingerprint: Mapped[str | None] = mapped_column(String(64))
+    verification_error: Mapped[str | None] = mapped_column(String(80))
+    last_verified_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utcnow, nullable=False)
+    updated_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utcnow, onupdate=utcnow, nullable=False)
+
+
 class AgentConfiguration(Base):
     __tablename__ = "agent_configurations"
     __table_args__ = (CheckConstraint("id = 1", name="ck_agent_configuration_singleton"),)
