@@ -3,10 +3,12 @@ import hashlib
 import hmac
 import json
 
-from ..models import VLLMProfile
+from ..candidate_schemas import DEFAULT_EMBEDDING_THRESHOLD
+from ..models import TestConfigurationDefaults, TestRun, VLLMProfile
 from .agent_configuration import has_input_budget, validate_role_profile
 from .analysis import AnalysisIngestError
-from .evidence_editor import EditorSnapshot, capture_editor_profile
+from .bge_embedding_client import EmbeddingConnectionError
+from .evidence_editor import EditorSnapshot
 from .input_schemas import read_schema_snapshot
 from .prompt_policies import get_policy_version, read_policy_text
 from .prompt_snapshots import SIGNATURE_SNAPSHOT_RULES, load_analysis_prompt
@@ -15,6 +17,8 @@ from .signature_explanations import read_snapshot as read_explanations, metadata
 
 
 def resolve_profiles(db, crypto, candidate):
+    if candidate.evidence_editor_enabled:
+        require_legacy_editor_admission()
     primary = validate_role_profile(db, db.get(VLLMProfile, candidate.primary_profile_id))
     verifier = validate_role_profile(db, db.get(VLLMProfile, candidate.verifier_profile_id or primary.id))
     editor = validate_role_profile(db, db.get(VLLMProfile, candidate.evidence_editor_profile_id or primary.id)) if candidate.evidence_editor_enabled else None
@@ -22,8 +26,53 @@ def resolve_profiles(db, crypto, candidate):
     # The editor uses its own small, separately captured instructions.
     if any(not has_input_budget(profile, policy) for profile in (primary, verifier)):
         raise AnalysisIngestError("agent_context_budget_too_small", 422)
+    if candidate.evidence_embedding_profile_id is not None:
+        display = capture_candidate_embedding(db, crypto, candidate.evidence_embedding_profile_id,
+                                              candidate.evidence_embedding_threshold)
+        return primary, verifier, display
     from .evidence_display_jobs_v4 import capture_display_profile
     return primary, verifier, capture_display_profile(editor) if editor else None
+
+
+def require_legacy_editor_admission():
+    raise AnalysisIngestError("candidate_llm_editor_retired", 422)
+
+
+def capture_candidate_embedding(db, crypto, profile_id, threshold):
+    from .evidence_embedding_display_jobs import capture_embedding_profile
+
+    try:
+        return capture_embedding_profile(db, crypto, profile_id,
+            DEFAULT_EMBEDDING_THRESHOLD if threshold is None else threshold)
+    except EmbeddingConnectionError as exc:
+        raise AnalysisIngestError(exc.code, getattr(exc, "status_code", 422)) from None
+
+
+def select_display_for_purpose(db, crypto, purpose):
+    if purpose == "test":
+        defaults = db.get(TestConfigurationDefaults, 1, populate_existing=True)
+        if defaults is not None and defaults.evidence_embedding_profile_id is not None:
+            return capture_candidate_embedding(db, crypto, defaults.evidence_embedding_profile_id,
+                                               defaults.evidence_embedding_threshold)
+        return None
+
+    from .evidence_display_jobs_v4 import capture_for_purpose as capture_legacy
+    from .evidence_embedding_display_jobs import EmbeddingDisplaySnapshot, editor_metadata, load_snapshot
+    from .prompt_snapshots import approved_production_record
+
+    record = approved_production_record(db)
+    expected = record.snapshot_json.get("evidence_editor", {}) if record else {}
+    if expected.get("method") != "embedding":
+        return capture_legacy(db, crypto, purpose)
+    if record.configuration_hash != configuration_digest(record.snapshot_json):
+        raise ValueError("display_editor_approval_invalid")
+    run = db.get(TestRun, record.source_test_run_id) if record.source_test_run_id else None
+    if run is None or not run.display_editor_snapshot_ciphertext:
+        raise ValueError("display_editor_approval_invalid")
+    selected = load_snapshot(crypto, run.display_editor_snapshot_ciphertext)
+    if not isinstance(selected, EmbeddingDisplaySnapshot) or editor_metadata(selected) != expected:
+        raise ValueError("display_editor_approval_invalid")
+    return selected
 
 
 def configuration_digest(snapshot):
@@ -36,7 +85,7 @@ def snapshot_from_run(run, crypto, *, include_parser=None):
     prompt = load_analysis_prompt(run, crypto)
     schema = read_schema_snapshot(crypto, run)
     editor = EditorSnapshot.model_validate_json(crypto.decrypt_text(run.evidence_editor_snapshot_ciphertext)) if run.evidence_editor_snapshot_ciphertext else None
-    from .evidence_display_jobs_v4 import load_snapshot, editor_metadata
+    from .evidence_embedding_display_jobs import load_snapshot, editor_metadata
     display_ciphertext = getattr(run, "display_editor_snapshot_ciphertext", None)
     display = load_snapshot(crypto, display_ciphertext) if display_ciphertext else None
     if editor and display:
@@ -121,7 +170,7 @@ def verify_configuration(run, crypto, analysis=None):
             elif queued_explanations["version_id"] is not None:
                 raise ValueError()
             if run.display_editor_snapshot_ciphertext:
-                from .evidence_display_jobs_v4 import load_snapshot
+                from .evidence_embedding_display_jobs import load_snapshot
                 from ..models import EvidenceDisplayJob
                 display_job = analysis.__dict__.get("_display_admission_job")
                 if display_job is None:

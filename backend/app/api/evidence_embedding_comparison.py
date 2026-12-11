@@ -1,4 +1,4 @@
-"""Audited, on-demand embedding comparisons for completed administrator tests."""
+"""Audited embedding results for completed administrator tests."""
 
 from datetime import datetime
 from threading import BoundedSemaphore
@@ -19,7 +19,6 @@ from ..security import Principal, require_scope
 from ..services.bge_embedding_client import EMBEDDING_PROVIDER_ERROR_CODES, EmbeddingConnectionError, embed_texts
 from ..services.embedding_profiles import resolve_active_embedding_profile
 from ..services.evidence_display_access import read_evidence_relations
-from ..services.evidence_display_jobs_v4 import get_display_view
 from ..services.evidence_display_plan_v3 import source_hash
 from ..services.evidence_embedding_comparison import (
     EvidenceEmbeddingComparisonError, compare_evidence_embeddings, eligible_pairs,
@@ -108,21 +107,15 @@ def _binding(db, crypto, analysis):
     return relations, comparison_relations, source_hash(analysis.result_json, comparison_relations)
 
 
-def _public_comparison(db, crypto, analysis, relations, comparison_relations, saved):
-    view = get_display_view(db, crypto, analysis, relations=relations)
-    plan = view.get("plan")
-    groups = ([set(group["member_ids"]) for group in plan["groups"]]
-              if view["status"] == "completed" and plan is not None else None)
-    indexed = {item["evidence_id"]: item["interpretation_ko"] for item in analysis.result_json["evidence"]}
-    # The saved result is already bound to these relations. Keep the encrypted
-    # comparison format unchanged so older deployments can still read the score.
+def _comparison_rows(result, comparison_relations, comparisons, groups):
+    indexed = {item["evidence_id"]: item["interpretation_ko"] for item in result["evidence"]}
     different_contexts = set()
-    if saved.comparisons and comparison_relations["groups"]:
+    if comparisons and comparison_relations["groups"]:
         different_contexts = {(pair.primary_id, pair.verifier_id)
-                              for pair in eligible_pairs(analysis.result_json, comparison_relations)
+                              for pair in eligible_pairs(result, comparison_relations)
                               if pair.linked_context_differs}
     pairs = []
-    for pair in saved.comparisons:
+    for pair in comparisons:
         left, right = pair.primary_evidence_id, pair.verifier_evidence_id
         item = {**pair.model_dump(exclude_none=True), "primary_interpretation_ko": indexed[left],
                 "verifier_interpretation_ko": indexed[right],
@@ -130,8 +123,34 @@ def _public_comparison(db, crypto, analysis, relations, comparison_relations, sa
         if (left, right) in different_contexts:
             item["linked_context_differs"] = True
         pairs.append(item)
+    return pairs
+
+
+def _public_comparison(db, crypto, analysis, relations, comparison_relations, saved):
+    from ..services.evidence_embedding_display_jobs import get_display_view
+    view = get_display_view(db, crypto, analysis, relations=relations)
+    plan = view.get("plan")
+    groups = ([set(group["member_ids"]) for group in plan["groups"]]
+              if view["status"] == "completed" and plan is not None else None)
     return {**saved.model_dump(mode="json", exclude={"source_hash", "profile_id", "profile_revision", "comparisons"}),
-            "comparisons": pairs}
+            "comparisons": _comparison_rows(analysis.result_json, comparison_relations, saved.comparisons, groups)}
+
+
+def _automatic_comparison(db, crypto, analysis):
+    from ..services.evidence_embedding_display_jobs import read_embedding_result
+    saved = read_embedding_result(db, crypto, analysis)
+    if saved is None:
+        return None
+    comparison = None
+    if saved["status"] in {"completed", "skipped"}:
+        _, relations, _ = _binding(db, crypto, analysis)
+        groups = [set(pair) for pair in saved["merged_pairs"]]
+        pairs = [Pair.model_validate(pair) for pair in saved["comparisons"]]
+        comparison = {name: saved[name] for name in ("version", "status", "threshold", "model", "profile_name",
+                                                      "completed_at", "duration_ms")}
+        comparison["comparisons"] = _comparison_rows(analysis.result_json, relations, pairs, groups)
+    return {"mode": "automatic", "status": saved["status"], "configured": True, "model": saved["model"],
+            "comparison": comparison}
 
 
 @router.get(PATH)
@@ -141,11 +160,14 @@ def get_embedding_comparison(analysis_id: str, request: Request, response: Respo
     record_access(db, principal, "view_evidence_embedding_comparison", "analysis", analysis_id)
     crypto = request.app.state.crypto
     try:
+        analysis = _find_test(db, analysis_id)
+        automatic = _automatic_comparison(db, crypto, analysis)
+        if automatic is not None:
+            return automatic
         try:
             connection = resolve_active_embedding_profile(db, crypto)
         except EmbeddingConnectionError:
             connection = None
-        analysis = _find_test(db, analysis_id)
         step = _latest_step(db, _current_run(db, analysis_id))
         comparison = None
         if step is not None and step.output_ciphertext:
@@ -169,6 +191,8 @@ async def run_embedding_comparison(analysis_id: str, request: Request, response:
         record_access(db, principal, "compare_evidence_embeddings", "analysis", analysis_id)
         crypto = request.app.state.crypto
         analysis = _find_test(db, analysis_id)
+        if _automatic_comparison(db, crypto, analysis) is not None:
+            raise _error(409, "embedding_comparison_automatic")
         run_id = _current_run(db, analysis_id)
         _, comparison_relations, digest = _binding(db, crypto, analysis)
         result = analysis.result_json

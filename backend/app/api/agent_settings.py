@@ -164,6 +164,15 @@ def set_configuration(payload: ConfigurationUpdate, db: Db, admin: Admin, reques
         for field in ("evidence_editor_enabled", "evidence_editor_profile_id"):
             if field not in roles.model_fields_set:
                 setattr(roles, field, current["assignments"][purpose][field])
+        previous = current["assignments"][purpose]
+        if roles.evidence_editor_enabled and (not previous["evidence_editor_enabled"]
+                or roles.evidence_editor_profile_id != previous["evidence_editor_profile_id"]):
+            from ..services.candidate_configurations import require_legacy_editor_admission
+            from ..services.analysis import AnalysisIngestError
+            try:
+                require_legacy_editor_admission()
+            except AnalysisIngestError as exc:
+                raise HTTPException(exc.status_code, exc.code) from None
         if not roles.evidence_editor_enabled:
             roles.evidence_editor_profile_id = None
         if (roles.verifier_profile_id or roles.evidence_editor_enabled) and not roles.primary_profile_id:

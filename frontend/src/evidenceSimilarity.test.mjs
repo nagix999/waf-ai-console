@@ -65,6 +65,16 @@ test("English labels distinguish a duplicate candidate from the editor's group",
   assert.match(html, /Additional verification/);
 });
 
+test("an automatic comparison shows the pair the worker grouped", () => {
+  const value = comparison({ threshold: 0.85 });
+  Object.assign(value.comparisons[0], { possible_duplicate: true, editor_grouped: true });
+  const korean = render(EvidenceSimilarityResult, { comparison: value, automatic: true });
+  const english = render(EvidenceSimilarityResult, { comparison: value, automatic: true }, true);
+  assert.match(korean, /자동으로 묶음/);
+  assert.match(english, /Grouped automatically/);
+  assert.doesNotMatch(korean, /근거 정리에서 묶음/);
+});
+
 test("different linked evidence shows a similarity score without a duplicate decision in either language", () => {
   const value = comparison({ threshold: 0.9 });
   Object.assign(value.comparisons[0], { linked_context_differs: true, cosine_similarity: 0.9999 });

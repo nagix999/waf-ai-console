@@ -1,4 +1,4 @@
-"""Local vLLM egress permissions. No DNS, network I/O, or environment fallback."""
+"""Local model egress permissions. No DNS, network I/O, or environment fallback."""
 import ipaddress
 from urllib.parse import urlsplit
 
@@ -6,7 +6,7 @@ from sqlalchemy import delete, select, update
 from sqlalchemy.orm import Session
 
 from ..internal_egress_schemas import InternalEgressCreate, InternalEgressProfile, InternalEgressResponse, InternalEgressUpdate
-from ..models import InternalEgressTarget, ModelProfileStatus, VLLMProfile, utcnow
+from ..models import EvidenceEmbeddingProfile, InternalEgressTarget, ModelProfileStatus, VLLMProfile, utcnow
 
 
 PRIVATE_NETWORKS = tuple(ipaddress.ip_network(value) for value in (
@@ -62,20 +62,46 @@ def allowed_targets_from_db(db: Session) -> str:
     return ",".join(entries)
 
 
-def in_use_profiles(db: Session, ip_address: str, port: int) -> list[InternalEgressProfile]:
+def _matches_target(base_url, ip_address, port):
+    try:
+        parsed = urlsplit(base_url)
+        target_ip = normalize_internal_ip(parsed.hostname)
+        target_port = parsed.port if parsed.port is not None else {"http": 80, "https": 443}.get(parsed.scheme)
+    except (ValueError, TypeError):
+        return False
+    return (target_ip, target_port) == (ip_address, port)
+
+
+def _vllm_profiles_for_target(db, ip_address, port):
     rows = db.execute(select(VLLMProfile.id, VLLMProfile.name, VLLMProfile.status, VLLMProfile.base_url)
                       .where(VLLMProfile.provider == "vllm", VLLMProfile.status != ModelProfileStatus.disabled.value)
                       .order_by(VLLMProfile.name)).all()
-    matches = []
-    for row in rows:
-        try:
-            parsed = urlsplit(row.base_url)
-            target_ip = normalize_internal_ip(parsed.hostname)
-            target_port = parsed.port if parsed.port is not None else {"http": 80, "https": 443}.get(parsed.scheme)
-        except (ValueError, TypeError):
-            continue
-        if (target_ip, target_port) == (ip_address, port):
-            matches.append(InternalEgressProfile(id=row.id, name=row.name, status=row.status))
+    return [InternalEgressProfile(id=row.id, name=row.name, status=row.status)
+            for row in rows if _matches_target(row.base_url, ip_address, port)]
+
+
+def _production_embedding_for_target(db, ip_address, port):
+    from .prompt_snapshots import approved_production_record
+
+    record = approved_production_record(db)
+    snapshot = record.snapshot_json if record else None
+    editor = snapshot.get("evidence_editor") if isinstance(snapshot, dict) else None
+    if (not isinstance(editor, dict) or editor.get("method") != "embedding" or not editor.get("enabled")
+            or not isinstance(editor.get("profile_id"), str)):
+        return None
+    profile = db.execute(select(EvidenceEmbeddingProfile.id, EvidenceEmbeddingProfile.name,
+                                EvidenceEmbeddingProfile.base_url)
+                         .where(EvidenceEmbeddingProfile.id == editor["profile_id"])).one_or_none()
+    if profile is not None and _matches_target(profile.base_url, ip_address, port):
+        return InternalEgressProfile(id=profile.id, name=profile.name, status="production_embedding")
+    return None
+
+
+def in_use_profiles(db: Session, ip_address: str, port: int) -> list[InternalEgressProfile]:
+    matches = _vllm_profiles_for_target(db, ip_address, port)
+    embedding = _production_embedding_for_target(db, ip_address, port)
+    if embedding is not None:
+        matches.append(embedding)
     return matches
 
 
@@ -111,7 +137,13 @@ def update_target(db: Session, target_id: str, payload: InternalEgressUpdate) ->
     if target.revision != payload.expected_revision:
         raise InternalEgressError("internal_egress_changed")
     target_changed = (ip, payload.port) != (target.ip_address, target.port)
-    if target_changed and in_use_profiles(db, target.ip_address, target.port):
+    if _production_embedding_for_target(db, target.ip_address, target.port) is not None:
+        # Verified embedding intent binds the target revision, including
+        # description edits. Keep the approved revision on a harmless save.
+        if target_changed or payload.description != target.description:
+            raise InternalEgressError("internal_egress_embedding_target_in_production")
+        return target
+    if target_changed and _vllm_profiles_for_target(db, target.ip_address, target.port):
         raise InternalEgressError("internal_egress_target_in_use")
     result = db.execute(update(InternalEgressTarget)
                         .where(InternalEgressTarget.id == target_id, InternalEgressTarget.revision == payload.expected_revision)
@@ -129,7 +161,9 @@ def delete_target(db: Session, target_id: str, expected_revision: int) -> None:
     target = get_target(db, target_id)
     if target.revision != expected_revision:
         raise InternalEgressError("internal_egress_changed")
-    if in_use_profiles(db, target.ip_address, target.port):
+    if _production_embedding_for_target(db, target.ip_address, target.port) is not None:
+        raise InternalEgressError("internal_egress_embedding_target_in_production")
+    if _vllm_profiles_for_target(db, target.ip_address, target.port):
         raise InternalEgressError("internal_egress_target_in_use")
     result = db.execute(delete(InternalEgressTarget)
                         .where(InternalEgressTarget.id == target_id, InternalEgressTarget.revision == expected_revision)

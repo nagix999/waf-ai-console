@@ -18,7 +18,7 @@ from deploy.automation.common import (DeployError, Runner, compose_model, compos
                                      secure_dir, private_write)
 
 BACKENDS = ("api", "worker", "model-tester")
-WORKER_COMMAND = ("python", "-m", "app.worker_entrypoint_v242")
+WORKER_COMMAND = ("python", "-m", "app.worker_entrypoint_embeddings")
 DB_URL = "sqlite+pysqlite:////data/waf.db"
 RETIRED_EMBEDDING_ENV = frozenset({
     "WAF_EVIDENCE_EMBEDDING_BASE_URL", "WAF_EVIDENCE_EMBEDDING_MODEL",

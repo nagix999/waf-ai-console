@@ -16,7 +16,7 @@ from sqlalchemy.orm import Session
 from ..models import Analysis, ConcurrencyConfiguration, LLMCallSlot, VLLMProfile, utcnow
 
 MAX_ANALYSES_PER_PURPOSE = 512
-MAX_SERVER_CALLS = 64
+MAX_SERVER_CALLS = 512
 
 
 def server_key(profile):

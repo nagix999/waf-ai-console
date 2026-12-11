@@ -30,7 +30,7 @@ def test_embedding_profiles_migration_keeps_existing_database_and_starts_unconfi
         command.upgrade(config, "head")
         command.upgrade(config, "head")
         with engine.connect() as connection:
-            assert connection.scalar(text("SELECT version_num FROM alembic_version")) == "0035_evidence_embedding_profiles"
+            assert connection.scalar(text("SELECT version_num FROM alembic_version")) == "0036_test_embedding_config"
             assert connection.scalar(text("SELECT count(*) FROM evidence_embedding_profiles")) == 0
             indexes = connection.execute(text("PRAGMA index_list('evidence_embedding_profiles')")).mappings()
             assert any(index["name"] == "uq_evidence_embedding_profile_active" and index["unique"] == index["partial"] == 1

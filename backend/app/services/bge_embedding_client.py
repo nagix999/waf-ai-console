@@ -1,4 +1,4 @@
-"""Bounded transport for the internal, Test-only evidence similarity tool."""
+"""Bounded transport for the internal evidence embedding model."""
 
 import asyncio
 import json
@@ -47,6 +47,7 @@ class EmbeddingConnection:
     profile_id: str | None = None
     profile_revision: int | None = None
     profile_name: str | None = None
+    profile_fingerprint: str | None = None
 
 
 def resolve_embedding_connection(db, *, base_url, model, threshold=None, api_key=None,

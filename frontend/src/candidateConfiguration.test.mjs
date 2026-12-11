@@ -6,7 +6,7 @@ import { runInNewContext } from "node:vm";
 import { buildSync } from "esbuild";
 import { createElement } from "react";
 import { renderToStaticMarkup } from "react-dom/server";
-import { candidateIssue, candidateUsesExternal, defaultCandidate, officialComparisonAllowed } from "./candidateConfiguration.js";
+import { candidateEmbeddingDraft, candidateIssue, candidatePayload, candidatePrefill, candidateUsesExternal, defaultCandidate, evidenceGroupingDisplay, officialComparisonAllowed, productionCandidate } from "./candidateConfiguration.js";
 import { api } from "./api.js";
 
 const agents = { profiles: [{ id: "p1", name: "internal", provider: "vllm", can_assign: true }, { id: "p2", provider: "openai", can_assign: true }, { id: "draft", can_assign: false }], assignments: { test: { primary_profile_id: "p1", verifier_profile_id: null, evidence_editor_enabled: false } } };
@@ -30,6 +30,51 @@ test("candidate defaults and explicit inactive versions never rewrite the catalo
   assert.equal(candidateUsesExternal(catalog, { ...value, verifier_profile_id: "p2" }), true);
   assert.equal(candidateUsesExternal(catalog, { ...value, evidence_editor_enabled: false, evidence_editor_profile_id: "p2" }), false);
   assert.throws(() => defaultCandidate({}, prompts, schemas));
+});
+
+test("new candidates configure embedding independently and send a numeric threshold", () => {
+  const old = { ...defaultCandidate(agents, prompts, schemas), evidence_editor_enabled: true, evidence_editor_profile_id: "p2" };
+  const defaults = candidateEmbeddingDraft(candidatePrefill(undefined, old));
+  const embeddingProfiles = [{ id: "embedding", name: "BGE-M3", verification_status: "verified" },
+    { id: "draft", name: "다른 모델", verification_status: "unverified" }];
+  const candidateCatalog = { ...catalog, embeddingProfiles };
+  assert.equal(candidatePayload(defaults).evidence_embedding_threshold, null);
+  assert.equal(defaults.evidence_embedding_threshold, "0.85");
+  assert.equal("evidence_editor_enabled" in defaults, false);
+  const selected = { ...defaults, evidence_embedding_profile_id: "embedding" };
+  assert.equal(candidatePayload(selected).evidence_embedding_threshold, 0.85);
+  assert.equal(candidateIssue(candidateCatalog, selected), "");
+  assert.match(candidateIssue(candidateCatalog, { ...selected, evidence_embedding_threshold: "" }), /유사도/);
+  assert.match(candidateIssue(candidateCatalog, { ...selected, evidence_embedding_profile_id: "draft" }), /검증/);
+  assert.equal(candidateUsesExternal(candidateCatalog, selected), false);
+  const fields = component("./CandidateConfiguration.jsx", "EvidenceEmbeddingFields");
+  const html = renderToStaticMarkup(createElement(fields, { profiles: embeddingProfiles, value: selected, words: ko => ko }));
+  assert.match(html, /임베딩 모델/);
+  assert.match(html, /유사도 기준/);
+  assert.match(html, /value="0\.85"/);
+  assert.match(html, /<option value="draft" disabled/);
+});
+
+test("Production and candidate review identifies the applied grouping threshold and preserves the historical model name", () => {
+  const w = (ko, en) => en;
+  const names = { previous: "Old model", bge: "BGE-M3" };
+  assert.equal(evidenceGroupingDisplay(null, names, w), "—");
+  assert.equal(evidenceGroupingDisplay({ evidence_editor: { enabled: false } }, names, w), "Disabled");
+  assert.equal(evidenceGroupingDisplay({ evidence_editor: { enabled: true, profile_id: "previous" } }, names, w), "Old model (LLM)");
+  assert.equal(evidenceGroupingDisplay({ evidence_editor: { enabled: true, method: "embedding", profile_id: "bge", threshold: 0.9 } }, names, w), "BGE-M3 / Threshold 0.9");
+});
+
+test("Production candidate starts with the current Production choices instead of Test defaults", () => {
+  const snapshot = { primary: { profile_id: "prod-primary" }, verifier: { profile_id: "prod-verifier" },
+    prompt: { policy_version_id: "prod-prompt" }, input_schema: { version_id: "prod-schema" },
+    parser: { version_id: "prod-parser" }, signature_explanations: { version_id: "prod-explanation" },
+    evidence_editor: { enabled: true, method: "embedding", profile_id: "prod-embedding", threshold: 0.91 } };
+  const defaults = candidatePrefill(undefined, { primary_profile_id: "test-primary", evidence_embedding_profile_id: "test-embedding", evidence_embedding_threshold: 0.8 });
+  const next = candidatePayload(candidateEmbeddingDraft(candidatePrefill(productionCandidate(snapshot), defaults)));
+  assert.deepEqual(next, { primary_profile_id: "prod-primary", verifier_profile_id: "prod-verifier", prompt_policy_version_id: "prod-prompt",
+    input_schema_version_id: "prod-schema", parser_version_id: "prod-parser", signature_explanation_version_id: "prod-explanation",
+    evidence_embedding_profile_id: "prod-embedding", evidence_embedding_threshold: 0.91 });
+  assert.equal(productionCandidate(null), undefined);
 });
 
 test("comparison UI independently checks official membership and metric versions", () => {

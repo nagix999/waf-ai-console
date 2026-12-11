@@ -6,7 +6,7 @@ import httpx
 import pytest
 
 from app import worker
-from app.agent import evidence_pipeline_v241, evidence_pipeline_v242
+from app.agent import evidence_pipeline_v241, evidence_pipeline_v242, legacy_prompts_v242, prompts
 from app.agent.body_context_v242 import BodyRegions, context_windows
 from app.agent.input_builder_v241 import build_agent_input as previous_input
 from app.agent.input_builder_v242 import FIXED_RULES_VERSION, _add_windows, _serialize, build_agent_input
@@ -237,6 +237,7 @@ def test_v242_execution_manifest_preserves_the_previous_rules():
 @pytest.mark.usefixtures("registered_vllm_target")
 @pytest.mark.parametrize("kind", ["generic", "multipart"])
 def test_http_v6_roles_receive_context_and_v3_returns_exact_quotes(client, candidate, event_payload, monkeypatch, kind):
+    monkeypatch.setattr(prompts, "TEST_CANDIDATE_RULES", legacy_prompts_v242)
     if kind == "generic":
         body, text = form_at_boundary(300)
         raw = request(body + " " + "화면 설명 " * 30, "text/plain")

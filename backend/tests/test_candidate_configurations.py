@@ -24,8 +24,7 @@ pytestmark = [*(pytestmark if isinstance(pytestmark, list) else [pytestmark]),
               pytest.mark.usefixtures("legacy_v220_admissions")]
 
 
-@pytest.fixture
-def candidate(client):
+def _candidate_settings(client):
     login(client)
     client.app.state.settings.agent_mode = "moduagent"
     primary, verifier, editor = [create_verified(client, f"fixture-{name}") for name in ("primary", "verifier", "editor")]
@@ -39,6 +38,19 @@ def candidate(client):
     return {"primary_profile_id": primary["id"], "verifier_profile_id": verifier["id"],
         "evidence_editor_enabled": True, "evidence_editor_profile_id": editor["id"],
         "prompt_policy_version_id": policy["id"], "input_schema_version_id": schema["id"]}
+
+
+@pytest.fixture
+def candidate_settings(client):
+    return _candidate_settings(client)
+
+
+@pytest.fixture
+def candidate(client, monkeypatch):
+    from app.services import candidate_configurations
+
+    monkeypatch.setattr(candidate_configurations, "require_legacy_editor_admission", lambda: None)
+    return _candidate_settings(client)
 
 
 def direct(client, event, candidate, *, key=None):

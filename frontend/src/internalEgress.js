@@ -62,6 +62,7 @@ export function internalEgressError(error) {
   const messages = {
     internal_egress_target_exists: "같은 IP와 포트가 이미 등록되어 있습니다.",
     internal_egress_target_in_use: "사용 중인 대상입니다. 연결된 vLLM 프로필을 모두 비활성화한 뒤 IP·포트를 변경하거나 삭제하세요. 설명은 수정할 수 있습니다.",
+    internal_egress_embedding_target_in_production: "운영 임베딩 모델의 연결 대상입니다. 운영에 다른 근거 정리 설정을 반영한 뒤 변경할 수 있습니다.",
     internal_egress_changed: "다른 관리자가 대상을 변경했습니다. 입력은 유지했습니다. 최신 내용을 검토한 뒤 다시 저장하세요.",
     internal_egress_not_found: "이 대상이 삭제되었거나 더 이상 존재하지 않습니다. 입력은 유지했습니다. 목록을 확인하세요.",
     internal_egress_ip_must_be_private: "RFC1918 IPv4 또는 ULA IPv6 내부 IP만 등록할 수 있습니다. hostname·CIDR·loopback·link-local·공인 IP는 허용되지 않습니다.",
@@ -87,6 +88,10 @@ export const emptyInternalEgressState = () => ({ items: null, loading: false, bu
 
 export function sameInternalTarget(draft, item) {
   return canonicalPrivateIP(draft.ip_address.trim()) === canonicalPrivateIP(item.ip_address) && Number(draft.port) === Number(item.port);
+}
+
+export function targetHasProductionEmbedding(item) {
+  return item?.in_use_profiles?.some(profile => profile.status === "production_embedding") === true;
 }
 
 // Mutations never retry automatically. A refresh does not replace the edit draft,
@@ -142,6 +147,9 @@ export function createInternalEgressController({ api, onChange }) {
     const invalid = validateInternalEgressDraft(state.draft);
     if (invalid) { publish({ error: invalid }); return false; }
     const latest = state.items.find((item) => item.id === state.editing?.id);
+    if (targetHasProductionEmbedding(latest)) {
+      publish({ error: internalEgressError(new Error("internal_egress_embedding_target_in_production")) }); return false;
+    }
     if (latest?.in_use_profiles?.length && !sameInternalTarget(state.draft, latest)) {
       publish({ error: internalEgressError(new Error("internal_egress_target_in_use")) }); return false;
     }

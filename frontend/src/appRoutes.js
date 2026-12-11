@@ -31,6 +31,7 @@ export function readAppHash(hash) {
   if (route.page === "test") {
     if (hash.indexOf("?", hash.indexOf("?") + 1) !== -1) return null;
     if (!params.size) return route;
+    if (route.productionCandidate) return null;
     const [[key, id]] = params;
     if (params.size !== 1) return null;
     if (key === "source_analysis_id" && uuid.test(id)) return { ...route, sourceAnalysisId: id.toLowerCase() };
@@ -61,6 +62,7 @@ export function readAppHash(hash) {
 
 function readRoutePath(hash) {
   if (hash === "#operate/feedback") return { page: "feedback" };
+  if (hash === "#evaluate/tests/new/production") return { page: "test", productionCandidate: true };
   if (hash === "#configure/parsers/new/data") return { page: "settings", tab: "parsers", parserRoute: { view: "new", step: "data" } };
   if (hash === "#configure/parsers/legacy") return { page: "settings", tab: "parsers", parserRoute: { view: "legacy" } };
   if (hash === "#configure/parsers/workbench") return { page: "settings", tab: "parsers", parserRoute: { view: "workbench" } };
@@ -120,8 +122,8 @@ function readRoutePath(hash) {
 export function writeAppHash(state) {
   const path = state.page === "feedback" ? "#operate/feedback" : writeRoutePath(state);
   const params = new URLSearchParams();
-  if (state.page === "test" && typeof state.sourceAnalysisId === "string" && uuid.test(state.sourceAnalysisId)) params.set("source_analysis_id", state.sourceAnalysisId.toLowerCase());
-  if (state.page === "test" && !params.size && parserVersionRef(state.candidateParserVersionId)) params.set("candidate_parser_version_id", state.candidateParserVersionId.toLowerCase());
+  if (state.page === "test" && !state.productionCandidate && typeof state.sourceAnalysisId === "string" && uuid.test(state.sourceAnalysisId)) params.set("source_analysis_id", state.sourceAnalysisId.toLowerCase());
+  if (state.page === "test" && !state.productionCandidate && !params.size && parserVersionRef(state.candidateParserVersionId)) params.set("candidate_parser_version_id", state.candidateParserVersionId.toLowerCase());
   if (state.page === "feedback" && state.feedbackState) {
     const safe = feedbackUrlState(state.feedbackState);
     for (const key of ["start", "end", "purpose", "version", "category", "analysis", "limit", "offset"]) {
@@ -139,6 +141,7 @@ export function writeAppHash(state) {
 }
 
 function writeRoutePath(state) {
+  if (state.page === "test" && state.productionCandidate) return "#evaluate/tests/new/production";
   const legacy = writeLegacyHash(state);
   if (state.page === "settings" && state.settingsTab === "parsers") {
     const route = state.parserRoute;
@@ -191,6 +194,7 @@ export function applyAppRoute(state, route) {
   if (!route) return state;
   const next = { ...state, page: route.page };
   if (route.page === "test") {
+    next.productionCandidate = route.productionCandidate === true;
     next.sourceAnalysisId = typeof route.sourceAnalysisId === "string" && uuid.test(route.sourceAnalysisId) ? route.sourceAnalysisId.toLowerCase() : null;
     next.candidateParserVersionId = !next.sourceAnalysisId && parserVersionRef(route.candidateParserVersionId) ? route.candidateParserVersionId.toLowerCase() : null;
     next.cloneRunId = null;

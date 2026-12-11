@@ -29,7 +29,8 @@ def capture_editor(db, purpose, primary):
         return None  # New independently pinned display never runs in the core.
     if purpose == "production":
         approved = approved_production_record(db)
-        if approved and approved.snapshot_json.get("evidence_editor", {}).get("version") in SUPPORTED_VERSIONS:
+        editor = approved.snapshot_json.get("evidence_editor", {}) if approved else {}
+        if editor.get("method") == "embedding" or editor.get("version") in SUPPORTED_VERSIONS:
             return None
     config = db.get(AgentConfiguration, 1)
     if not config or not getattr(config, purpose + "_evidence_editor_enabled", False):

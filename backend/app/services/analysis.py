@@ -219,9 +219,10 @@ def enqueue_analysis(
     db.add(row)
     try:
         if prompt_snapshot is None:
-            from .evidence_display_jobs_v4 import capture_for_purpose, pin_job
+            from .candidate_configurations import select_display_for_purpose
+            from .evidence_embedding_display_jobs import pin_job
             try:
-                selected_display = capture_for_purpose(db, crypto, analysis_purpose)
+                selected_display = select_display_for_purpose(db, crypto, analysis_purpose)
                 if selected_display is not None:
                     pin_job(db, crypto, row, selected_display)
             except ValueError:

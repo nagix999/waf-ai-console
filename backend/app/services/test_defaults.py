@@ -31,6 +31,9 @@ def document(db, crypto):
     value = {key: getattr(row, key) for key in FIELDS} if row else None
     valid, reason = False, "test_defaults_not_configured"
     if value:
+        # Reading an old saved default must not offer the retired method for
+        # a new run. The database row and existing snapshots stay intact.
+        value.update(evidence_editor_enabled=False, evidence_editor_profile_id=None)
         try:
             validate(db, crypto, CandidateConfiguration.model_validate(value))
             valid, reason = True, None
@@ -70,12 +73,16 @@ def clone_template(db, crypto, run_id):
     snapshot = run.configuration_snapshot_json or {}
     value = None
     try:
+        editor = snapshot["evidence_editor"]
+        embedding = editor.get("method") == "embedding"
         value = dict(primary_profile_id=snapshot["primary"]["profile_id"],
             verifier_profile_id=snapshot["verifier"]["profile_id"],
-            evidence_editor_enabled=snapshot["evidence_editor"]["enabled"],
-            evidence_editor_profile_id=snapshot["evidence_editor"]["profile_id"],
+            evidence_editor_enabled=False, evidence_editor_profile_id=None,
             prompt_policy_version_id=snapshot["prompt"]["policy_version_id"],
             input_schema_version_id=snapshot["input_schema"]["version_id"])
+        if embedding:
+            value.update(evidence_embedding_profile_id=editor["profile_id"],
+                         evidence_embedding_threshold=editor["threshold"])
         value["parser_version_id"] = snapshot.get("parser", {}).get("version_id", "generic-http-v3")
         value["signature_explanation_version_id"] = snapshot.get("signature_explanations", {}).get("version_id")
         validate(db, crypto, CandidateConfiguration.model_validate(value))

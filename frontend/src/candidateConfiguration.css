@@ -2,6 +2,12 @@
 .candidate-summary dt { color: var(--muted, #667085); font-size: .82rem; margin-bottom: 5px; }
 .candidate-summary dd { margin: 0; overflow-wrap: anywhere; font-weight: 600; }
 .candidate-configuration .panel-head p { margin: 6px 0 0; }
+.candidate-embedding { grid-column: 1 / -1; min-width: 0; margin: 0; padding: 12px 14px; border: 1px solid var(--line); border-radius: 9px; }
+.candidate-embedding > legend { padding-inline: 5px; font-weight: 600; }
+.candidate-embedding-grid { display: grid; grid-template-columns: repeat(auto-fit, minmax(min(100%, 128px), 1fr)); gap: 12px; }
+.candidate-embedding-grid > label { min-width: 0; }
+.candidate-embedding > p { margin: 9px 0 0; font-size: .82rem; }
+.candidate-embedding > small, .candidate-embedding > .navigation-action { display: inline-block; margin-top: 8px; }
 .dataset-picker { display: grid; gap: 8px; max-height: 260px; overflow: auto; }
 .dataset-picker button { text-align: left; display: grid; gap: 4px; }
 .dataset-picker button[aria-pressed="true"] { outline: 2px solid var(--primary, #2563eb); outline-offset: -2px; }

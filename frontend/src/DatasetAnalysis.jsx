@@ -2,6 +2,7 @@ import { useEffect, useRef, useState } from "react";
 import { api } from "./api.js";
 import { newTestRequestKey } from "./testRuns.js";
 import { validationDataError } from "./validationData.js";
+import { embeddingProfileError } from "./embeddingProfiles.js";
 import { useWords } from "./LifecycleViews.jsx";
 
 export default function DatasetAnalysis({ onCreated, disabledReason, candidateConfiguration, onBusy, agentMode, external, purpose, sourceTemplate }) {
@@ -19,7 +20,8 @@ export default function DatasetAnalysis({ onCreated, disabledReason, candidateCo
     try { const result = await api.runValidationDataset(dataset.id, { expected_revision: revision?.revision ?? dataset.revision,
       ...(revision ? { dataset_revision_id: revision.id } : {}), name: name.trim() || null, idempotency_key: key.current,
       evaluation_mode: mode, ...(candidateConfiguration ? { candidate_configuration: candidateConfiguration } : {}) }); onCreated(result); }
-    catch (e) { setError(validationDataError(e)); } finally { pending.current = false; setBusy(false); onBusy?.(false); } }
+    catch (e) { setError(["embedding_profile_not_found", "embedding_profile_not_verified", "embedding_target_not_allowed"].includes(e.message)
+      ? embeddingProfileError(e.message, w) : validationDataError(e)); } finally { pending.current = false; setBusy(false); onBusy?.(false); } }
   return <section className="panel"><div className="panel-head"><h2>{w("평가 데이터셋", "Evaluation Dataset")}</h2></div><form className="data-form" onSubmit={run}>
     <label>{w("평가 데이터셋 검색", "Find dataset")}<input value={query} disabled={busy} maxLength={120} placeholder={w("평가 데이터셋 이름", "Dataset name")} onChange={e => { setQuery(e.target.value); setOffset(0); }} /></label>
     <div className="dataset-picker">{catalog?.items.map(row => <button type="button" className="secondary" key={row.id} disabled={busy} aria-pressed={dataset?.id === row.id} onClick={() => { key.current = null; setDataset(row); }}><strong>{row.name}</strong><small>{row.description}</small></button>)}</div>

@@ -10,8 +10,8 @@ from sqlalchemy import func, select, update
 
 from app import worker
 from app.api.agent_settings import ConcurrencyUpdate
-from app.models import Analysis, VLLMProfile, utcnow
-from app.services.concurrency import MAX_ANALYSES_PER_PURPOSE, MAX_SERVER_CALLS
+from app.models import Analysis, LLMCallSlot, VLLMProfile, utcnow
+from app.services.concurrency import MAX_ANALYSES_PER_PURPOSE, MAX_SERVER_CALLS, release, try_reserve
 from app.services import worker_coordinator_v239 as coordinator
 from test_concurrency import URL, claim, configure, runtime, seed
 from test_model_profiles import login_admin
@@ -33,39 +33,62 @@ def test_api_saves_expanded_limits_without_altering_other_settings(client, produ
     assert client.get(URL).json() == saved.json()
 
 
-@pytest.mark.parametrize("field", ["production", "test"])
+@pytest.mark.parametrize("field", ["production", "test", "max_calls"])
 @pytest.mark.parametrize("value", [0, 513, True, False, "512", 1.5, 512.0, None])
 def test_update_contract_keeps_strict_integer_bounds(field, value):
-    body = {"expected_state_token": "a" * 64, "production": 1, "test": 1, "servers": [], field: value}
+    body = {"expected_state_token": "a" * 64, "production": 1, "test": 1, "servers": []}
+    if field == "max_calls":
+        body["servers"] = [{"server_key": "10.0.0.10:8000", "max_calls": value}]
+    else:
+        body[field] = value
     with pytest.raises(ValidationError):
         ConcurrencyUpdate.model_validate(body)
 
 
-def test_openapi_exposes_512_analysis_limits_but_still_64_server_calls(client):
+def test_openapi_exposes_512_limits_for_analyses_and_server_calls(client):
     definitions = client.app.openapi()["components"]["schemas"]
     props = definitions["ConcurrencyUpdate"]["properties"]
     for field in ("production", "test"):
         assert props[field]["minimum"] == 1 and props[field]["maximum"] == 512
-    assert definitions["ServerConcurrency"]["properties"]["max_calls"]["maximum"] == 64
-    assert MAX_ANALYSES_PER_PURPOSE == 512 and MAX_SERVER_CALLS == 64
+    server_calls = definitions["ServerConcurrency"]["properties"]["max_calls"]
+    assert server_calls["minimum"] == 1 and server_calls["maximum"] == 512
+    assert MAX_ANALYSES_PER_PURPOSE == MAX_SERVER_CALLS == 512
 
 
-def test_expanded_analysis_limits_do_not_expand_server_call_limit(client):
+def test_api_round_trips_512_server_calls_and_rejects_513(client):
     login_admin(client)
     with client.app.state.session_factory() as db:
         db.add(VLLMProfile(name="Synthetic limit", model_name="synthetic", base_url="http://10.0.0.10:8000/v1"))
         db.commit()
     before = client.get(URL).json()
+    assert before["servers"][0]["max_calls"] == 1
     body = {"expected_state_token": before["state_token"], "production": 512, "test": 512,
-            "servers": [{"server_key": before["servers"][0]["server_key"], "max_calls": 64}]}
+            "servers": [{"server_key": before["servers"][0]["server_key"], "max_calls": 512}]}
     saved = client.put(URL, json=body)
     assert saved.status_code == 200, saved.text
-    assert saved.json()["servers"][0]["max_calls"] == 64
+    assert saved.json()["servers"][0]["max_calls"] == 512
+    assert client.get(URL).json() == saved.json()
     body["expected_state_token"] = saved.json()["state_token"]
-    for value in (65, 512):
-        body["servers"][0]["max_calls"] = value
-        assert client.put(URL, json=body).status_code == 422
-        assert client.get(URL).json() == saved.json()
+    body["servers"][0]["max_calls"] = 513
+    assert client.put(URL, json=body).status_code == 422
+    assert client.get(URL).json() == saved.json()
+
+
+def test_server_admission_accepts_512th_and_defers_513th_without_parallel_load(runtime):
+    configure(runtime, limit=512)
+    engine = runtime[1]
+    server = "10.0.0.10:8000"
+    expires_at = utcnow() + timedelta(minutes=10)
+    with runtime[2]() as db:
+        db.add_all(LLMCallSlot(id=f"synthetic-reservation-{index}", server_key=server, expires_at=expires_at)
+                   for index in range(511))
+        db.commit()
+
+    admitted = try_reserve(engine, server, 60)
+    assert admitted is not None
+    assert try_reserve(engine, server, 60) is None
+    release(engine, admitted)
+    assert try_reserve(engine, server, 60) is not None
 
 
 @pytest.mark.parametrize("purpose", ["production", "test"])

@@ -32,7 +32,11 @@ pytestmark = [*(pytestmark if isinstance(pytestmark, list) else [pytestmark]),
 @pytest.fixture(autouse=True)
 def pinned_legacy_output(monkeypatch):
     from legacy_state_helpers import pin_legacy_v214
+    from app.services import candidate_configurations, evidence_display_jobs_v4
+
     pin_legacy_v214(monkeypatch)
+    monkeypatch.setattr(candidate_configurations, "require_legacy_editor_admission", lambda: None)
+    monkeypatch.setattr(candidate_configurations, "select_display_for_purpose", evidence_display_jobs_v4.capture_for_purpose)
 
 
 def assessment():

@@ -170,6 +170,21 @@ runInNewContext(bundled, { module, exports: module.exports, require: createRequi
 const { InternalEgressView } = module.exports;
 const markup = state => renderToStaticMarkup(createElement(InternalEgressView, { state, controller: {} }));
 
+test("the approved Production embedding target shows its usage and blocks egress edits", async () => {
+  const item = target({ in_use_profiles: [{ id: "synthetic-embedding", name: "Synthetic embedding", status: "production_embedding" }] });
+  const { controller, calls } = harness({ internalEgress: async () => [item] });
+  await controller.refresh();
+  controller.edit(item);
+  controller.update("description", "새 설명");
+  assert.equal(await controller.save(), false);
+  assert.equal(await controller.remove(item), false);
+  assert.deepEqual(calls, []);
+  const html = markup(controller.getState());
+  assert.match(html, /운영 임베딩/);
+  assert.match(html, /다른 근거 정리 설정을 운영에 반영한 뒤/);
+  controller.dispose();
+});
+
 test("settings render usage locks, private range guidance, missing data and errors without claiming connection validation", () => {
   const item = target({ description: '<script>SYNTHETIC</script>', in_use_profiles: [{ id: "p", name: "synthetic-draft", status: "draft" }] });
   const html = markup({ ...emptyInternalEgressState(), items: [item], editing: item, draft: { ip_address: item.ip_address, port: "8000", description: item.description } });

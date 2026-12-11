@@ -6,10 +6,13 @@ from sqlalchemy import select
 
 from app.database import Base, build_engine, build_session_factory
 from app.internal_egress_schemas import InternalEgressCreate, InternalEgressUpdate
-from app.models import AccessAudit, InternalEgressTarget, VLLMProfile, VLLMTestRun
+from app.models import AccessAudit, InternalEgressTarget, ProductionPromotion, VLLMProfile, VLLMTestRun
+from app.services.candidate_configurations import configuration_digest
+from app.services.evidence_embedding_display_jobs import capture_embedding_profile, editor_metadata
 from app.services.internal_egress import (
     InternalEgressError, allowed_targets_from_db, create_target, normalize_internal_ip, update_target,
 )
+from test_evidence_embedding_comparison_api import PROFILES_PATH, embedding_mock, register_active_profile
 
 
 BASE = "/api/v1/admin/internal-egress"
@@ -167,6 +170,49 @@ def test_live_profile_blocks_target_change_and_delete_but_description_allowed(cl
     with client.app.state.session_factory() as db:
         assert db.get(VLLMProfile, profile_id).status == status
         assert len(db.scalars(select(VLLMTestRun)).all()) == 1
+
+
+def test_approved_embedding_target_protects_endpoint_and_verification_revision(client, embedding_mock):
+    login(client)
+    target = client.post(BASE, json=payload()).json()
+    profile = register_active_profile(client)
+    with client.app.state.session_factory() as db:
+        pinned = capture_embedding_profile(db, client.app.state.crypto, profile["id"])
+        snapshot = {"evidence_editor": editor_metadata(pinned)}
+        db.add(ProductionPromotion(kind="promotion", actor_id="synthetic-approver", snapshot_json=snapshot,
+                                   configuration_hash=configuration_digest(snapshot)))
+        db.commit()
+
+    current = client.get(BASE).json()[0]
+    assert current["in_use_profiles"] == [{"id": profile["id"], "name": profile["name"],
+                                          "status": "production_embedding"}]
+    path = BASE + "/" + target["id"]
+    for response in [
+        client.put(path, json={**payload("10.0.0.12"), "expected_revision": target["revision"]}),
+        client.put(path, json={**payload(port=8001), "expected_revision": target["revision"]}),
+        client.put(path, json={**payload(description="새 설명"), "expected_revision": target["revision"]}),
+        client.delete(path, params={"expected_revision": target["revision"]}),
+    ]:
+        assert response.status_code == 409
+        assert response.json() == {"detail": "internal_egress_embedding_target_in_production"}
+    unchanged = client.put(path, json={**payload(description=f"  {target['description']}  "),
+                                      "expected_revision": target["revision"]})
+    assert unchanged.status_code == 200 and unchanged.json() == current
+    assert client.get(BASE).json() == [current]
+    assert client.get(PROFILES_PATH).json()["items"][0]["verification_status"] == "verified"
+    assert len(embedding_mock[0]) == 1
+
+
+def test_test_only_embedding_target_can_still_be_revoked(client, embedding_mock):
+    login(client)
+    target = client.post(BASE, json=payload()).json()
+    profile = register_active_profile(client)
+    assert client.get(BASE).json() == [target]
+    assert client.delete(BASE + "/" + target["id"], params={"expected_revision": target["revision"]}).status_code == 204
+    remaining = next(item for item in client.get(PROFILES_PATH).json()["items"] if item["id"] == profile["id"])
+    assert remaining["verification_status"] == "unverified"
+    assert remaining["verification_error"] == "embedding_target_not_allowed"
+    assert len(embedding_mock[0]) == 1
 
 
 @pytest.mark.parametrize("status,provider,port", [("disabled", "vllm", 8000), ("draft", "openai", 8000), ("draft", "vllm", 8001)])

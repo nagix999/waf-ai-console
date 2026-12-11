@@ -4,9 +4,10 @@ import uuid
 
 import pytest
 
-from app.agent import legacy_prompts_v239, legacy_prompts_v240, legacy_prompts_v241, legacy_prompts_v242, prompts
+from app.agent import legacy_prompts_v239, legacy_prompts_v240, legacy_prompts_v241, legacy_prompts_v242, legacy_prompts_v243, prompts
 from app.agent import evidence_pipeline_v239 as previous
 from app.agent import evidence_pipeline_v240 as candidate_pipeline
+from app.agent import evidence_pipeline_v242, evidence_pipeline_v243
 from app.models import Analysis, TestRun as Run, VLLMProfile
 from app.services.candidate_configurations import verify_configuration
 from app.services.evidence_relation_dispatch_v240 import empty_relations, validate_saved_relations
@@ -57,7 +58,7 @@ def test_explicit_test_pins_candidate_and_default_keeps_v239(client, candidate, 
     assert client.get(BASE).json() == production
 
 
-@pytest.mark.parametrize("rules", [legacy_prompts_v239, legacy_prompts_v240, legacy_prompts_v241, legacy_prompts_v242])
+@pytest.mark.parametrize("rules", [legacy_prompts_v239, legacy_prompts_v240, legacy_prompts_v241, legacy_prompts_v242, legacy_prompts_v243])
 def test_official_test_approval_keeps_its_own_rules(client, event_payload, candidate, monkeypatch, rules):
     before = client.get(BASE).json()
     with monkeypatch.context() as patch:
@@ -73,6 +74,29 @@ def test_official_test_approval_keeps_its_own_rules(client, event_payload, candi
     approved = client.get(BASE).json()
     assert approved["configuration_hash"] == run["configuration_hash"]
     assert approved["snapshot"]["prompt"]["fixed_rules_version"] == rules.FIXED_RULES_VERSION
+
+
+def test_capture_candidate_preserves_frozen_manifests_and_shares_observational_instructions():
+    old = evidence_pipeline_v242.pipeline_artifact()
+    new = evidence_pipeline_v243.pipeline_artifact()
+    assert old["sha256"] == "6706d5cc581d6a3e7d19067acf0295780b59e02b9dfea37f60a0ed4592fd9fbf"
+    assert evidence_pipeline_v243.pipeline_for_rules(legacy_prompts_v242.FIXED_RULES_VERSION) == old
+    assert set(old["files"].items()) < set(new["files"].items())
+    assert new["input_version"] == "agent-input-v8"
+    assert new["source_catalog_version"] == old["source_catalog_version"]
+    assert new["relations_version"] == old["relations_version"]
+    with pytest.raises(ValueError, match="evidence_pipeline_snapshot_invalid"):
+        evidence_pipeline_v243.validate_pipeline_snapshot(old, legacy_prompts_v243.FIXED_RULES_VERSION)
+    assert prompts.TEST_CANDIDATE_RULES is legacy_prompts_v243
+    primary, verifier = legacy_prompts_v243.build_role_instructions("Synthetic policy")
+    for text in (primary, verifier):
+        assert text.startswith(legacy_prompts_v243.FIXED_INSTRUCTIONS)
+        assert "JSON 값은 키와 요청 문맥에서 맡는 역할" in text
+        assert "집계 함수(count(*))나 필터 구분자(|)" in text
+        assert "요청 근거가 뒷받침하는 보안 의미" in text
+        assert "request_tail_submitted" in text
+    assert primary.endswith(legacy_prompts_v242.PRIMARY_ROLE)
+    assert verifier.endswith(legacy_prompts_v242.VERIFIER_ROLE)
 
 
 def test_field_aware_results_reuse_existing_relation_validation_without_mutation():

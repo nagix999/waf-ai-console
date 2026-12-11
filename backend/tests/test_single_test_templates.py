@@ -210,7 +210,7 @@ def test_copy_metadata_is_forbidden_inside_event(client, event_payload):
 
 @pytest.mark.parametrize("external", ["primary", "verifier", "legacy_editor", "display_editor"])
 def test_internal_copy_checks_every_llm_role_without_model_calls(monkeypatch, external):
-    from app.services import evidence_display_jobs_v4
+    from app.services import evidence_embedding_display_jobs
     identifiers = {role: str(uuid.uuid4()) for role in ("primary", "verifier", "legacy_editor", "display_editor")}
     profiles = {identifier: SimpleNamespace(provider="openai" if role == external else "vllm")
         for role, identifier in identifiers.items()}
@@ -219,6 +219,20 @@ def test_internal_copy_checks_every_llm_role_without_model_calls(monkeypatch, ex
         evidence_editor_snapshot_ciphertext="legacy", display_editor_snapshot_ciphertext="display")
     db = SimpleNamespace(get=lambda _model, identifier: profiles.get(identifier))
     crypto = SimpleNamespace(decrypt_text=lambda value: json.dumps({"profile_id": identifiers["legacy_editor"]}))
-    monkeypatch.setattr(evidence_display_jobs_v4, "load_snapshot", lambda *_: SimpleNamespace(profile_id=identifiers["display_editor"]))
+    monkeypatch.setattr(evidence_embedding_display_jobs, "load_snapshot", lambda *_: SimpleNamespace(profile_id=identifiers["display_editor"]))
     with pytest.raises(AnalysisIngestError, match="single_test_internal_models_required"):
         require_internal_copy_profiles(db, crypto, run)
+
+
+def test_internal_copy_accepts_embedding_snapshot_without_a_language_model_profile(monkeypatch):
+    from app.services import evidence_embedding_display_jobs as jobs
+
+    primary = str(uuid.uuid4())
+    snapshot = jobs.EmbeddingDisplaySnapshot.model_construct(profile_id=str(uuid.uuid4()))
+    monkeypatch.setattr(jobs, "load_snapshot", lambda *_: snapshot)
+    run = SimpleNamespace(execution_mode="moduagent", profile_id=primary,
+        profile_metadata={"verifier_profile": {"model_profile_id": primary}},
+        evidence_editor_snapshot_ciphertext=None, display_editor_snapshot_ciphertext="display")
+    db = SimpleNamespace(get=lambda _model, identifier: SimpleNamespace(provider="vllm") if identifier == primary else None)
+
+    require_internal_copy_profiles(db, object(), run)

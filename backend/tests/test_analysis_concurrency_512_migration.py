@@ -100,7 +100,7 @@ def test_fresh_full_upgrade_matches_current_metadata_and_keeps_default_unseeded(
     try:
         command.upgrade(config, "head")
         with engine.connect() as connection:
-            assert connection.scalar(text("SELECT version_num FROM alembic_version")) == "0035_evidence_embedding_profiles"
+            assert connection.scalar(text("SELECT version_num FROM alembic_version")) == "0036_test_embedding_config"
             assert {check["name"] for check in inspect(connection).get_check_constraints("concurrency_configuration")} == {
                 "ck_concurrency_singleton", "ck_concurrency_range"}
         assert saved_rows(engine) == []

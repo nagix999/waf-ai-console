@@ -522,11 +522,18 @@ class VLLMTestRun(Base):
 
 class TestConfigurationDefaults(Base):
     __tablename__ = "test_configuration_defaults"
+    __table_args__ = (CheckConstraint(
+        "evidence_embedding_threshold IS NULL OR (evidence_embedding_threshold >= 0 "
+        "AND evidence_embedding_threshold <= 1 AND evidence_embedding_profile_id IS NOT NULL)",
+        name="ck_test_evidence_embedding_threshold"),)
     id: Mapped[int] = mapped_column(Integer, primary_key=True, default=1)
     primary_profile_id: Mapped[str] = mapped_column(ForeignKey("vllm_profiles.id", ondelete="RESTRICT"), nullable=False)
     verifier_profile_id: Mapped[str | None] = mapped_column(ForeignKey("vllm_profiles.id", ondelete="RESTRICT"))
     evidence_editor_enabled: Mapped[bool] = mapped_column(Boolean, nullable=False)
     evidence_editor_profile_id: Mapped[str | None] = mapped_column(ForeignKey("vllm_profiles.id", ondelete="RESTRICT"))
+    evidence_embedding_profile_id: Mapped[str | None] = mapped_column(
+        ForeignKey("evidence_embedding_profiles.id", ondelete="RESTRICT"))
+    evidence_embedding_threshold: Mapped[float | None] = mapped_column(Float)
     prompt_policy_version_id: Mapped[str] = mapped_column(ForeignKey("prompt_policy_versions.id", ondelete="RESTRICT"), nullable=False)
     input_schema_version_id: Mapped[str] = mapped_column(ForeignKey("input_schema_versions.id", ondelete="RESTRICT"), nullable=False)
     parser_version_id: Mapped[str | None] = mapped_column(ForeignKey("parser_versions.id", ondelete="RESTRICT"))

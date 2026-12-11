@@ -333,7 +333,7 @@ export function AnalysisList({ state, setState, onOpen, onSingleTest, onUnauthor
   </div>;
 }
 
-export function TestAnalysisPage({ onViewTests, onOpen, selectedRunId, onSelectRun, agentMode, cloneRunId, sourceAnalysisId, candidateParserVersionId }) {
+export function TestAnalysisPage({ onViewTests, onOpen, selectedRunId, onSelectRun, agentMode, cloneRunId, sourceAnalysisId, candidateParserVersionId, productionCandidate }) {
   const w = useR5Words();
   const [purpose, setPurpose] = useState(sourceAnalysisId ? "development" : "official_evaluation"), [inputMode, setInputMode] = useState("direct");
   const [candidate, setCandidate] = useState({ configuration: null, blocked: "configuration_unavailable" });
@@ -369,7 +369,7 @@ export function TestAnalysisPage({ onViewTests, onOpen, selectedRunId, onSelectR
       <div hidden={purpose !== "development"}><DetailTabs label={w("입력 방식", "Input source")} items={[["direct", w("단건 분석", "Single Analysis")], ["file", w("배치 파일 분석", "Batch File Analysis")], ["dataset", w("평가 데이터셋", "Dataset")]]} value={inputMode} onChange={value => { if (!submitting) setInputMode(value); }}>{key => key === "direct" ? <SingleTest onCreated={run => selectRun(run.id)} {...submissionProps} sourceTemplate={source} internalModelBlocked={internalModelBlocked} disabledReason={internalModelBlocked ? w("이 입력은 내부 전용입니다. 모든 분석 모델을 vLLM으로 선택하세요.", "This input is internal-only. Select vLLM for every model role.") : submissionProps.disabledReason} /> : key === "file" ? <UploadPage onViewTests={onViewTests} onOpen={onOpen} onCreated={run => selectRun(run.id)} {...submissionProps} /> : purpose === "development" && <DatasetAnalysis purpose={purpose} sourceTemplate={template} onCreated={run => selectRun(run.id)} agentMode={agentMode} external={candidate.external} {...submissionProps} />}</DetailTabs></div>
       {purpose === "official_evaluation" && <DatasetAnalysis purpose={purpose} sourceTemplate={template} onCreated={run => selectRun(run.id)} agentMode={agentMode} external={candidate.external} {...submissionProps} />}
     </section>
-    </div><CandidateConfiguration compact agentMode={agentMode} busy={submitting} onChange={setCandidate} initialConfiguration={template?.candidate_configuration} initialParserVersionId={candidateParserVersionId} /></div>
+    </div><CandidateConfiguration compact agentMode={agentMode} busy={submitting} onChange={setCandidate} initialConfiguration={template?.candidate_configuration} initialParserVersionId={candidateParserVersionId} useProduction={productionCandidate} /></div>
   </div>;
 }
 
@@ -842,7 +842,7 @@ function initialNavigationSnapshot() {
     page: "dashboard", listState: initialListState(), selectedId: null,
     resultsPurpose: "", testResults: initialTestResultsState(),
     detailReturnPage: "analyses", settingsTab: "models", detailTab: "result", days: 7, serviceApiKeyId: "",
-    feedbackState: initialFeedbackState(), executionSelection: null, sourceAnalysisId: null, candidateParserVersionId: null,
+    feedbackState: initialFeedbackState(), executionSelection: null, sourceAnalysisId: null, candidateParserVersionId: null, productionCandidate: false,
   };
 }
 
@@ -928,13 +928,13 @@ function ConsoleApp() {
     if (items) move(current => ({ ...current, resultsPurpose: "test", testResults: { ...current.testResults, view: "items", runId: null, items }, page: "analyses" }));
   }
   function openTest(id) { move(current => ({ ...current, selectedId: id, executionSelection: null, detailReturnPage: "test", detailTab: "result", page: "detail" })); }
-  function useInSingleTest(id) { move(current => ({ ...current, page: "test", cloneRunId: null, sourceAnalysisId: id, candidateParserVersionId: null })); }
+  function useInSingleTest(id) { move(current => ({ ...current, page: "test", cloneRunId: null, sourceAnalysisId: id, candidateParserVersionId: null, productionCandidate: false })); }
   function filterProduction(filters) { move(current => ({ ...current, resultsPurpose: "production", listState: dashboardListState(filters), page: "analyses" })); }
   function changeResultsScope(purpose) {
     if (purpose === resultsPurpose) return;
     move(current => ({ ...current, resultsPurpose: purpose, testResults: { ...current.testResults, view: "items", runId: null }, listState: purpose === "test" ? current.listState : { ...current.listState, offset: 0, draft: { ...current.listState.draft, analysis_purpose: purpose }, applied: { ...current.listState.applied, analysis_purpose: purpose } } }));
   }
-  function navigate(key) { move(current => ({ ...consoleDestination(current, key), ...(key === "run" ? { cloneRunId: null, sourceAnalysisId: null, candidateParserVersionId: null } : {}) })); }
+  function navigate(key) { move(current => ({ ...consoleDestination(current, key), ...(key === "run" ? { cloneRunId: null, sourceAnalysisId: null, candidateParserVersionId: null, productionCandidate: false } : {}) })); }
   function search(field, query) { const result = consoleSearch(screen, field, query); if (!result.error && query.trim()) setGlobalSearch({ field, query: query.trim() }); return result.error; }
   function backFromDetail() {
     const targetPage = detailReturnPage === "testRun" ? "analyses" : detailReturnPage;
@@ -961,13 +961,13 @@ function ConsoleApp() {
     {page === "promote" && <Promotion onOpenTest={() => openTestRun(screen.promoteRunId)} fromHome={screen.promotionOrigin === "dashboard"} initialRunId={screen.promoteRunId} onNavigate={navigate} onBack={() => screen.promotionOrigin === "dashboard" ? navigate("status") : openTestRun(screen.promoteRunId)} />}
     {page === "analyses" && <AnalysisResultsPage
       actions={resultsPurpose === "test" && testResults.view === "runs" && !testResults.runId ? <><TestDefaults agentMode={mode} /><button className="primary" onClick={() => navigate("run")}>+ {t("run")}</button></> : null}
-      onClone={id => move(current => ({ ...current, page: "test", cloneRunId: id, sourceAnalysisId: null, candidateParserVersionId: null }))}
+      onClone={id => move(current => ({ ...current, page: "test", cloneRunId: id, sourceAnalysisId: null, candidateParserVersionId: null, productionCandidate: false }))}
       onGroundTruth={(id, caseId) => move(current => ({ ...current, page: "datasets", datasetId: id, groundTruthCaseId: caseId, groundTruthState: undefined }))}
       onPromote={id => move(current => ({ ...current, page: "promote", promoteRunId: id, promotionOrigin: "test" }))}
       splitNavigation purpose={resultsPurpose} onScopeChange={changeResultsScope} state={listState} setState={setListState}
       testState={testResults} setTestState={setTestResults} onSelectRun={openTestRun} onOpenRunItem={openRunItem}
       onOpen={openDetail} onSingleTest={useInSingleTest} onUnauthorized={onUnauthorized} onShowTestRuns={backToTests} onShowAllTestItems={showAllTestItems} />}
-    {page === "test" && <TestAnalysisPage key={screen.sourceAnalysisId || screen.cloneRunId || screen.candidateParserVersionId || "new"} cloneRunId={screen.cloneRunId} sourceAnalysisId={screen.sourceAnalysisId} candidateParserVersionId={screen.candidateParserVersionId} onViewTests={viewTests} onOpen={openTest} selectedRunId={null} onSelectRun={openTestRun} agentMode={mode} onConfigureModels={() => navigate("agents")} />}
+    {page === "test" && <TestAnalysisPage key={screen.productionCandidate ? "production-candidate" : screen.sourceAnalysisId || screen.cloneRunId || screen.candidateParserVersionId || "new"} cloneRunId={screen.cloneRunId} sourceAnalysisId={screen.sourceAnalysisId} candidateParserVersionId={screen.candidateParserVersionId} productionCandidate={screen.productionCandidate} onViewTests={viewTests} onOpen={openTest} selectedRunId={null} onSelectRun={openTestRun} agentMode={mode} onConfigureModels={() => navigate("agents")} />}
     {page === "apiDocs" && <ProductionApi />}
     {page === "feedback" && <Suspense fallback={<p role="status">{t("loading")}</p>}><FeedbackWorkspace state={screen.feedbackState} onStateChange={value => navigation.navigate(current => ({ ...current, feedbackState: typeof value === "function" ? value(current.feedbackState) : value }))} onUnauthorized={onUnauthorized} onOpen={(id, purpose, runId) => move(current => ({ ...current, page: "detail", selectedId: id, detailTab: "result", executionSelection: null, detailReturnPage: "feedback", resultsPurpose: purpose === "test" ? "test" : "production", testResults: { ...current.testResults, runId: runId || null, view: runId ? "runs" : "items" } }))} /></Suspense>}
     {page === "datasets" && <GroundTruthWorkspace initialCaseId={screen.groundTruthCaseId} id={screen.datasetId} initialState={screen.groundTruthState} listState={screen.datasetListState} onListStateChange={value => navigation.remember(current => ({ ...current, datasetListState: value }))} onSelect={id => id ? move(current => ({ ...current, page: "datasets", datasetId: id, groundTruthCaseId: undefined, groundTruthState: undefined })) : navigation.backTo(current => current.page === "datasets" && !current.datasetId, current => ({ ...current, page: "datasets", datasetId: null, groundTruthCaseId: undefined, groundTruthState: undefined }))} />}

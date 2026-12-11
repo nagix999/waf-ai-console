@@ -1,6 +1,6 @@
 export const emptyConcurrencyState = () => ({ catalog: null, draft: null, loading: true, busy: false, needsRefresh: false, error: "", notice: "" });
 export const MAX_ANALYSIS_CONCURRENCY = 512;
-export const MAX_SERVER_CALLS = 64;
+export const MAX_SERVER_CALLS = 512;
 const integer = (value, maximum) => Number.isInteger(value) && value >= 1 && value <= maximum;
 export function validConcurrencyCatalog(value) {
   return Boolean(value && /^[a-f0-9]{64}$/.test(value.state_token) && integer(value.production, MAX_ANALYSIS_CONCURRENCY) && integer(value.test, MAX_ANALYSIS_CONCURRENCY)
@@ -15,7 +15,7 @@ export function concurrencyDraft(catalog) {
 export function concurrencyIssue(draft) {
   if (!draft) return "설정을 먼저 조회하세요.";
   if (!integer(draft.production, MAX_ANALYSIS_CONCURRENCY) || !integer(draft.test, MAX_ANALYSIS_CONCURRENCY)) return "동시 분석 수는 1~512건으로 입력하세요.";
-  if (!draft.servers.every(row => integer(row.max_calls, MAX_SERVER_CALLS))) return "서버별 동시 호출 수는 1~64건으로 입력하세요.";
+  if (!draft.servers.every(row => integer(row.max_calls, MAX_SERVER_CALLS))) return `서버별 동시 호출 수는 1~${MAX_SERVER_CALLS}회로 입력하세요.`;
   return "";
 }
 export function createConcurrencyController({ api, onChange }) {

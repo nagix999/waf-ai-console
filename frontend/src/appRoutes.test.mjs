@@ -7,7 +7,7 @@ const id = "10000000-0000-4000-8000-000000000001";
 const initial = () => ({ page: "dashboard", resultsPurpose: "", listState: initialListState(), testResults: { view: "runs", runId: null, filters: {} }, settingsTab: "models", detailTab: "result" });
 
 test("canonical workspace routes round trip", () => {
-  for (const hash of ["#overview", "#connect/production-api", "#evaluate/tests/new", "#operate/inference", "#evaluate/tests", `#promotion/${id}`, "#operate/runtime", "#operate/activity",
+  for (const hash of ["#overview", "#connect/production-api", "#evaluate/tests/new", "#evaluate/tests/new/production", "#operate/inference", "#evaluate/tests", `#promotion/${id}`, "#operate/runtime", "#operate/activity",
     ...["llm-profiles", "agent-roles", "instructions", "input-schema"].map(tab => `#configure/${tab}`),
     ...["api-keys", "vllm-targets"].map(tab => `#connect/${tab}`),
     ...["result", "agent-trace", "input", "result-json", "report"].map(tab => `#evaluate/tests/${id}/case/${id}/${tab}`),
@@ -16,6 +16,17 @@ test("canonical workspace routes round trip", () => {
     assert.ok(route, hash);
     assert.equal(writeAppHash(applyAppRoute(initial(), route)), hash);
   }
+});
+
+test("Production candidate starts from current Production and cannot carry unrelated Test sources", () => {
+  const path = "#evaluate/tests/new/production";
+  const state = applyAppRoute({ ...initial(), cloneRunId: id, sourceAnalysisId: id, candidateParserVersionId: id }, readAppHash(path));
+  assert.equal(state.productionCandidate, true);
+  assert.equal(state.cloneRunId, null);
+  assert.equal(state.sourceAnalysisId, null);
+  assert.equal(state.candidateParserVersionId, null);
+  assert.equal(applyAppRoute(state, readAppHash("#evaluate/tests/new")).productionCandidate, false);
+  assert.equal(readAppHash(`${path}?source_analysis_id=${id}`), null);
 });
 
 test("former case Drawer links open full details and return to their Test, not a Drawer", () => {

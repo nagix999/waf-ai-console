@@ -13,7 +13,7 @@ from sqlalchemy.exc import IntegrityError
 from app.config import Settings
 from app.database import build_engine
 
-HEAD = "0035_evidence_embedding_profiles"
+HEAD = "0036_test_embedding_config"
 TABLES = ("analyses", "test_runs", "vllm_test_runs", "test_configuration_defaults")
 
 

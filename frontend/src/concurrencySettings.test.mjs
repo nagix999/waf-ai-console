@@ -10,7 +10,7 @@ test("strict bounds, empty input and shared-server draft", () => {
   assert.ok(validConcurrencyCatalog(catalog()));
   assert.equal(concurrencyIssue(concurrencyDraft(catalog())), "");
   assert.equal(MAX_ANALYSIS_CONCURRENCY, 512);
-  assert.equal(MAX_SERVER_CALLS, 64);
+  assert.equal(MAX_SERVER_CALLS, 512);
   for (const field of ["production", "test"]) {
     for (const value of [1, 32, 33, 511, 512]) {
       assert.equal(concurrencyIssue({ ...concurrencyDraft(catalog()), [field]: value }), "");
@@ -21,11 +21,13 @@ test("strict bounds, empty input and shared-server draft", () => {
       assert.equal(validConcurrencyCatalog({ ...catalog(), [field]: value }), false);
     }
   }
-  for (const max_calls of [1, 64]) {
+  for (const max_calls of [1, 64, 65, 511, 512]) {
     assert.equal(concurrencyIssue({ production: 512, test: 512, servers: [{ max_calls }] }), "");
+    const valid = catalog(); valid.servers[0].max_calls = max_calls;
+    assert.ok(validConcurrencyCatalog(valid));
   }
-  for (const max_calls of [0, 65, 512, "64", true, 1.5]) {
-    assert.match(concurrencyIssue({ production: 512, test: 512, servers: [{ max_calls }] }), /1~64/);
+  for (const max_calls of [0, 513, "512", true, 1.5]) {
+    assert.match(concurrencyIssue({ production: 512, test: 512, servers: [{ max_calls }] }), /1~512/);
     const invalid = catalog(); invalid.servers[0].max_calls = max_calls;
     assert.equal(validConcurrencyCatalog(invalid), false);
   }
@@ -45,7 +47,7 @@ test("loading preserves existing counts and accepts saved 512 without automatic 
   }
 });
 
-test("512 is accepted by draft validation, save and returned catalog with separate server limit", async () => {
+test("512 is accepted by draft validation, save and returned catalog for both limit types", async () => {
   const writes = [];
   const controller = createConcurrencyController({ api: { concurrencySettings: async () => catalog(),
     updateConcurrencySettings: async payload => {
@@ -55,13 +57,13 @@ test("512 is accepted by draft validation, save and returned catalog with separa
     } }, onChange() {} });
   await controller.refresh();
   controller.change("production", 512); controller.change("test", 512);
-  controller.change("server", 64, "10.0.0.10:8000");
+  controller.change("server", 512, "10.0.0.10:8000");
   assert.equal(await controller.save(), true);
   assert.deepEqual(writes, [{ expected_state_token: "a".repeat(64), production: 512, test: 512,
-    servers: [{ server_key: "10.0.0.10:8000", max_calls: 64 }] }]);
+    servers: [{ server_key: "10.0.0.10:8000", max_calls: 512 }] }]);
   assert.equal(controller.getState().draft.production, 512);
   assert.equal(controller.getState().draft.test, 512);
-  assert.equal(controller.getState().draft.servers[0].max_calls, 64);
+  assert.equal(controller.getState().draft.servers[0].max_calls, 512);
   assert.equal(controller.getState().needsRefresh, false);
 });
 

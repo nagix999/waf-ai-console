@@ -39,14 +39,21 @@ function interpretation(row, role, w) {
   return <span className="muted">{id ? w(`근거 ${id}`, `Evidence ${id}`) : w("설명 미기록", "Explanation unavailable")}</span>;
 }
 
-export function EvidenceSimilarityResult({ comparison }) {
+function automaticGroupingLabel(row, w) {
+  if (row.editor_grouped) return w("자동으로 묶음", "Grouped automatically");
+  if (row.possible_duplicate === true) return w("다른 쌍을 먼저 묶음", "Another pair was grouped first");
+  if (row.possible_duplicate === false) return w("기준 미달", "Below threshold");
+  return w("별도 근거로 유지", "Kept separate");
+}
+
+export function EvidenceSimilarityResult({ comparison, automatic = false }) {
   const w = useR5Words();
   if (!comparison) return null;
   const items = Array.isArray(comparison.comparisons) ? [...comparison.comparisons] : [];
   items.sort((a, b) => (b.cosine_similarity ?? -Infinity) - (a.cosine_similarity ?? -Infinity));
   const hasDifferentLinks = items.some(row => row.linked_context_differs === true);
-  const showThreshold = Number.isFinite(comparison.threshold) && items.some(row =>
-    row.linked_context_differs !== true && typeof row.possible_duplicate === "boolean");
+  const showThreshold = Number.isFinite(comparison.threshold) && (automatic || items.some(row =>
+    row.linked_context_differs !== true && typeof row.possible_duplicate === "boolean"));
   const completed = dateValue(comparison.completed_at);
   const duration = Number.isFinite(comparison.duration_ms) ? (comparison.duration_ms / 1000).toFixed(2) : null;
   const supportNames = {
@@ -57,7 +64,7 @@ export function EvidenceSimilarityResult({ comparison }) {
   return <div className="evidence-similarity-result">
     <p className="evidence-similarity-metadata muted">
       {comparison.model && <span><b>{w("비교 모델", "Comparison model")}</b> {comparison.profile_name ? `${comparison.profile_name} (${comparison.model})` : comparison.model}</span>}
-      {showThreshold && <span><b>{w("중복 후보 기준", "Duplicate candidate threshold")}</b> {score(comparison.threshold)}</span>}
+      {showThreshold && <span><b>{automatic ? w("묶기 기준", "Grouping threshold") : w("중복 후보 기준", "Duplicate candidate threshold")}</b> {score(comparison.threshold)}</span>}
       {comparison.status === "completed" && duration && <span><b>{w("비교 소요", "Comparison time")}</b> {w(`${duration}초`, `${duration} s`)}</span>}
       {completed && <time dateTime={completed.toISOString()}>{completed.toLocaleString(w("ko-KR", "en-US"))}</time>}
     </p>
@@ -74,15 +81,16 @@ export function EvidenceSimilarityResult({ comparison }) {
             {supportNames[row.supports] && <span className="muted">{supportNames[row.supports]}</span>}
             {row.linked_context_differs === true
               ? <span className="status">{w("연결 근거 다름", "Different linked evidence")}</span>
+              : automatic ? <span className={`status${row.editor_grouped ? " evidence-similarity-duplicate" : ""}`}>{automaticGroupingLabel(row, w)}</span>
               : typeof row.possible_duplicate === "boolean" && <span className={`status${row.possible_duplicate ? " evidence-similarity-duplicate" : ""}`}>{row.possible_duplicate ? w("중복 후보", "Possible duplicate") : w("기준 미달", "Below threshold")}</span>}
-            {typeof row.editor_grouped === "boolean" && <span>{row.editor_grouped ? w("근거 정리에서 묶음", "Grouped by the Evidence Editor") : w("근거 정리에서 별도 표시", "Kept separate by the Evidence Editor")}</span>}
+            {!automatic && typeof row.editor_grouped === "boolean" && <span>{row.editor_grouped ? w("근거 정리에서 묶음", "Grouped by the Evidence Editor") : w("근거 정리에서 별도 표시", "Kept separate by the Evidence Editor")}</span>}
           </div> },
         ]} />}
     </>}
   </div>;
 }
 
-export default function EvidenceSimilarity({ analysisId }) {
+export default function EvidenceSimilarity({ analysisId, evidenceStatus }) {
   const w = useR5Words(), titleId = useId();
   const [lookup, setLookup] = useState({ loading: true, info: null, error: false });
   const [refresh, setRefresh] = useState(0);
@@ -99,10 +107,10 @@ export default function EvidenceSimilarity({ analysisId }) {
       if (!controller.signal.aborted) setLookup(previous => ({ ...previous, loading: false, error: true }));
     });
     return () => { controller.abort(); inFlight.current?.abort(); inFlight.current = null; };
-  }, [analysisId, refresh]);
+  }, [analysisId, evidenceStatus, refresh]);
 
   async function compare() {
-    if (inFlight.current || !lookup.info?.configured) return;
+    if (inFlight.current || !lookup.info?.configured || lookup.info.mode === "automatic") return;
     const controller = new AbortController();
     inFlight.current = controller;
     setBusy(true);
@@ -117,11 +125,11 @@ export default function EvidenceSimilarity({ analysisId }) {
     }
   }
 
-  const info = lookup.info, comparison = info?.comparison;
+  const info = lookup.info, comparison = info?.comparison, automatic = info?.mode === "automatic";
   return <section className="panel evidence-similarity" aria-labelledby={titleId}>
     <header className="evidence-similarity-header">
       <div><h2 id={titleId}>{w("근거 유사도 비교", "Evidence similarity comparison")}</h2><p className="muted">{w("같은 위치의 원문을 인용한 1차 분석과 추가 검증의 설명을 비교합니다. 점수가 1에 가까울수록 의미가 비슷할 가능성이 큽니다.", "Compare Primary and Additional Verification explanations for the same source location. Similar meanings tend to score closer to 1.")}</p></div>
-      {info && <button type="button" className="secondary" disabled={!info.configured || lookup.loading || lookup.error || busy} onClick={compare}>
+      {info && !automatic && <button type="button" className="secondary" disabled={!info.configured || lookup.loading || lookup.error || busy} onClick={compare}>
         {busy ? w("비교 중…", "Comparing…") : comparison ? w("다시 비교", "Compare again") : w("비교 시작", "Start comparison")}
       </button>}
     </header>
@@ -129,8 +137,11 @@ export default function EvidenceSimilarity({ analysisId }) {
     {busy && <p className="sr-only" role="status">{w("근거 유사도를 비교하고 있습니다.", "Comparing evidence similarity.")}</p>}
     {lookup.error && <div className="evidence-similarity-error"><p role="alert" className="error">{w("비교 기록을 불러오지 못했습니다.", "Could not load the comparison record.")}</p><button type="button" className="text-button" onClick={() => setRefresh(value => value + 1)}>{w("다시 불러오기", "Reload")}</button></div>}
     {info && !info.configured && <div className="evidence-similarity-settings"><p className="muted" role="status">{w("검증한 내부 임베딩 모델을 테스트용으로 지정하면 비교할 수 있습니다.", "Select a validated internal embedding model for Test to enable comparison.")}</p><NavigationAction href="#configure/llm-profiles/embeddings">{w("임베딩 모델 설정", "Embedding model settings")}</NavigationAction></div>}
-    {info?.configured && !comparison && !lookup.loading && <p className="muted">{w("저장된 비교 기록이 없습니다.", "No saved comparison.")}{info.model ? ` (${info.model})` : ""}</p>}
+    {automatic && !comparison && !lookup.loading && <p className="muted" role="status">{["pending", "running"].includes(info.status)
+      ? w("근거를 자동으로 비교하고 있습니다.", "Evidence is being compared automatically.")
+      : w("자동 비교를 완료하지 못해 기존 근거를 표시합니다.", "Automatic comparison could not be completed. The original evidence is shown.")}</p>}
+    {info?.configured && !automatic && !comparison && !lookup.loading && <p className="muted">{w("저장된 비교 기록이 없습니다.", "No saved comparison.")}{info.model ? ` (${info.model})` : ""}</p>}
     {error && <p role="alert" className="error">{comparisonError(error, w)}</p>}
-    <EvidenceSimilarityResult comparison={comparison} />
+    <EvidenceSimilarityResult comparison={comparison} automatic={automatic} />
   </section>;
 }

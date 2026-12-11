@@ -1,20 +1,22 @@
 """One transactional Production mutation path, qualified by frozen evidence."""
 from sqlalchemy import select
 
-from ..agent import legacy_prompts_v240, legacy_prompts_v241, legacy_prompts_v242
-from ..models import (AccessAudit, AgentConfiguration, Analysis, ProductionPromotion,
+from ..agent import legacy_prompts_v240, legacy_prompts_v241, legacy_prompts_v242, legacy_prompts_v243
+from ..models import (AccessAudit, AgentConfiguration, Analysis, EvidenceEmbeddingProfile, ProductionPromotion,
                       PromptPolicyState, PromptPolicyVersion, InputSchemaVersion, TestEvaluation, TestRun, VLLMProfile, ValidationDatasetItem,
                       ValidationDatasetVersion, ParserJob)
 from .agent_configuration import configuration_document, profile_metadata, validate_role_profile, has_input_budget
 from .analysis import AnalysisIngestError
-from .candidate_configurations import configuration_digest, snapshot_from_run, verify_configuration
+from .candidate_configurations import (capture_candidate_embedding, configuration_digest, select_display_for_purpose,
+                                       snapshot_from_run, verify_configuration)
+from .embedding_profiles import resolve_embedding_profile
 from .change_events import record_change
 from .evidence_editor import capture_editor_profile
 from .input_schemas import (activate_schema_version, get_schema_state, get_schema_version,
                             load_definition, pin_schema)
 from .official_evaluations import METRICS_VERSION, ground_truth_metadata
 from .prompt_policies import get_active_policy, get_policy_version, read_policy_text
-from .prompt_snapshots import SIGNATURE_SNAPSHOT_RULES, pin_analysis_prompt
+from .prompt_snapshots import SIGNATURE_SNAPSHOT_RULES, approved_production_record, pin_analysis_prompt
 from .test_runs import describe_run, write_lock
 from .vllm_profiles import profile_fingerprint
 from .parser_versions import (BASELINE_ID, VENDOR_RULE_ENGINES, activate_parser_version, ensure_parser_state,
@@ -25,7 +27,7 @@ from .signature_explanations import (ensure_state as explanation_state, pin_snap
 
 # Recheck a versioned candidate with the same engine that produced its official evaluation.
 QUALIFIED_CANDIDATE_RULES = {
-    rules.FIXED_RULES_VERSION: rules for rules in (legacy_prompts_v240, legacy_prompts_v241, legacy_prompts_v242)
+    rules.FIXED_RULES_VERSION: rules for rules in (legacy_prompts_v240, legacy_prompts_v241, legacy_prompts_v242, legacy_prompts_v243)
 }
 
 
@@ -66,11 +68,21 @@ def live_snapshot(db, crypto, settings, *, roles=None, prompt_id=None, schema_id
         # instead be visible as drift, never hidden by the legacy shape.
         include_parser = not (latest and latest.snapshot_json.get("schema_version") == 1
                               and state.active_version_id == BASELINE_ID)
-    editor = capture_editor_profile(editor_profile, db=db if production else None) if editor_profile else None
     from .evidence_display_jobs_v4 import DisplayEditorSnapshot, capture_display_profile
-    if editor_profile and not production:
+    from .evidence_embedding_display_jobs import EmbeddingDisplaySnapshot
+
+    record = approved_production_record(db) if production else None
+    approved_editor = record.snapshot_json.get("evidence_editor", {}) if record else {}
+    if production and approved_editor.get("method") == "embedding":
+        editor = select_display_for_purpose(db, crypto, "production") if roles["evidence_editor_enabled"] else None
+    elif not production and roles.get("evidence_embedding_profile_id") is not None:
+        editor = capture_candidate_embedding(db, crypto, roles["evidence_embedding_profile_id"],
+                                            roles.get("evidence_embedding_threshold"))
+    elif editor_profile and not production:
         editor = capture_display_profile(editor_profile)
-    if isinstance(editor, DisplayEditorSnapshot):
+    else:
+        editor = capture_editor_profile(editor_profile, db=db) if editor_profile else None
+    if isinstance(editor, (DisplayEditorSnapshot, EmbeddingDisplaySnapshot)):
         temporary.display_editor_snapshot_ciphertext = crypto.encrypt_text(editor.model_dump_json())
     else:
         temporary.evidence_editor_snapshot_ciphertext = crypto.encrypt_text(editor.model_dump_json()) if editor else None
@@ -96,6 +108,10 @@ def current_configuration(db, crypto, settings):
         .order_by(ProductionPromotion.created_at.desc(), ProductionPromotion.id.desc()).limit(1))
     digest = configuration_digest(snapshot)
     profile_names = {p.id: p.name for p in db.scalars(select(VLLMProfile))}
+    profile_names.update({p.id: p.name for p in db.scalars(select(EvidenceEmbeddingProfile))})
+    if snapshot["evidence_editor"].get("method") == "embedding":
+        selected = select_display_for_purpose(db, crypto, "production")
+        profile_names[selected.profile_id] = selected.profile_name
     version_names = {p.id: f"v{p.version_number} · {p.name}" for cls in (PromptPolicyVersion, InputSchemaVersion) for p in db.scalars(select(cls))}
     from ..models import SignatureExplanationVersion
     version_names.update({p.id: f"v{p.version_no} — {p.name}" for p in db.scalars(select(SignatureExplanationVersion))})
@@ -173,11 +189,24 @@ def preflight(db, crypto, settings, identifier):
         and frozen.get("ground_truth") == ground_truth_metadata(db, run))
     valid_profiles = True
     same_instructions = False
+    grouping_supported = snapshot is not None
     if snapshot:
+        selected_editor = snapshot["evidence_editor"]
+        embedding = selected_editor.get("method") == "embedding"
+        if selected_editor["enabled"] and not embedding:
+            from .candidate_configurations import require_legacy_editor_admission
+            try:
+                require_legacy_editor_admission()
+            except AnalysisIngestError:
+                grouping_supported = False
         try:
             for role in ("primary", "verifier", "evidence_editor"):
                 selected = snapshot[role]
                 if role == "evidence_editor" and not selected["enabled"]:
+                    continue
+                if role == "evidence_editor" and embedding:
+                    resolve_embedding_profile(db, crypto, selected["profile_id"],
+                                              expected_fingerprint=selected["profile_fingerprint"])
                     continue
                 profile = validate_role_profile(db, db.get(VLLMProfile, selected["profile_id"]), selected["profile_fingerprint"])
                 if profile.api_key_ciphertext:
@@ -190,8 +219,10 @@ def preflight(db, crypto, settings, identifier):
             candidate_now = live_snapshot(db, crypto, settings, roles={
                 "primary_profile_id": snapshot["primary"]["profile_id"],
                 "verifier_profile_id": snapshot["verifier"]["profile_id"],
-                "evidence_editor_enabled": snapshot["evidence_editor"]["enabled"],
-                "evidence_editor_profile_id": snapshot["evidence_editor"]["profile_id"]},
+                "evidence_editor_enabled": selected_editor["enabled"] and not embedding,
+                "evidence_editor_profile_id": None if embedding else selected_editor["profile_id"],
+                "evidence_embedding_profile_id": selected_editor["profile_id"] if embedding else None,
+                "evidence_embedding_threshold": selected_editor["threshold"] if embedding else None},
                 prompt_id=snapshot["prompt"]["policy_version_id"], schema_id=snapshot["input_schema"]["version_id"],
                 parser_id=parser["version_id"] if parser else BASELINE_ID,
                 signature_explanation_id=snapshot.get("signature_explanations", {}).get("version_id"),
@@ -202,10 +233,11 @@ def preflight(db, crypto, settings, identifier):
             valid_profiles = False
     else:
         valid_profiles = False
+    check("candidate_evidence_grouping_supported", grouping_supported)
     check("tested_profiles_still_valid", valid_profiles)
     check("tested_instructions_still_current", same_instructions)
     if run.display_editor_snapshot_ciphertext:
-        from .evidence_display_jobs_v4 import qualification
+        from .evidence_embedding_display_jobs import qualification
         try:
             ready_display = qualification(db, run, crypto)["ready"]
         except (ValueError, TypeError):
@@ -258,17 +290,19 @@ def promote(db, crypto, settings, payload, actor):
     review = preflight(db, crypto, settings, payload.candidate_test_run_id)
     if review["current"]["configuration_hash"] != payload.expected_production_configuration_hash:
         fail("production_configuration_changed")
+    # Replaying the currently applied evaluation is a read of the completed
+    # operation, even if its retired method cannot qualify a new promotion.
+    prior = db.scalar(select(ProductionPromotion).where(ProductionPromotion.kind == "promotion")
+        .order_by(ProductionPromotion.created_at.desc(), ProductionPromotion.id.desc()).limit(1))
+    if (prior and review["evaluation"] and prior.source_test_run_id == payload.candidate_test_run_id
+            and prior.evaluation_id == review["evaluation"]["id"]
+            and prior.configuration_hash == review["current"]["configuration_hash"]):
+        db.commit()
+        return {"id": prior.id, "configuration_hash": prior.configuration_hash, "source_test_run_id": prior.source_test_run_id}
     if not review["eligible"]:
         fail("candidate_not_eligible_for_promotion")
     if review["schema_changed"] and not payload.acknowledge_schema_change:
         fail("schema_change_ack_required")
-    # Same-config submissions can have an unchanged hash. A duplicate click
-    # must not append a second successful promotion for the same evaluation.
-    prior = db.scalar(select(ProductionPromotion).where(ProductionPromotion.kind == "promotion")
-        .order_by(ProductionPromotion.created_at.desc(), ProductionPromotion.id.desc()).limit(1))
-    if prior and prior.source_test_run_id == payload.candidate_test_run_id and prior.evaluation_id == review["evaluation"]["id"] and prior.configuration_hash == review["current"]["configuration_hash"]:
-        db.commit()
-        return {"id": prior.id, "configuration_hash": prior.configuration_hash, "source_test_run_id": prior.source_test_run_id}
     snapshot = review["candidate"]
     config = db.get(AgentConfiguration, 1)
     if config is None:
@@ -280,7 +314,8 @@ def promote(db, crypto, settings, payload, actor):
     db.get(VLLMProfile, snapshot["primary"]["profile_id"]).status = "production"
     config.production_verifier_profile_id = snapshot["verifier"]["profile_id"]
     config.production_evidence_editor_enabled = snapshot["evidence_editor"]["enabled"]
-    config.production_evidence_editor_profile_id = snapshot["evidence_editor"]["profile_id"]
+    editor = snapshot["evidence_editor"]
+    config.production_evidence_editor_profile_id = None if editor.get("method") == "embedding" else editor["profile_id"]
     config.revision += 1
     policy = db.get(PromptPolicyState, 1)
     policy.active_version_id = snapshot["prompt"]["policy_version_id"]

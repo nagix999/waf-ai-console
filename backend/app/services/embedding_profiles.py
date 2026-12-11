@@ -1,5 +1,6 @@
-"""Manage the verified internal endpoint for Test evidence comparisons."""
+"""Manage verified internal endpoints for evidence embeddings."""
 
+from dataclasses import replace
 import hashlib
 import json
 import math
@@ -9,7 +10,7 @@ from pydantic import SecretStr
 from sqlalchemy import select
 
 from ..evidence_embedding_profile_schemas import EmbeddingProfileListResponse, EmbeddingProfileResponse
-from ..models import AccessAudit, EvidenceEmbeddingProfile, InternalEgressTarget, utcnow
+from ..models import AccessAudit, EvidenceEmbeddingProfile, InternalEgressTarget, TestConfigurationDefaults, utcnow
 from . import bge_embedding_client as transport
 from .change_events import metadata, record_change
 from .internal_egress import lock_egress_mutation
@@ -71,16 +72,38 @@ def _bound_connection(db, profile, crypto):
     return spec, _fingerprint(db, profile, spec.base_url)
 
 
+def _verified_connection(db, crypto, profile, *, expected_fingerprint=None):
+    spec, fingerprint = _bound_connection(db, profile, crypto)
+    if profile.verification_status != "verified" or profile.verification_fingerprint != fingerprint:
+        raise transport.EmbeddingConnectionError("embedding_profile_not_verified")
+    if expected_fingerprint is not None and fingerprint != expected_fingerprint:
+        raise transport.EmbeddingConnectionError("embedding_profile_changed")
+    return replace(spec, profile_fingerprint=fingerprint)
+
+
+def resolve_embedding_profile(db, crypto, identifier, *, expected_fingerprint=None) -> transport.EmbeddingConnection:
+    profile = db.get(EvidenceEmbeddingProfile, identifier, populate_existing=True)
+    if profile is None:
+        raise EmbeddingProfileError("embedding_profile_not_found", 404)
+    return _verified_connection(db, crypto, profile, expected_fingerprint=expected_fingerprint)
+
+
 def resolve_active_embedding_profile(db, crypto) -> transport.EmbeddingConnection:
-    """Fail closed for a stale selection without choosing another profile."""
+    """The legacy Test comparison selection remains available for past runs."""
     profile = db.scalar(select(EvidenceEmbeddingProfile).where(EvidenceEmbeddingProfile.is_active.is_(True))
                         .execution_options(populate_existing=True))
     if profile is None:
         raise transport.EmbeddingConnectionError("embedding_not_configured")
-    spec, fingerprint = _bound_connection(db, profile, crypto)
-    if profile.verification_status != "verified" or profile.verification_fingerprint != fingerprint:
-        raise transport.EmbeddingConnectionError("embedding_profile_not_verified")
-    return spec
+    return _verified_connection(db, crypto, profile)
+
+
+def _require_not_approved(db, profile):
+    from .prompt_snapshots import approved_production_record
+
+    record = approved_production_record(db)
+    editor = record.snapshot_json.get("evidence_editor", {}) if record else {}
+    if editor.get("method") == "embedding" and editor.get("profile_id") == profile.id:
+        raise EmbeddingProfileError("embedding_profile_in_production")
 
 
 def _response(db, row):
@@ -161,6 +184,7 @@ def update_profile(db, crypto, identifier, payload, actor):
     key_changed = "api_key" in fields and (row.api_key_ciphertext is not None or payload.api_key is not None)
     changed = key_changed or (endpoint, model) != (row.base_url, row.model_name)
     if changed:
+        _require_not_approved(db, row)
         row.base_url, row.model_name = endpoint, model
         if key_changed:
             _store_key(row, payload.api_key, crypto)
@@ -246,6 +270,10 @@ def set_profile_active(db, crypto, identifier, revision, actor, *, active):
 def delete_profile(db, identifier, revision, actor):
     lock_egress_mutation(db)
     row = _profile(db, identifier, revision)
+    _require_not_approved(db, row)
+    defaults = db.get(TestConfigurationDefaults, 1)
+    if defaults is not None and defaults.evidence_embedding_profile_id == identifier:
+        raise EmbeddingProfileError("embedding_profile_in_test_defaults")
     _audit(db, actor, "delete_evidence_embedding_profile", identifier, before=metadata(row, _AUDIT_FIELDS))
     db.delete(row)
     db.commit()

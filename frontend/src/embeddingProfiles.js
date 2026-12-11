@@ -47,14 +47,16 @@ const errorMessages = {
     incomplete: ["프로필 이름과 모델 ID를 입력하세요.", "Enter a profile name and model ID."],
     model_id: ["공백 없이 vLLM에 등록된 모델 ID를 입력하세요.", "Enter the model ID registered in vLLM, without spaces."],
     target: ["등록된 내부 연결 대상을 선택하세요.", "Select an approved internal target."],
-    threshold: ["중복 후보 기준에는 −1 이상 1 이하의 숫자를 입력하세요.", "Enter a duplicate candidate threshold between −1 and 1."],
+    threshold: ["과거 테스트 비교 기준에 −1 이상 1 이하의 숫자를 입력하세요.", "Enter a historical Test threshold between −1 and 1."],
     key: ["API Key를 확인하세요. 공백과 제어 문자는 사용할 수 없습니다.", "Check the API key. Spaces and control characters are invalid."],
     replace_key: ["연결 대상을 바꾸려면 새 API Key를 입력하거나 저장된 키를 삭제하세요.", "To change the endpoint, enter a new API key or remove the stored key."],
     unchanged: ["변경한 항목이 없습니다.", "No settings have changed."],
     embedding_profile_name_in_use: ["이미 사용 중인 프로필 이름입니다.", "This profile name is already in use."],
     embedding_profile_changed: ["프로필이 변경되었습니다. 최신 설정을 확인한 후 다시 시도하세요.", "The profile has changed. Review the latest settings and try again."],
     embedding_profile_not_found: ["프로필이 삭제되었거나 더 이상 존재하지 않습니다.", "The profile no longer exists."],
-    embedding_profile_not_verified: ["현재 설정으로 검증을 통과한 뒤 테스트에 사용하세요.", "Validate the current settings before using this profile in Test."],
+    embedding_profile_not_verified: ["현재 연결 설정으로 검증을 완료하세요.", "Validate the current connection settings."],
+    embedding_profile_in_production: ["현재 운영에서 사용하는 프로필입니다. 다른 구성을 공식 테스트하고 운영에 반영한 뒤 변경할 수 있습니다.", "This profile is in Production. Apply a different configuration after an Official Test before changing this profile."],
+    embedding_profile_in_test_defaults: ["기본 테스트 설정에서 다른 모델을 지정하거나 사용을 해제한 뒤 삭제할 수 있습니다.", "Select another model or disable evidence grouping in Default Test Configuration before deleting this profile."],
     embedding_profile_secret_update_required: ["연결 대상을 바꾸려면 새 API Key를 입력하거나 저장된 키를 삭제하세요.", "To change the endpoint, enter a new API key or remove the stored key."],
     embedding_profile_key_unavailable: ["저장된 API Key를 읽을 수 없습니다. 프로필에서 키를 다시 등록한 뒤 검증하세요.", "The stored API key could not be read. Save the key again, then validate the profile."],
     embedding_profile_storage_unavailable: ["임베딩 프로필 저장소에 접근할 수 없습니다. 잠시 후 다시 시도하세요.", "Embedding profile storage is unavailable. Try again shortly."],
@@ -83,7 +85,7 @@ const errorMessages = {
 
 const fieldLabels = {
   name: ["프로필 이름", "Profile name"], base_url: ["연결 주소", "Connection address"],
-  model_name: ["모델 ID", "Model ID"], threshold: ["중복 후보 기준", "Duplicate candidate threshold"],
+  model_name: ["모델 ID", "Model ID"], threshold: ["과거 테스트 비교 기준", "Historical Test threshold"],
   api_key: ["API Key", "API key"], expected_revision: ["프로필 변경 상태", "Profile revision"],
 };
 

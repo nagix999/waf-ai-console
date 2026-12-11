@@ -3,6 +3,7 @@ from sqlalchemy import select, func
 from ..models import (Analysis, ProductionPromotion, ServiceApiKey, TestRun, TestEvaluation,
     ValidationDatasetVersion, VLLMProfile, VLLMTestRun, utcnow)
 from .agent_configuration import validate_role_profile
+from .embedding_profiles import resolve_embedding_profile
 from .production_configurations import current_configuration
 from .test_defaults import document as defaults_document
 from .test_runs import describe_run
@@ -16,7 +17,10 @@ def document(db, crypto, settings, *, current=None):
         if key == "evidence_editor" and not value["enabled"]:
             continue
         try:
-            validate_role_profile(db, db.get(VLLMProfile, value["profile_id"]) if value["profile_id"] else None, require_verified=False)
+            if key == "evidence_editor" and value.get("method") == "embedding":
+                resolve_embedding_profile(db, crypto, value["profile_id"], expected_fingerprint=value["profile_fingerprint"])
+            else:
+                validate_role_profile(db, db.get(VLLMProfile, value["profile_id"]) if value["profile_id"] else None, require_verified=False)
         except ValueError:
             complete = False
     state = "promoted" if current["configuration_id"] else "legacy_active" if complete else "unconfigured"

@@ -32,11 +32,10 @@ function render({ production = 1, test = 1, maxCalls = 1, confirm = false } = {}
   return renderToStaticMarkup(React.createElement(module.exports.default));
 }
 
-test("both analysis inputs allow 512 while the server call input remains capped at 64", () => {
-  const html = render({ production: 512, test: 512, maxCalls: 64 });
-  assert.equal((html.match(/type="number" min="1" max="512" step="1"/g) || []).length, 2);
-  assert.equal((html.match(/type="number" min="1" max="64" step="1"/g) || []).length, 1);
-  assert.equal((html.match(/value="512"/g) || []).length, 2);
+test("both analysis inputs and the server call input allow 512", () => {
+  const html = render({ production: 512, test: 512, maxCalls: 512 });
+  assert.equal((html.match(/type="number" min="1" max="512" step="1"/g) || []).length, 3);
+  assert.equal((html.match(/value="512"/g) || []).length, 3);
   assert.match(html, /1~512건/);
   assert.match(html, /실제 LLM 호출 수는 서버별 제한/);
   assert.match(html, /Console 서버의 CPU와 메모리 부하/);
