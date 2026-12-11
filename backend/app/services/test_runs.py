@@ -541,11 +541,13 @@ def describe_run(db, run, *, limit=50, offset=0, difficulty=None, test_category=
 
 
 def analysis_test_run(db, analysis):
-    from .test_attempts import test_attempts
-    nodes, _current = test_attempts()
-    return db.scalar(select(TestRun).join(TestRunItem, TestRunItem.test_run_id == TestRun.id).join(
-        nodes, nodes.c.item_id == TestRunItem.id).where(
-        nodes.c.analysis_id == analysis.id, TestRunItem.ingest_status == "accepted"))
+    from .test_attempts import reference_ancestors
+
+    ancestors = reference_ancestors([analysis.id])
+    # Use the item analysis_id index for this lineage only.
+    return db.scalar(select(TestRun).join(TestRunItem, TestRunItem.test_run_id == TestRun.id).where(
+        TestRunItem.analysis_id.in_(select(ancestors.c.ancestor_id)),
+        TestRunItem.ingest_status == "accepted"))
 
 
 def attach_test_run_ids(db, rows):

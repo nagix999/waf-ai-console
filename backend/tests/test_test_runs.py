@@ -7,7 +7,7 @@ from agent_selection_helpers import model_output
 from sqlalchemy import func, select
 
 from app.models import Analysis, AnalysisLabel, TestRun as NamedRun, TestRunItem as RunItem, VLLMProfile, VLLMTestRun, utcnow
-from app.services.test_runs import named_test_request_check
+from app.services.test_runs import analysis_test_run, named_test_request_check
 from app.services.vllm_profiles import TargetNotAllowedError
 from app.services.vllm_profiles import profile_fingerprint
 from app import worker
@@ -82,6 +82,31 @@ def test_invalid_and_duplicate_rows_are_durable_but_not_duplicate_metrics(client
     assert run["evaluation_summary"]["total"] == 1
     assert run["items"][2]["error_code"] == "invalid_test_event"
     assert client.get(f"/api/v1/analyses?test_run_id={run['id']}").json()["total"] == 1
+
+
+def test_analysis_test_run_follows_retries_to_the_accepted_item(client, event_payload):
+    login(client)
+    run = direct(client, event_payload)
+    duplicate_run = direct(client, event_payload)
+    with client.app.state.session_factory() as db:
+        original = db.get(Analysis, run["items"][0]["analysis_id"])
+        fields = ("source_system", "event_id", "company_name", "src_ip", "dest_ip", "waf_vendor",
+                  "waf_action", "payload_ciphertext", "encryption_key_version", "analysis_purpose")
+        observation = {field: getattr(original, field) for field in fields}
+        first = Analysis(**observation, retry_of_analysis_id=original.id, status="failed")
+        db.add(first)
+        db.flush()
+        second = Analysis(**observation, retry_of_analysis_id=first.id)
+        duplicate_item = db.get(RunItem, duplicate_run["items"][0]["id"])
+        unrelated = db.get(Analysis, duplicate_item.analysis_id)
+        duplicate_item.ingest_status = "duplicate"
+        db.add(second)
+        db.flush()
+
+        assert analysis_test_run(db, original).id == run["id"]
+        assert analysis_test_run(db, first).id == run["id"]
+        assert analysis_test_run(db, second).id == run["id"]
+        assert analysis_test_run(db, unrelated) is None
 
 
 def test_fixed_reference_and_matrix_drilldown_keep_cohort(client, event_payload):

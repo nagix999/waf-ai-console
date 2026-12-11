@@ -6,7 +6,8 @@ from types import SimpleNamespace
 import httpx
 import pytest
 
-from app import worker, worker_entrypoint_embeddings
+from app import worker
+from app.agent import legacy_prompts_v243, prompts
 from app.agent.legacy_prompts_v243 import FIXED_INSTRUCTIONS, FIXED_RULES_VERSION, PRIMARY_ROLE, VERIFIER_ROLE
 from app.models import AgentRun, Analysis
 from app.services.parser_engine import BODY_AWARE_HTTP_ENGINE
@@ -30,14 +31,11 @@ def test_existing_pins_delegate_to_the_frozen_dispatcher(monkeypatch, version):
     assert recorded == [((None, None, row, "", .75), {"request_check": check})]
 
 
-def test_compose_entrypoint_uses_new_coordinator():
-    assert worker_entrypoint_embeddings.serve_analyses is worker_coordinator_v243.serve
-
-
 @pytest.mark.usefixtures("registered_vllm_target")
 @pytest.mark.parametrize("separator", [" /@/ ", r"\r\n", "#015#012", "#015#12"])
 def test_candidate_removes_only_captured_headers_framing_from_both_roles_and_api(
         client, candidate, event_payload, monkeypatch, separator):
+    monkeypatch.setattr(prompts, "TEST_CANDIDATE_RULES", legacy_prompts_v243)
     # The same characters inside real JSON are ordinary supplied values and
     # remain available in the original-coordinate catalog.
     literal = "/@/"

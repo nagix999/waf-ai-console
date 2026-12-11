@@ -4,7 +4,10 @@ import uuid
 
 import pytest
 
-from app.agent import legacy_prompts_v239, legacy_prompts_v240, legacy_prompts_v241, legacy_prompts_v242, legacy_prompts_v243, prompts
+from app.agent import (
+    legacy_prompts_v239, legacy_prompts_v240, legacy_prompts_v241, legacy_prompts_v242,
+    legacy_prompts_v243, legacy_prompts_v244, prompts,
+)
 from app.agent import evidence_pipeline_v239 as previous
 from app.agent import evidence_pipeline_v240 as candidate_pipeline
 from app.agent import evidence_pipeline_v242, evidence_pipeline_v243
@@ -58,7 +61,8 @@ def test_explicit_test_pins_candidate_and_default_keeps_v239(client, candidate, 
     assert client.get(BASE).json() == production
 
 
-@pytest.mark.parametrize("rules", [legacy_prompts_v239, legacy_prompts_v240, legacy_prompts_v241, legacy_prompts_v242, legacy_prompts_v243])
+@pytest.mark.parametrize("rules", [legacy_prompts_v239, legacy_prompts_v240, legacy_prompts_v241,
+                                    legacy_prompts_v242, legacy_prompts_v243, legacy_prompts_v244])
 def test_official_test_approval_keeps_its_own_rules(client, event_payload, candidate, monkeypatch, rules):
     before = client.get(BASE).json()
     with monkeypatch.context() as patch:
@@ -87,7 +91,6 @@ def test_capture_candidate_preserves_frozen_manifests_and_shares_observational_i
     assert new["relations_version"] == old["relations_version"]
     with pytest.raises(ValueError, match="evidence_pipeline_snapshot_invalid"):
         evidence_pipeline_v243.validate_pipeline_snapshot(old, legacy_prompts_v243.FIXED_RULES_VERSION)
-    assert prompts.TEST_CANDIDATE_RULES is legacy_prompts_v243
     primary, verifier = legacy_prompts_v243.build_role_instructions("Synthetic policy")
     for text in (primary, verifier):
         assert text.startswith(legacy_prompts_v243.FIXED_INSTRUCTIONS)
