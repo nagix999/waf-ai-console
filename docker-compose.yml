@@ -1,3 +1,19 @@
+x-backend-env: &backend-env
+  WAF_ENVIRONMENT: ${WAF_ENVIRONMENT:-development}
+  WAF_PUBLIC_ORIGIN: ${WAF_PUBLIC_ORIGIN:-}
+  WAF_DATABASE_URL: sqlite+pysqlite:////data/waf.db
+  WAF_ADMIN_USERNAME: ${WAF_ADMIN_USERNAME:-admin}
+  WAF_ADMIN_PASSWORD: ${WAF_ADMIN_PASSWORD:-change-me-now}
+  WAF_SESSION_SECRET: ${WAF_SESSION_SECRET:-local-session-secret-change-before-deploy}
+  WAF_SESSION_HTTPS_ONLY: ${WAF_SESSION_HTTPS_ONLY:-false}
+  WAF_DATA_ENCRYPTION_KEY: ${WAF_DATA_ENCRYPTION_KEY:-AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA=}
+  WAF_ENCRYPTION_KEY_VERSION: ${WAF_ENCRYPTION_KEY_VERSION:-dev-v1}
+  WAF_AGENT_MODE: ${WAF_AGENT_MODE:-stub}
+  WAF_WORKER_POLL_SECONDS: ${WAF_WORKER_POLL_SECONDS:-1}
+  WAF_JOB_LEASE_SECONDS: ${WAF_JOB_LEASE_SECONDS:-300}
+  WAF_VLLM_TEST_LEASE_SECONDS: ${WAF_VLLM_TEST_LEASE_SECONDS:-900}
+  WAF_VERIFIER_CONFIDENCE_THRESHOLD: ${WAF_VERIFIER_CONFIDENCE_THRESHOLD:-0.75}
+
 services:
   api:
     build: &backend-build
@@ -9,21 +25,12 @@ services:
         "-c",
         "alembic upgrade head && uvicorn app.main:app --host 0.0.0.0 --port 8000",
       ]
-    environment: &backend-env
-      WAF_ENVIRONMENT: ${WAF_ENVIRONMENT:-development}
-      WAF_PUBLIC_ORIGIN: ${WAF_PUBLIC_ORIGIN:-}
-      WAF_DATABASE_URL: sqlite+pysqlite:////data/waf.db
-      WAF_ADMIN_USERNAME: ${WAF_ADMIN_USERNAME:-admin}
-      WAF_ADMIN_PASSWORD: ${WAF_ADMIN_PASSWORD:-change-me-now}
-      WAF_SESSION_SECRET: ${WAF_SESSION_SECRET:-local-session-secret-change-before-deploy}
-      WAF_SESSION_HTTPS_ONLY: ${WAF_SESSION_HTTPS_ONLY:-false}
-      WAF_DATA_ENCRYPTION_KEY: ${WAF_DATA_ENCRYPTION_KEY:-AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA=}
-      WAF_ENCRYPTION_KEY_VERSION: ${WAF_ENCRYPTION_KEY_VERSION:-dev-v1}
-      WAF_AGENT_MODE: ${WAF_AGENT_MODE:-stub}
-      WAF_WORKER_POLL_SECONDS: ${WAF_WORKER_POLL_SECONDS:-1}
-      WAF_JOB_LEASE_SECONDS: ${WAF_JOB_LEASE_SECONDS:-300}
-      WAF_VLLM_TEST_LEASE_SECONDS: ${WAF_VLLM_TEST_LEASE_SECONDS:-900}
-      WAF_VERIFIER_CONFIDENCE_THRESHOLD: ${WAF_VERIFIER_CONFIDENCE_THRESHOLD:-0.75}
+    environment:
+      <<: *backend-env
+      WAF_EVIDENCE_EMBEDDING_BASE_URL: ${WAF_EVIDENCE_EMBEDDING_BASE_URL:-}
+      WAF_EVIDENCE_EMBEDDING_MODEL: ${WAF_EVIDENCE_EMBEDDING_MODEL:-BAAI/bge-m3}
+      WAF_EVIDENCE_EMBEDDING_API_KEY: ${WAF_EVIDENCE_EMBEDDING_API_KEY:-}
+      WAF_EVIDENCE_EMBEDDING_THRESHOLD: ${WAF_EVIDENCE_EMBEDDING_THRESHOLD:-}
     volumes:
       - waf-data:/data
     ports:
@@ -44,7 +51,7 @@ services:
   worker:
     stop_grace_period: 120s
     build: *backend-build
-    command: ["python", "-m", "app.worker_entrypoint_v240"]
+    command: ["python", "-m", "app.worker_entrypoint_v242"]
     environment:
       <<: *backend-env
       WAF_WORKER_ROLE: analysis
@@ -58,7 +65,7 @@ services:
   model-tester:
     stop_grace_period: 120s
     build: *backend-build
-    command: ["python", "-m", "app.worker_entrypoint_v240"]
+    command: ["python", "-m", "app.worker_entrypoint_v242"]
     environment:
       <<: *backend-env
       WAF_WORKER_ROLE: model_test

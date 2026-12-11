@@ -72,6 +72,14 @@ class ConfigurationTests(unittest.TestCase):
             model, rows = fixture(web)
             self.assertEqual(redeploy.validate(model, rows), "existing-data")
 
+    def test_disabled_embedding_defaults_do_not_require_reconfiguring_existing_api(self):
+        model, rows = fixture()
+        model["services"]["api"]["environment"].update(redeploy.DISABLED_EMBEDDING_ENV)
+        self.assertEqual(redeploy.validate(model, rows), "existing-data")
+        model["services"]["api"]["environment"]["WAF_EVIDENCE_EMBEDDING_BASE_URL"] = "http://10.0.0.11:8080/v1"
+        with self.assertRaises(DeployError):
+            redeploy.validate(model, rows)
+
     def test_existing_stopped_services_only_allowed_for_preflight(self):
         for web in ("frontend", "waf-web"):
             for stopped in (("api",), ("worker",), ("model-tester",), ("api", "worker", "model-tester", web)):
@@ -187,7 +195,7 @@ class ConfigurationTests(unittest.TestCase):
                 self.assertEqual(model, original)
                 for role in ("worker", "model-tester"):
                     self.assertEqual(target["services"][role]["command"],
-                                     ["python", "-m", "app.worker_entrypoint_v240"])
+                                     ["python", "-m", "app.worker_entrypoint_v242"])
                     self.assertEqual(target["services"][role]["environment"],
                                      original["services"][role]["environment"])
                     self.assertEqual(target["services"][role]["environment"]["WAF_AGENT_MODE"], "moduagent")
@@ -198,7 +206,7 @@ class ConfigurationTests(unittest.TestCase):
                 # silently change the other worker's launch configuration.
                 target["services"]["worker"]["command"].append("--synthetic")
                 self.assertEqual(target["services"]["model-tester"]["command"],
-                                 ["python", "-m", "app.worker_entrypoint_v240"])
+                                 ["python", "-m", "app.worker_entrypoint_v242"])
 
     def test_key_mismatch_between_workers_rejected(self):
         model, rows = fixture()

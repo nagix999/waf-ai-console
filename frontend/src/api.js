@@ -108,6 +108,8 @@ export const api = {
   agentRuns: (id, options = {}) => request(`/api/v1/analyses/${id}/agent-runs`, options),
   evidenceRelations: (id, options = {}) => request(`/api/v1/analyses/${encodeURIComponent(id)}/evidence-relations`, { ...options, cache: "no-store" }),
   evidenceDisplay: (id, options = {}) => request(`/api/v1/analyses/${encodeURIComponent(id)}/evidence-display`, { ...options, cache: "no-store" }),
+  evidenceEmbeddingComparison: (id, options = {}) => request(`/api/v1/analyses/${encodeURIComponent(id)}/evidence-embedding-comparison`, { ...options, cache: "no-store" }),
+  compareEvidenceEmbeddings: (id, options = {}) => request(`/api/v1/analyses/${encodeURIComponent(id)}/evidence-embedding-comparison`, { ...options, method: "POST", cache: "no-store" }),
   evaluationLabels: (id, options = {}) => request(`/api/v1/analyses/${id}/evaluation-labels`, options),
   previewEvaluationLabels: (body) => request("/api/v1/evaluation-labels/preview", { method: "POST", body }),
   confirmEvaluationLabels: (preview_token) => request("/api/v1/evaluation-labels/confirm", {

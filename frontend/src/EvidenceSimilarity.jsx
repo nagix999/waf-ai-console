@@ -1,0 +1,127 @@
+import { useEffect, useId, useRef, useState } from "react";
+import { api } from "./api.js";
+import { dateValue } from "./analysisView.js";
+import DataTable from "./DataTable.jsx";
+import { useR5Words } from "./R5Evaluation.jsx";
+import "./evidenceSimilarity.css";
+
+const score = value => Number.isFinite(value) ? value.toFixed(4) : "—";
+
+function comparisonError(error, w) {
+  switch (error.message) {
+    case "embedding_not_configured":
+    case "embedding_target_not_allowed":
+      return w("허용된 내부 임베딩 모델 연결을 확인하세요.", "Check the approved internal embedding connection.");
+    case "embedding_comparison_busy":
+      return w("다른 비교가 진행 중입니다. 잠시 후 다시 시도하세요.", "Another comparison is in progress. Try again shortly.");
+    case "embedding_connection_timeout":
+      return w("임베딩 모델 응답 시간이 초과되었습니다.", "The embedding model timed out.");
+    case "embedding_provider_rejected":
+    case "embedding_response_invalid":
+      return w("임베딩 모델에서 유사도 점수를 계산할 응답을 받지 못했습니다.", "The embedding model did not return a usable response.");
+    case "embedding_result_not_available":
+    case "embedding_comparison_unavailable":
+      return w("이 테스트에서 비교할 근거 기록을 확인할 수 없습니다.", "The evidence record for this test is unavailable.");
+    case "embedding_result_changed":
+      return w("분석 결과가 바뀌었습니다. 상세 화면을 다시 연 뒤 비교하세요.", "The analysis result changed. Reopen this detail before comparing.");
+    default:
+      return w("근거 비교를 완료하지 못했습니다.", "Could not complete the evidence comparison.");
+  }
+}
+
+function interpretation(row, role, w) {
+  const text = row[`${role}_interpretation_ko`];
+  if (typeof text === "string" && text.trim()) return <span className="evidence-similarity-text" lang="ko">{text}</span>;
+  const id = row[`${role}_evidence_id`];
+  return <span className="muted">{id ? w(`근거 ${id}`, `Evidence ${id}`) : w("설명 미기록", "Explanation unavailable")}</span>;
+}
+
+export function EvidenceSimilarityResult({ comparison }) {
+  const w = useR5Words();
+  if (!comparison) return null;
+  const items = Array.isArray(comparison.comparisons) ? [...comparison.comparisons] : [];
+  items.sort((a, b) => (b.cosine_similarity ?? -Infinity) - (a.cosine_similarity ?? -Infinity));
+  const completed = dateValue(comparison.completed_at);
+  const duration = Number.isFinite(comparison.duration_ms) ? (comparison.duration_ms / 1000).toFixed(2) : null;
+  const supportNames = {
+    attack_request: w("공격 요청 근거", "Attack evidence"),
+    normal_request: w("정상 요청 근거", "Normal request evidence"),
+    context: w("참고 내용", "Context"),
+  };
+  return <div className="evidence-similarity-result">
+    <p className="evidence-similarity-metadata muted">
+      {comparison.model && <span><b>{w("비교 모델", "Comparison model")}</b> {comparison.model}</span>}
+      {Number.isFinite(comparison.threshold) && <span><b>{w("중복 후보 기준", "Duplicate candidate threshold")}</b> {score(comparison.threshold)}</span>}
+      {comparison.status === "completed" && duration && <span><b>{w("비교 소요", "Comparison time")}</b> {w(`${duration}초`, `${duration} s`)}</span>}
+      {completed && <time dateTime={completed.toISOString()}>{completed.toLocaleString(w("ko-KR", "en-US"))}</time>}
+    </p>
+    {comparison.status === "skipped" ? <p role="status" className="muted">{w("추가로 비교할 근거 쌍이 없습니다. 원문과 분류가 같고 설명이 다른 쌍에 점수를 계산합니다.", "There are no further pairs to compare. Scores are calculated for different explanations with the same source excerpt and classification.")}</p> : <>
+      <p className="evidence-similarity-count" role="status">{w(`${items.length}쌍 비교 완료`, `${items.length} evidence pairs compared`)}</p>
+      {items.length > 0 && <DataTable className="evidence-similarity-table" label={w("근거 유사도 비교 결과", "Evidence similarity results")} data={items}
+        getRowId={row => `${row.primary_evidence_id}:${row.verifier_evidence_id}`}
+        columns={[
+          { id: "primary", minWidth: 130, header: w("1차 분석", "Primary analysis"), render: row => interpretation(row, "primary", w) },
+          { id: "verifier", minWidth: 130, header: w("추가 검증", "Additional verification"), render: row => interpretation(row, "verifier", w) },
+          { id: "score", width: 84, minWidth: 70, className: "numeric", header: w("유사도", "Similarity"), render: row => <strong>{score(row.cosine_similarity)}</strong> },
+          { id: "comparison", minWidth: 110, header: w("검토", "Review"), render: row => <div className="evidence-similarity-flags">
+            {supportNames[row.supports] && <span className="muted">{supportNames[row.supports]}</span>}
+            {typeof row.possible_duplicate === "boolean" && <span className={`status${row.possible_duplicate ? " evidence-similarity-duplicate" : ""}`}>{row.possible_duplicate ? w("중복 후보", "Possible duplicate") : w("기준 미달", "Below threshold")}</span>}
+            {typeof row.editor_grouped === "boolean" && <span>{row.editor_grouped ? w("근거 정리에서 묶음", "Grouped by the Evidence Editor") : w("근거 정리에서 별도 표시", "Kept separate by the Evidence Editor")}</span>}
+          </div> },
+        ]} />}
+    </>}
+  </div>;
+}
+
+export default function EvidenceSimilarity({ analysisId }) {
+  const w = useR5Words(), titleId = useId();
+  const [lookup, setLookup] = useState({ loading: true, info: null, error: false });
+  const [refresh, setRefresh] = useState(0);
+  const [busy, setBusy] = useState(false);
+  const [error, setError] = useState(null);
+  const inFlight = useRef(null);
+
+  useEffect(() => {
+    const controller = new AbortController();
+    setLookup(previous => ({ ...previous, loading: true, error: false }));
+    api.evidenceEmbeddingComparison(analysisId, { signal: controller.signal }).then(info => {
+      if (!controller.signal.aborted) setLookup({ loading: false, info, error: false });
+    }).catch(() => {
+      if (!controller.signal.aborted) setLookup(previous => ({ ...previous, loading: false, error: true }));
+    });
+    return () => { controller.abort(); inFlight.current?.abort(); inFlight.current = null; };
+  }, [analysisId, refresh]);
+
+  async function compare() {
+    if (inFlight.current || !lookup.info?.configured) return;
+    const controller = new AbortController();
+    inFlight.current = controller;
+    setBusy(true);
+    setError(null);
+    try {
+      const info = await api.compareEvidenceEmbeddings(analysisId, { signal: controller.signal });
+      if (!controller.signal.aborted) setLookup({ loading: false, info, error: false });
+    } catch (failure) {
+      if (!controller.signal.aborted) setError(failure);
+    } finally {
+      if (inFlight.current === controller) { inFlight.current = null; setBusy(false); }
+    }
+  }
+
+  const info = lookup.info, comparison = info?.comparison;
+  return <section className="panel evidence-similarity" aria-labelledby={titleId}>
+    <header className="evidence-similarity-header">
+      <div><h2 id={titleId}>{w("근거 유사도 비교", "Evidence similarity comparison")}</h2><p className="muted">{w("같은 원문을 인용한 1차 분석과 추가 검증의 설명을 비교합니다. 점수가 1에 가까울수록 의미가 비슷할 가능성이 큽니다.", "Compare Primary and Additional Verification explanations for the same source excerpt. Similar meanings tend to score closer to 1.")}</p></div>
+      {info && <button type="button" className="secondary" disabled={!info.configured || lookup.loading || lookup.error || busy} onClick={compare}>
+        {busy ? w("비교 중…", "Comparing…") : comparison ? w("다시 비교", "Compare again") : w("비교 시작", "Start comparison")}
+      </button>}
+    </header>
+    {lookup.loading && <p role="status" className="muted">{w("비교 기록을 불러오는 중…", "Loading comparison record…")}</p>}
+    {busy && <p className="sr-only" role="status">{w("근거 유사도를 비교하고 있습니다.", "Comparing evidence similarity.")}</p>}
+    {lookup.error && <div className="evidence-similarity-error"><p role="alert" className="error">{w("비교 기록을 불러오지 못했습니다.", "Could not load the comparison record.")}</p><button type="button" className="text-button" onClick={() => setRefresh(value => value + 1)}>{w("다시 불러오기", "Reload")}</button></div>}
+    {info && !info.configured && <p className="muted" role="status">{w("허용된 내부 임베딩 모델을 연결하면 비교할 수 있습니다.", "Connect an approved internal embedding model to run a comparison.")}</p>}
+    {info?.configured && !comparison && !lookup.loading && <p className="muted">{w("저장된 비교 기록이 없습니다.", "No saved comparison.")}{info.model ? ` (${info.model})` : ""}</p>}
+    {error && <p role="alert" className="error">{comparisonError(error, w)}</p>}
+    <EvidenceSimilarityResult comparison={comparison} />
+  </section>;
+}

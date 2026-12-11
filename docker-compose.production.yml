@@ -4,6 +4,23 @@
 # docker compose --env-file .env.production -p waf-ai-console-prod -f docker-compose.production.yml config --quiet
 # TLS and company/VPN admission belong to the approved HTTPS gateway/firewall.
 # Render deploy/security policy before starting; do not reuse development nginx.
+x-backend-env: &backend-env
+  WAF_ENVIRONMENT: production
+  WAF_PUBLIC_ORIGIN: ${WAF_PUBLIC_ORIGIN:?Set the exact public HTTPS origin}
+  FORWARDED_ALLOW_IPS: ${WAF_PRIVATE_WEB_IP:?Set the fixed private IP of waf-web}
+  WAF_DATABASE_URL: sqlite+pysqlite:////data/waf.db
+  WAF_ADMIN_USERNAME: ${WAF_ADMIN_USERNAME:?Set WAF_ADMIN_USERNAME}
+  WAF_ADMIN_PASSWORD: ${WAF_ADMIN_PASSWORD:?Set a private WAF_ADMIN_PASSWORD}
+  WAF_SESSION_SECRET: ${WAF_SESSION_SECRET:?Set a private WAF_SESSION_SECRET}
+  WAF_SESSION_HTTPS_ONLY: ${WAF_SESSION_HTTPS_ONLY:-true}
+  WAF_DATA_ENCRYPTION_KEY: ${WAF_DATA_ENCRYPTION_KEY:?Set a private WAF_DATA_ENCRYPTION_KEY}
+  WAF_ENCRYPTION_KEY_VERSION: ${WAF_ENCRYPTION_KEY_VERSION:?Set WAF_ENCRYPTION_KEY_VERSION}
+  WAF_AGENT_MODE: ${WAF_AGENT_MODE:-moduagent}
+  WAF_WORKER_POLL_SECONDS: ${WAF_WORKER_POLL_SECONDS:-1}
+  WAF_JOB_LEASE_SECONDS: ${WAF_JOB_LEASE_SECONDS:-300}
+  WAF_VLLM_TEST_LEASE_SECONDS: ${WAF_VLLM_TEST_LEASE_SECONDS:-900}
+  WAF_VERIFIER_CONFIDENCE_THRESHOLD: ${WAF_VERIFIER_CONFIDENCE_THRESHOLD:-0.75}
+
 services:
   api:
     image: ${WAF_BACKEND_IMAGE:?Set WAF_BACKEND_IMAGE to an explicit deployment tag}
@@ -11,22 +28,12 @@ services:
       context: .
       dockerfile: backend/Dockerfile
     command: ["sh", "-c", "alembic upgrade head && exec uvicorn app.main:app --host 0.0.0.0 --port 8000 --proxy-headers --no-access-log"]
-    environment: &backend-env
-      WAF_ENVIRONMENT: production
-      WAF_PUBLIC_ORIGIN: ${WAF_PUBLIC_ORIGIN:?Set the exact public HTTPS origin}
-      FORWARDED_ALLOW_IPS: ${WAF_PRIVATE_WEB_IP:?Set the fixed private IP of waf-web}
-      WAF_DATABASE_URL: sqlite+pysqlite:////data/waf.db
-      WAF_ADMIN_USERNAME: ${WAF_ADMIN_USERNAME:?Set WAF_ADMIN_USERNAME}
-      WAF_ADMIN_PASSWORD: ${WAF_ADMIN_PASSWORD:?Set a private WAF_ADMIN_PASSWORD}
-      WAF_SESSION_SECRET: ${WAF_SESSION_SECRET:?Set a private WAF_SESSION_SECRET}
-      WAF_SESSION_HTTPS_ONLY: ${WAF_SESSION_HTTPS_ONLY:-true}
-      WAF_DATA_ENCRYPTION_KEY: ${WAF_DATA_ENCRYPTION_KEY:?Set a private WAF_DATA_ENCRYPTION_KEY}
-      WAF_ENCRYPTION_KEY_VERSION: ${WAF_ENCRYPTION_KEY_VERSION:?Set WAF_ENCRYPTION_KEY_VERSION}
-      WAF_AGENT_MODE: ${WAF_AGENT_MODE:-moduagent}
-      WAF_WORKER_POLL_SECONDS: ${WAF_WORKER_POLL_SECONDS:-1}
-      WAF_JOB_LEASE_SECONDS: ${WAF_JOB_LEASE_SECONDS:-300}
-      WAF_VLLM_TEST_LEASE_SECONDS: ${WAF_VLLM_TEST_LEASE_SECONDS:-900}
-      WAF_VERIFIER_CONFIDENCE_THRESHOLD: ${WAF_VERIFIER_CONFIDENCE_THRESHOLD:-0.75}
+    environment:
+      <<: *backend-env
+      WAF_EVIDENCE_EMBEDDING_BASE_URL: ${WAF_EVIDENCE_EMBEDDING_BASE_URL:-}
+      WAF_EVIDENCE_EMBEDDING_MODEL: ${WAF_EVIDENCE_EMBEDDING_MODEL:-BAAI/bge-m3}
+      WAF_EVIDENCE_EMBEDDING_API_KEY: ${WAF_EVIDENCE_EMBEDDING_API_KEY:-}
+      WAF_EVIDENCE_EMBEDDING_THRESHOLD: ${WAF_EVIDENCE_EMBEDDING_THRESHOLD:-}
     volumes:
       - waf-data:/data
     networks:
@@ -50,7 +57,7 @@ services:
   worker:
     image: ${WAF_BACKEND_IMAGE:?Set WAF_BACKEND_IMAGE to an explicit deployment tag}
     build: *backend-build
-    command: ["python", "-m", "app.worker_entrypoint_v240"]
+    command: ["python", "-m", "app.worker_entrypoint_v242"]
     environment:
       <<: *backend-env
       WAF_WORKER_ROLE: analysis
@@ -69,7 +76,7 @@ services:
   model-tester:
     image: ${WAF_BACKEND_IMAGE:?Set WAF_BACKEND_IMAGE to an explicit deployment tag}
     build: *backend-build
-    command: ["python", "-m", "app.worker_entrypoint_v240"]
+    command: ["python", "-m", "app.worker_entrypoint_v242"]
     environment:
       <<: *backend-env
       WAF_WORKER_ROLE: model_test

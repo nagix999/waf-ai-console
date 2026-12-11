@@ -7,6 +7,7 @@ import httpx
 import pytest
 
 from app import worker
+from app.agent import legacy_prompts_v240, prompts
 from app.agent.capture_separator_v1 import confirmed_capture_boundaries
 from app.agent.contracts import EvidenceSelectionOutput
 from app.agent.evidence import EvidenceSourceResolver
@@ -167,6 +168,7 @@ def test_confirmed_vendor_boundaries_are_never_joined_by_structural_candidates()
 
 @pytest.mark.usefixtures("registered_vllm_target")
 def test_candidate_worker_keeps_role_calls_and_emits_exact_public_excerpt(client, candidate, event_payload, monkeypatch):
+    monkeypatch.setattr(prompts, "TEST_CANDIDATE_RULES", legacy_prompts_v240)
     header = "Range: bytes=0-6"
     raw = ("GET /catalog?q=first&q=second HTTP/1.1\r\nHost: example.invalid\r\n"
            "X-Inventory: " + "품목" * 208 + f"\r\n{header}\r\n\r\n")

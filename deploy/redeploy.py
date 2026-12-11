@@ -18,8 +18,14 @@ from deploy.automation.common import (DeployError, Runner, compose_model, compos
                                      secure_dir, private_write)
 
 BACKENDS = ("api", "worker", "model-tester")
-WORKER_COMMAND = ("python", "-m", "app.worker_entrypoint_v240")
+WORKER_COMMAND = ("python", "-m", "app.worker_entrypoint_v242")
 DB_URL = "sqlite+pysqlite:////data/waf.db"
+DISABLED_EMBEDDING_ENV = {
+    "WAF_EVIDENCE_EMBEDDING_BASE_URL": "",
+    "WAF_EVIDENCE_EMBEDDING_MODEL": "BAAI/bge-m3",
+    "WAF_EVIDENCE_EMBEDDING_API_KEY": "",
+    "WAF_EVIDENCE_EMBEDDING_THRESHOLD": "",
+}
 
 
 def require(condition, message):
@@ -120,7 +126,14 @@ def validate(model, rows, *, allow_stopped=False):
         require(service.get("command", row["Config"]["Cmd"]) == row["Config"]["Cmd"], "기존 실행 명령이 달라졌습니다.")
         require(service.get("entrypoint", row["Config"]["Entrypoint"]) == row["Config"]["Entrypoint"], "기존 entrypoint가 달라졌습니다.")
         current = environment(row)
-        desired = service.get("environment", {})
+        desired = dict(service.get("environment", {}))
+        endpoint = "WAF_EVIDENCE_EMBEDDING_BASE_URL"
+        if role == "api" and not (current.get(endpoint) or desired.get(endpoint)):
+            # Adding disabled defaults to existing API containers does not enable egress.
+            for key, default in DISABLED_EMBEDDING_ENV.items():
+                if current.get(key, default) == desired.get(key, default) == default:
+                    current.pop(key, None)
+                    desired.pop(key, None)
         require(all(current.get(key) == str(value) for key, value in desired.items()),
                 "현재 환경변수와 Compose가 다릅니다. 기존 env 파일을 지정하세요. 값은 출력하지 않습니다.")
         require(all(desired.get(key) == value for key, value in current.items() if key.startswith("WAF_")),

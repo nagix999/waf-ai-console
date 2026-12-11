@@ -1,0 +1,196 @@
+"""Audited, on-demand embedding comparisons for completed administrator tests."""
+
+from datetime import datetime
+from threading import BoundedSemaphore
+from time import perf_counter
+from typing import Annotated, Literal
+
+from fastapi import APIRouter, Depends, HTTPException, Request, Response
+from pydantic import BaseModel, ConfigDict, Field
+from sqlalchemy import func, select
+from sqlalchemy.exc import SQLAlchemyError
+from sqlalchemy.orm import load_only
+
+from .analyses import DbSession, record_access
+from ..agent.evidence_relations import VERSION as LEGACY_RELATIONS_VERSION
+from ..agent.evidence_relations_v238 import VERSION as RELATIONS_VERSION
+from ..models import AgentRun, AgentStep, Analysis, utcnow
+from ..security import Principal, require_scope
+from ..services.bge_embedding_client import EmbeddingConnectionError, embed_texts, resolve_embedding_connection
+from ..services.evidence_display_access import read_evidence_relations
+from ..services.evidence_display_jobs_v4 import get_display_view
+from ..services.evidence_display_plan_v3 import source_hash
+from ..services.evidence_embedding_comparison import EvidenceEmbeddingComparisonError, compare_evidence_embeddings
+from ..services.test_runs import write_lock
+
+
+router = APIRouter(tags=["analyses"], include_in_schema=False)
+Admin = Annotated[Principal, Depends(require_scope("admin"))]
+PATH = "/analyses/{analysis_id}/evidence-embedding-comparison"
+STEP = "embedding_evidence_comparison"
+_SLOT = BoundedSemaphore(1)
+_NO_STORE = {"Cache-Control": "no-store"}
+_ERRORS = {
+    "embedding_not_configured": (409, "embedding_not_configured"),
+    "embedding_target_not_allowed": (409, "embedding_target_not_allowed"),
+    "embedding_timeout": (504, "embedding_connection_timeout"),
+    "embedding_call_failed": (502, "embedding_provider_rejected"),
+    "embedding_response_invalid": (502, "embedding_response_invalid"),
+    "evidence_embedding_vectors_invalid": (502, "embedding_response_invalid"),
+}
+
+
+class Pair(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    primary_evidence_id: str = Field(pattern=r"^e[1-9][0-9]?$")
+    verifier_evidence_id: str = Field(pattern=r"^e[1-9][0-9]?$")
+    supports: Literal["attack_request", "normal_request", "context"]
+    cosine_similarity: float = Field(ge=-1, le=1, allow_inf_nan=False)
+    possible_duplicate: bool | None = None
+
+
+class SavedComparison(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    version: Literal["evidence-embedding-comparison-v1"]
+    status: Literal["completed", "skipped"]
+    model: str = Field(min_length=1, max_length=256)
+    threshold: float | None = Field(ge=-1, le=1, allow_inf_nan=False)
+    completed_at: datetime
+    duration_ms: int = Field(ge=0)
+    source_hash: str = Field(pattern=r"^[a-f0-9]{64}$")
+    comparisons: list[Pair] = Field(max_length=25)
+
+
+def _error(status, code):
+    return HTTPException(status, code, headers=_NO_STORE)
+
+
+def _find_test(db, analysis_id):
+    # Fetch neither the raw request nor its encrypted execution input.
+    analysis = db.get(Analysis, analysis_id, options=[load_only(Analysis.id, Analysis.analysis_purpose,
+        Analysis.status, Analysis.result_json)], populate_existing=True)
+    if analysis is None or analysis.analysis_purpose != "test":
+        raise _error(404, "analysis_not_found")
+    if (analysis.status != "completed" or not isinstance(analysis.result_json, dict)
+            or analysis.result_json.get("schema_version") != "waf-analysis-v3"):
+        raise _error(409, "embedding_result_not_available")
+    return analysis
+
+
+def _current_run(db, analysis_id):
+    run = db.execute(select(AgentRun.id, AgentRun.status).where(AgentRun.analysis_id == analysis_id)
+        .order_by(AgentRun.created_at.desc(), AgentRun.id.desc()).limit(1)).first()
+    if run is None or run.status != "completed":
+        raise _error(409, "embedding_result_not_available")
+    return run.id
+
+
+def _latest_step(db, run_id):
+    return db.scalar(select(AgentStep).where(AgentStep.run_id == run_id, AgentStep.step_type == STEP)
+                     .order_by(AgentStep.sequence.desc()).limit(1))
+
+
+def _binding(db, crypto, analysis):
+    relations = read_evidence_relations(db, crypto, analysis)
+    # The read validates legacy links against their saved contract first.
+    comparison_relations = ({**relations, "version": RELATIONS_VERSION}
+                            if relations["version"] == LEGACY_RELATIONS_VERSION else relations)
+    return relations, comparison_relations, source_hash(analysis.result_json, comparison_relations)
+
+
+def _public_comparison(db, crypto, analysis, relations, saved):
+    view = get_display_view(db, crypto, analysis, relations=relations)
+    plan = view.get("plan")
+    groups = ([set(group["member_ids"]) for group in plan["groups"]]
+              if view["status"] == "completed" and plan is not None else None)
+    indexed = {item["evidence_id"]: item["interpretation_ko"] for item in analysis.result_json["evidence"]}
+    pairs = []
+    for pair in saved.comparisons:
+        left, right = pair.primary_evidence_id, pair.verifier_evidence_id
+        pairs.append({**pair.model_dump(exclude_none=True), "primary_interpretation_ko": indexed[left],
+                      "verifier_interpretation_ko": indexed[right],
+                      "editor_grouped": None if groups is None else any({left, right} <= group for group in groups)})
+    return {**saved.model_dump(mode="json", exclude={"source_hash", "comparisons"}), "comparisons": pairs}
+
+
+@router.get(PATH)
+def get_embedding_comparison(analysis_id: str, request: Request, response: Response, db: DbSession, principal: Admin):
+    response.headers.update(_NO_STORE)
+    _find_test(db, analysis_id)
+    record_access(db, principal, "view_evidence_embedding_comparison", "analysis", analysis_id)
+    try:
+        try:
+            connection = resolve_embedding_connection(db, request.app.state.settings)
+        except EmbeddingConnectionError:
+            connection = None
+        analysis = _find_test(db, analysis_id)
+        step = _latest_step(db, _current_run(db, analysis_id))
+        comparison = None
+        if step is not None and step.output_ciphertext:
+            crypto = request.app.state.crypto
+            saved = SavedComparison.model_validate_json(crypto.decrypt_text(step.output_ciphertext))
+            relations, _, digest = _binding(db, crypto, analysis)
+            if saved.source_hash == digest:
+                comparison = _public_comparison(db, crypto, analysis, relations, saved)
+        return {"configured": connection is not None, "model": connection.model if connection else None,
+                "comparison": comparison}
+    except (ValueError, KeyError, TypeError, SQLAlchemyError):
+        raise _error(503, "embedding_comparison_unavailable") from None
+
+
+@router.post(PATH)
+async def run_embedding_comparison(analysis_id: str, request: Request, response: Response, db: DbSession, principal: Admin):
+    response.headers.update(_NO_STORE)
+    _find_test(db, analysis_id)
+    if not _SLOT.acquire(blocking=False):
+        raise _error(409, "embedding_comparison_busy")
+    try:
+        record_access(db, principal, "compare_evidence_embeddings", "analysis", analysis_id)
+        crypto = request.app.state.crypto
+        analysis = _find_test(db, analysis_id)
+        run_id = _current_run(db, analysis_id)
+        _, comparison_relations, digest = _binding(db, crypto, analysis)
+        result = analysis.result_json
+        connection = resolve_embedding_connection(db, request.app.state.settings)
+        # Release the DB connection before contacting the model.
+        db.close()
+
+        async def embed(texts):
+            try:
+                return await embed_texts(connection, texts)
+            except EmbeddingConnectionError as exc:
+                raise EvidenceEmbeddingComparisonError(exc.code) from None
+
+        started_at = utcnow()
+        started = perf_counter()
+        scored = await compare_evidence_embeddings(result, relations=comparison_relations, embed=embed,
+                                                   threshold=connection.threshold)
+        saved = SavedComparison(**scored, model=connection.model, source_hash=digest, completed_at=utcnow(),
+                                duration_ms=round((perf_counter() - started) * 1000))
+        write_lock(db)
+        analysis = _find_test(db, analysis_id)
+        live_relations, _, live_digest = _binding(db, crypto, analysis)
+        if _current_run(db, analysis_id) != run_id or live_digest != digest:
+            raise _error(409, "embedding_result_changed")
+        step = _latest_step(db, run_id)
+        if step is None:
+            last_sequence = db.scalar(select(func.max(AgentStep.sequence)).where(AgentStep.run_id == run_id)) or 0
+            step = AgentStep(run_id=run_id, sequence=last_sequence + 1, step_type=STEP, name="근거 유사도 비교")
+            db.add(step)
+        step.status = saved.status
+        step.started_at = started_at
+        step.completed_at = saved.completed_at
+        step.output_ciphertext = crypto.encrypt_text(saved.model_dump_json(exclude_none=False))
+        step.encryption_key_version = request.app.state.settings.encryption_key_version
+        comparison = _public_comparison(db, crypto, analysis, live_relations, saved)
+        db.commit()
+        return {"configured": True, "model": connection.model, "comparison": comparison}
+    except (EmbeddingConnectionError, EvidenceEmbeddingComparisonError) as exc:
+        status, code = _ERRORS.get(exc.code, (503, "embedding_comparison_unavailable"))
+        raise _error(status, code) from None
+    except (ValueError, KeyError, TypeError, SQLAlchemyError):
+        raise _error(503, "embedding_comparison_unavailable") from None
+    finally:
+        _SLOT.release()

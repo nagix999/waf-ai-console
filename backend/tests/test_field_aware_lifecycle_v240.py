@@ -4,7 +4,7 @@ import uuid
 
 import pytest
 
-from app.agent import legacy_prompts_v239, legacy_prompts_v240, prompts
+from app.agent import legacy_prompts_v239, legacy_prompts_v240, legacy_prompts_v241, legacy_prompts_v242, prompts
 from app.agent import evidence_pipeline_v239 as previous
 from app.agent import evidence_pipeline_v240 as candidate_pipeline
 from app.models import Analysis, TestRun as Run, VLLMProfile
@@ -34,7 +34,8 @@ def test_candidate_manifest_preserves_previous_bytes_and_role_text():
         candidate_pipeline.validate_pipeline_snapshot(before, candidate_pipeline.RULES_VERSION)
 
 
-def test_explicit_test_pins_candidate_and_default_keeps_v239(client, candidate, event_payload):
+def test_explicit_test_pins_candidate_and_default_keeps_v239(client, candidate, event_payload, monkeypatch):
+    monkeypatch.setattr(prompts, "TEST_CANDIDATE_RULES", legacy_prompts_v240)
     production = client.get(BASE).json()
     with client.app.state.session_factory() as db:
         db.get(VLLMProfile, candidate["primary_profile_id"]).is_test = True
@@ -56,7 +57,7 @@ def test_explicit_test_pins_candidate_and_default_keeps_v239(client, candidate, 
     assert client.get(BASE).json() == production
 
 
-@pytest.mark.parametrize("rules", [legacy_prompts_v239, legacy_prompts_v240])
+@pytest.mark.parametrize("rules", [legacy_prompts_v239, legacy_prompts_v240, legacy_prompts_v241, legacy_prompts_v242])
 def test_official_test_approval_keeps_its_own_rules(client, event_payload, candidate, monkeypatch, rules):
     before = client.get(BASE).json()
     with monkeypatch.context() as patch:
