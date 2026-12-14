@@ -6,6 +6,7 @@ from ..models import Analysis, ChangeEvent, ServiceApiKey, WorkerHeartbeat, utcn
 from .analysis import AnalysisIngestError
 from .production_configurations import current_configuration
 from .performance_timings import completed_timing_summary
+from .prompt_snapshots import PromptSnapshotError
 from .worker_dispatch_metrics import WORKER_FRESHNESS_SECONDS, dispatch_document
 
 
@@ -121,7 +122,12 @@ def status_document(db, crypto, settings, window, purpose="all", service_api_key
         Analysis.created_at, Analysis.started_at, Analysis.completed_at).where(*condition).cte(
             "runtime_performance_cases").prefix_with("MATERIALIZED", dialect="sqlite")
     performance = completed_timing_summary(db, cases)
-    return {"window": window, "purpose": purpose, "service_api_key_id": service_api_key_id, "updated_at": now, "production_configuration": current_configuration(db, crypto, settings),
+    try:
+        production = {"production_configuration": current_configuration(db, crypto, settings)}
+    except PromptSnapshotError as exc:
+        db.rollback()
+        production = {"production_configuration": None, "production_configuration_error": exc.code}
+    return {"window": window, "purpose": purpose, "service_api_key_id": service_api_key_id, "updated_at": now, **production,
         "health": health, "queue": {k: queue_observation[k] for k in ("pending", "processing")},
         "queue_observation": queue_observation, "completion_throughput": completion_throughput, "queue_dispatch": queue_dispatch,
         "outcome_summary": {k: counts.get(k, 0) for k in ("completed", "failed", "pending", "processing", "canceled")},

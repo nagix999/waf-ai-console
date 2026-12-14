@@ -1,12 +1,13 @@
 """Content-free queue and completion observations over synthetic SQLite only."""
 from datetime import UTC, datetime, timedelta
 import hashlib
+from pathlib import Path
 import uuid
 
 import pytest
-from sqlalchemy import event
+from sqlalchemy import event, select
 
-from app.models import Analysis, ServiceApiKey, VLLMProfile, VLLMTestRun
+from app.models import Analysis, ProductionPromotion, ServiceApiKey, VLLMProfile, VLLMTestRun
 from app.services import runtime_status as runtime
 from test_service_api_keys import login
 
@@ -47,6 +48,46 @@ def test_empty_observations_do_not_invent_waits_or_live_workers(client):
         "processing_valid_lease": 0, "processing_expired_lease": 0, "processing_unrecorded_lease": 0}
     assert throughput == {"basis": "analysis_completed_at", "window_seconds": 300,
         "from": NOW - timedelta(minutes=5), "to": NOW, "completed": 0, "per_minute": 0}
+
+
+def test_bad_approved_prompt_preserves_runtime_data_and_rejects_production(client, monkeypatch, event_payload, service_headers):
+    login(client)
+    assert client.get("/api/v1/admin/production-configurations/overview").status_code == 200
+    monkeypatch.setattr(runtime, "utcnow", lambda: NOW)
+    with client.app.state.session_factory() as db:
+        approval = db.scalar(select(ProductionPromotion))
+        expected_hash = approval.configuration_hash
+        seed(db, purpose="test")
+        db.commit()
+
+    # Simulate a deployment that changed a file referenced by the approval.
+    read_bytes = Path.read_bytes
+    def changed_source(path):
+        content = read_bytes(path)
+        return content + b"\n# SYNTHETIC-PRIVATE-CONTENT\n" if path.name == "input_builder_v239.py" else content
+    monkeypatch.setattr(Path, "read_bytes", changed_source)
+
+    response = client.get("/api/v1/admin/runtime/status", params={"purpose": "test"})
+    assert response.status_code == 200
+    assert response.headers["cache-control"] == "no-store"
+    assert "SYNTHETIC-PRIVATE-CONTENT" not in response.text
+    status = response.json()
+    assert status["queue"] == {"pending": 1, "processing": 0}
+    assert status["queue_dispatch"]["purposes"]["test"]["configured_limit"] == 1
+    assert status["production_configuration"] is None
+    assert status["production_configuration_error"] == "prompt_snapshot_invalid"
+
+    for path in ("/api/v1/admin/production-configurations", "/api/v1/admin/production-configurations/overview"):
+        response = client.get(path)
+        assert response.status_code == 503
+        assert response.headers["cache-control"] == "no-store"
+        assert response.json() == {"detail": "prompt_snapshot_invalid"}
+    response = client.post("/api/v1/analyses?wait_seconds=0", json=event_payload, headers=service_headers)
+    assert response.status_code == 503
+    assert response.json() == {"detail": "prompt_snapshot_invalid"}
+    with client.app.state.session_factory() as db:
+        assert db.scalar(select(ProductionPromotion)).configuration_hash == expected_hash
+        assert db.scalar(select(Analysis).where(Analysis.analysis_purpose == "production")) is None
 
 
 def test_current_queue_includes_old_admissions_and_partitions_processing_leases(client):

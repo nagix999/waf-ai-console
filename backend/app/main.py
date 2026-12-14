@@ -178,10 +178,15 @@ def create_app(settings: Settings | None = None, create_schema: bool = False) ->
         return response
 
     from .result_contracts import StoredResultInvalid
+    from .services.prompt_snapshots import PromptSnapshotError
 
     @app.exception_handler(StoredResultInvalid)
     async def invalid_stored_result(_request: Request, _exc: StoredResultInvalid) -> JSONResponse:
         return JSONResponse(status_code=503, content={"detail": "analysis_result_invalid"})
+
+    @app.exception_handler(PromptSnapshotError)
+    async def invalid_prompt_snapshot(_request: Request, exc: PromptSnapshotError) -> JSONResponse:
+        return JSONResponse(status_code=503, content={"detail": exc.code}, headers={"Cache-Control": "no-store"})
 
     @app.exception_handler(SignatureExplanationError)
     async def invalid_signature_reference(_request: Request, exc: SignatureExplanationError) -> JSONResponse:
