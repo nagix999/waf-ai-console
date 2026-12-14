@@ -25,6 +25,7 @@ from .worker_db_checks import worker_check_engine, worker_slot_engine
 
 MAX_ANALYSES_PER_PURPOSE = 512
 MAX_SERVER_CALLS = 512
+QUEUE_LIMIT_OBSERVATION = "queue_limit_observation"
 _production_call = ContextVar("production_model_call", default=False)
 logger = logging.getLogger("waf-worker")
 _SLOT_TIMINGS = ("authorization", "capacity_read", "writer_connection", "write_lock", "reserve", "retry_wait",
@@ -65,7 +66,11 @@ def lock_configuration(db):
                server_limits={}).on_conflict_do_nothing(index_elements=["id"]))
     db.execute(update(ConcurrencyConfiguration).where(ConcurrencyConfiguration.id == 1)
                .values(revision=ConcurrencyConfiguration.revision))
-    return db.get(ConcurrencyConfiguration, 1, populate_existing=True)
+    config = db.get(ConcurrencyConfiguration, 1, populate_existing=True)
+    observation = db.info.get(QUEUE_LIMIT_OBSERVATION)
+    if observation is not None:
+        observation.update(production=config.production, test=config.test)
+    return config
 
 
 def purpose_filter(purpose):

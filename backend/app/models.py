@@ -876,6 +876,7 @@ class WorkerHeartbeat(Base):
     worker_id: Mapped[str] = mapped_column(String(255), primary_key=True)
     worker_kind: Mapped[str] = mapped_column(String(24), nullable=False)
     observed_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utcnow, nullable=False)
+    queue_dispatch_json: Mapped[dict | None] = mapped_column(JSON(none_as_null=True))
 
 
 class ParserWorkbench(Base):

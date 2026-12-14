@@ -57,8 +57,8 @@ def test_additive_reservation_migration_keeps_rows_and_defaults_old_slots_to_non
                 assert "is_production" not in {item["name"] for item in inspect(connection).get_columns("llm_call_slots")}
                 seed_old(connection)
                 before = old_coordination_rows(connection)
-        command.upgrade(config, "head")
-        command.upgrade(config, "head")
+        command.upgrade(config, HEAD)
+        command.upgrade(config, HEAD)
         with engine.connect() as connection:
             assert connection.scalar(text("SELECT version_num FROM alembic_version")) == HEAD
             columns = {item["name"]: item for item in inspect(connection).get_columns("concurrency_configuration")}
@@ -79,7 +79,7 @@ def test_additive_reservation_migration_keeps_rows_and_defaults_old_slots_to_non
                 assert old_coordination_rows(connection) == before
             assert any(item["name"] == "ix_llm_slots_server_expires" for item in inspect(connection).get_indexes("llm_call_slots"))
             assert any(item["name"] == "ix_analyses_status_completed" for item in inspect(connection).get_indexes("analyses"))
-        command.upgrade(config, "head")
+        command.upgrade(config, HEAD)
         with engine.begin() as connection:
             if not existing:
                 seed_old(connection)
@@ -95,7 +95,7 @@ def test_additive_reservation_migration_keeps_rows_and_defaults_old_slots_to_non
 def test_downgrade_refuses_to_silently_drop_active_or_invalid_reservations(tmp_path, monkeypatch, reservations):
     config, engine = database(tmp_path, monkeypatch)
     try:
-        command.upgrade(config, "head")
+        command.upgrade(config, HEAD)
         with engine.begin() as connection:
             seed_old(connection)
             connection.execute(text("UPDATE concurrency_configuration SET production_reservations=:reserved"),
@@ -115,7 +115,7 @@ def test_downgrade_refuses_to_silently_drop_active_or_invalid_reservations(tmp_p
 def test_cleared_reservations_can_downgrade_without_losing_old_columns(tmp_path, monkeypatch):
     config, engine = database(tmp_path, monkeypatch)
     try:
-        command.upgrade(config, "head")
+        command.upgrade(config, HEAD)
         with engine.begin() as connection:
             seed_old(connection)
             connection.execute(text("UPDATE concurrency_configuration SET production_reservations=:reserved"),
@@ -131,7 +131,7 @@ def test_cleared_reservations_can_downgrade_without_losing_old_columns(tmp_path,
 def test_reservation_columns_do_not_accept_null_and_keep_singleton_constraints(tmp_path, monkeypatch):
     config, engine = database(tmp_path, monkeypatch)
     try:
-        command.upgrade(config, "head")
+        command.upgrade(config, HEAD)
         with engine.begin() as connection:
             seed_old(connection)
         for statement in ("UPDATE concurrency_configuration SET production_reservations=NULL",

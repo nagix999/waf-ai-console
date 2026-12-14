@@ -8,13 +8,35 @@ from time import monotonic
 
 from sqlalchemy.exc import OperationalError
 
-from .concurrency import MAX_ANALYSES_PER_PURPOSE, retry_deferred_slot_releases
+from .concurrency import MAX_ANALYSES_PER_PURPOSE, QUEUE_LIMIT_OBSERVATION, retry_deferred_slot_releases
 from .parser_job_dispatch import pending_parser_job, run_parser_job
 from .worker_concurrency_v245 import run_model_test
 from .worker_db_checks import build_worker_check_engine, build_worker_slot_engine, worker_db_check_scope
+from .worker_dispatch_metrics import DispatchMetrics
 from .worker_stability import is_sqlite_lock_error, run_analysis
 
 logger = logging.getLogger("waf-worker")
+
+
+def _claim_analysis(sessions, worker_id, lease_seconds, purpose, metrics):
+    from .. import worker
+
+    observed = {}
+    started = monotonic()
+    sqlite_locked = False
+    try:
+        with sessions() as db:
+            db.info[QUEUE_LIMIT_OBSERVATION] = observed
+            analysis = worker.claim_next(db, f"{worker_id}:{uuid.uuid4()}", lease_seconds,
+                                         purpose=purpose, enforce_limits=True)
+            if analysis is not None:
+                return analysis.id, analysis.lease_owner, analysis.attempt_count
+    except OperationalError as exc:
+        sqlite_locked = is_sqlite_lock_error(exc)
+        raise
+    finally:
+        metrics.claim(purpose, (monotonic() - started) * 1000,
+                      observed_limit=observed.get(purpose), sqlite_locked=sqlite_locked)
 
 
 def serve(session_factory, crypto, settings, worker_id, *, stop=None, install_signals=True,
@@ -41,6 +63,8 @@ def serve(session_factory, crypto, settings, worker_id, *, stop=None, install_si
     next_evaluation_check, evaluation_cursor = 0, None
     next_runtime_heartbeat = 0
     next_slot_recovery = 0
+    analysis_worker = settings.worker_role in {"analysis", "both"}
+    dispatch = DispatchMetrics(monotonic())
     queue_sessions = coordination_sessions or session_factory
     lease_options = {"lease_engine": coordination_sessions.kw["bind"]} if coordination_sessions else {}
     retry_delay = 0.125
@@ -52,11 +76,14 @@ def serve(session_factory, crypto, settings, worker_id, *, stop=None, install_si
                 if monotonic() >= next_runtime_heartbeat:
                     try:
                         from .runtime_status import heartbeat
-                        heartbeat(queue_sessions, worker_id, settings.worker_role)
+                        observed_at = monotonic()
+                        snapshot = dispatch.snapshot(observed_at) if analysis_worker else None
+                        heartbeat(queue_sessions, worker_id, settings.worker_role, snapshot)
+                        dispatch.reset(observed_at)
                     except Exception as exc:
                         logger.error("runtime heartbeat failed error_type=%s", type(exc).__name__)
                     next_runtime_heartbeat = monotonic() + 15
-                if settings.worker_role in {"analysis", "both"} and monotonic() >= next_evaluation_check:
+                if analysis_worker and monotonic() >= next_evaluation_check:
                     try:
                         from .official_evaluations import recover_pending_evaluations
                         evaluation_cursor = recover_pending_evaluations(queue_sessions, after=evaluation_cursor)
@@ -81,17 +108,16 @@ def serve(session_factory, crypto, settings, worker_id, *, stop=None, install_si
                     next_slot_recovery = monotonic() + 1
                 dispatched = False
                 try:
-                    if settings.worker_role in {"analysis", "both"} and len(jobs) < capacity:
+                    if analysis_worker and len(jobs) < capacity:
                         for purpose in (("production", "test") if turn % 2 == 0 else ("test", "production")):
                             if stop.is_set() or len(jobs) >= capacity:
                                 break
-                            with queue_sessions() as db:
-                                analysis = worker.claim_next(db, f"{worker_id}:{uuid.uuid4()}", settings.job_lease_seconds,
-                                                             purpose=purpose, enforce_limits=True)
-                                args = (analysis.id, analysis.lease_owner, analysis.attempt_count) if analysis is not None else None
+                            args = _claim_analysis(queue_sessions, worker_id, settings.job_lease_seconds, purpose, dispatch)
                             if args:
                                 jobs.add(pool.submit(run_job, run_analysis, session_factory, crypto, settings,
                                                      *args, **lease_options))
+                                if args[2] == 1:
+                                    dispatch.start(purpose)
                                 dispatched = True
                         turn += 1
                     if settings.worker_role in {"model_test", "both"} and model_job is None and not stop.is_set():

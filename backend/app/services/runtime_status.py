@@ -6,6 +6,7 @@ from ..models import Analysis, ChangeEvent, ServiceApiKey, WorkerHeartbeat, utcn
 from .analysis import AnalysisIngestError
 from .production_configurations import current_configuration
 from .performance_timings import completed_timing_summary
+from .worker_dispatch_metrics import WORKER_FRESHNESS_SECONDS, dispatch_document
 
 
 THROUGHPUT_WINDOW_SECONDS = 300
@@ -55,13 +56,14 @@ def _completion_throughput(db, scope, now):
         "per_minute": completed * 60 / THROUGHPUT_WINDOW_SECONDS}
 
 
-def heartbeat(session_factory, worker_id, kind):
+def heartbeat(session_factory, worker_id, kind, queue_dispatch=None):
     with session_factory() as db:
         row = db.get(WorkerHeartbeat, worker_id)
         if row is None:
-            db.add(WorkerHeartbeat(worker_id=worker_id, worker_kind=kind, observed_at=utcnow()))
-        else:
-            row.observed_at = utcnow()
+            row = WorkerHeartbeat(worker_id=worker_id, worker_kind=kind)
+            db.add(row)
+        row.observed_at = utcnow()
+        row.queue_dispatch_json = queue_dispatch
         db.commit()
 
 
@@ -99,13 +101,17 @@ def status_document(db, crypto, settings, window, purpose="all", service_api_key
             completed = completed.replace(tzinfo=UTC) if completed.tzinfo is None else completed
             latencies.append(max(0, (completed - created).total_seconds() * 1000))
     latencies.sort()
-    workers = list(db.scalars(select(WorkerHeartbeat)))
+    workers = [(row, row.observed_at.replace(tzinfo=UTC) if row.observed_at.tzinfo is None else row.observed_at)
+               for row in db.scalars(select(WorkerHeartbeat))]
+    freshness = timedelta(seconds=WORKER_FRESHNESS_SECONDS)
+    active_analysis_workers = [row for row, seen in workers
+                               if row.worker_kind in ("analysis", "both") and now - freshness <= seen <= now]
+    queue_dispatch = dispatch_document(db, active_analysis_workers, purpose)
     health = {"api": {"status": "healthy", "observed_at": now, "basis": "request_succeeded"}}
     for name, kinds in (("analysis_worker", ("analysis", "both")), ("model_worker", ("model_test", "both"))):
-        seen = [r.observed_at.replace(tzinfo=UTC) if r.observed_at.tzinfo is None else r.observed_at for r in workers if r.worker_kind in kinds]
-        recent = max(seen) if seen else None
-        health[name] = {"status": "unknown" if recent is None else "healthy" if now - recent <= timedelta(seconds=45) else "stale",
-            "observed_at": recent, "basis": "worker_loop_heartbeat", "freshness_seconds": 45}
+        recent = max((seen for row, seen in workers if row.worker_kind in kinds), default=None)
+        health[name] = {"status": "unknown" if recent is None else "healthy" if now - recent <= freshness else "stale",
+            "observed_at": recent, "basis": "worker_loop_heartbeat", "freshness_seconds": WORKER_FRESHNESS_SECONDS}
     health["assigned_models"] = {"status": "unknown", "observed_at": None, "basis": "no_readiness_probe"}
     recent = db.execute(select(Analysis.id, Analysis.status, Analysis.verdict, Analysis.error_code,
         Analysis.analysis_purpose, Analysis.created_at, Analysis.completed_at).where(*condition)
@@ -117,7 +123,7 @@ def status_document(db, crypto, settings, window, purpose="all", service_api_key
     performance = completed_timing_summary(db, cases)
     return {"window": window, "purpose": purpose, "service_api_key_id": service_api_key_id, "updated_at": now, "production_configuration": current_configuration(db, crypto, settings),
         "health": health, "queue": {k: queue_observation[k] for k in ("pending", "processing")},
-        "queue_observation": queue_observation, "completion_throughput": completion_throughput,
+        "queue_observation": queue_observation, "completion_throughput": completion_throughput, "queue_dispatch": queue_dispatch,
         "outcome_summary": {k: counts.get(k, 0) for k in ("completed", "failed", "pending", "processing", "canceled")},
         "request_volume_series": buckets, "request_count": len(rows), "retry_count": retries,
         "retry_basis": "queue_claim_attempts", "failure_types": [{"code": c, "count": n} for c, n in failures],

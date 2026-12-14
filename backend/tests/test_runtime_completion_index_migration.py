@@ -11,7 +11,7 @@ from app.config import Settings
 from app.models import Analysis
 
 
-HEAD = "0038_production_model_reserve"
+HEAD = "0039_worker_queue_dispatch"
 PREVIOUS = "0036_test_embedding_config"
 INDEX = "ix_analyses_status_completed"
 

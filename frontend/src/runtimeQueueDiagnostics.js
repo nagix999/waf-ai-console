@@ -1,6 +1,38 @@
 const record = value => value && typeof value === "object" && !Array.isArray(value) ? value : null;
 const number = value => typeof value === "number" && Number.isFinite(value) && value >= 0 ? value : null;
 const count = value => Number.isSafeInteger(value) && value >= 0 ? value : null;
+const positiveCount = value => count(value) !== null && value > 0 ? value : null;
+
+export function runtimeQueueDispatch(summary, purpose = "all") {
+  const source = record(summary);
+  const dispatch = record(source?.queue_dispatch);
+  if (dispatch?.basis !== "worker_dispatch_heartbeat") return null;
+  if (dispatch.scope !== undefined && dispatch.scope !== "all_api_keys_by_purpose") return null;
+  const workersActive = count(dispatch.workers_active);
+  const workersReporting = count(dispatch.workers_reporting);
+  const reporting = workersReporting !== null && workersReporting > 0;
+  const selected = source?.purpose || purpose;
+  const purposes = record(dispatch.purposes);
+  const rows = ["production", "test"].filter(key => (selected === "all" || selected === key) && record(purposes?.[key])).map(key => {
+    const value = purposes[key];
+    const minimum = reporting ? positiveCount(value.observed_limit_min) : null;
+    const maximum = reporting ? positiveCount(value.observed_limit_max) : null;
+    const validRange = minimum !== null && maximum !== null && minimum <= maximum;
+    return {
+      purpose: key,
+      configuredLimit: positiveCount(value.configured_limit),
+      observedLimitMin: validRange ? minimum : null,
+      observedLimitMax: validRange ? maximum : null,
+      startedPerMinute: reporting ? number(value.started_per_minute) : null,
+      started: reporting ? count(value.started) : null,
+      claimAttempts: reporting ? count(value.claim_attempts) : null,
+      claimMeanMs: reporting ? number(value.claim_mean_ms) : null,
+      claimMaxMs: reporting ? number(value.claim_max_ms) : null,
+      sqliteLockRetries: reporting ? count(value.sqlite_lock_retries) : null,
+    };
+  });
+  return { freshnessSeconds: positiveCount(dispatch.freshness_seconds), workersActive, workersReporting, rows };
+}
 
 export function runtimeQueueDiagnostics(summary) {
   const source = record(summary);
