@@ -1,5 +1,6 @@
 """Keep bounded, content-free queue measurements between worker heartbeats."""
 
+from collections import defaultdict
 from dataclasses import asdict, dataclass
 
 from sqlalchemy import select
@@ -9,6 +10,7 @@ from ..models import ConcurrencyConfiguration
 
 ANALYSIS_PURPOSES = ("production", "test")
 WORKER_FRESHNESS_SECONDS = 45
+CLAIM_PHASES = ("connection", "ready_check", "configuration", "assignment")
 
 
 @dataclass
@@ -21,6 +23,12 @@ class _PurposeMetrics:
     sqlite_lock_retries: int = 0
 
 
+@dataclass
+class _PhaseMetrics:
+    total_ms: float = 0
+    samples: int = 0
+
+
 class DispatchMetrics:
     def __init__(self, started_at):
         self.reset(started_at)
@@ -28,8 +36,9 @@ class DispatchMetrics:
     def reset(self, now):
         self.started_at = now
         self.purposes = {purpose: _PurposeMetrics() for purpose in ANALYSIS_PURPOSES}
+        self.phases = {purpose: defaultdict(_PhaseMetrics) for purpose in ANALYSIS_PURPOSES}
 
-    def claim(self, purpose, elapsed_ms, *, observed_limit=None, sqlite_locked=False):
+    def claim(self, purpose, elapsed_ms, *, observed_limit=None, sqlite_locked=False, phases=None):
         # Idle existence probes do not represent contention or a claim attempt.
         if observed_limit is None and not sqlite_locked:
             return
@@ -40,6 +49,11 @@ class DispatchMetrics:
         metrics.claim_total_ms += elapsed_ms
         metrics.claim_max_ms = max(metrics.claim_max_ms or 0, elapsed_ms)
         metrics.sqlite_lock_retries += int(sqlite_locked)
+        for name, duration in (phases or {}).items():
+            if name in CLAIM_PHASES:
+                phase = self.phases[purpose][name]
+                phase.total_ms += duration
+                phase.samples += 1
 
     def start(self, purpose):
         self.purposes[purpose].started += 1
@@ -48,8 +62,12 @@ class DispatchMetrics:
         elapsed = now - self.started_at
         if elapsed < 1:
             return None
-        return {"window_seconds": elapsed,
-                "purposes": {purpose: asdict(metrics) for purpose, metrics in self.purposes.items()}}
+        purposes = {}
+        for purpose, metrics in self.purposes.items():
+            purposes[purpose] = asdict(metrics)
+            if self.phases[purpose]:
+                purposes[purpose]["claim_phases"] = {name: asdict(phase) for name, phase in self.phases[purpose].items()}
+        return {"window_seconds": elapsed, "purposes": purposes}
 
 
 def _duration(value):
@@ -78,13 +96,30 @@ def _report(snapshot):
     return seconds, purposes
 
 
+def _phase_means(samples):
+    totals = defaultdict(_PhaseMetrics)
+    for _, sample in samples:
+        phases = sample.get("claim_phases")
+        if not isinstance(phases, dict):
+            continue
+        for name in CLAIM_PHASES:
+            values = phases.get(name)
+            if not isinstance(values, dict):
+                continue
+            count, ms = values.get("samples"), values.get("total_ms")
+            if type(count) is int and count > 0 and _duration(ms):
+                totals[name].samples += count
+                totals[name].total_ms += ms
+    return {name: phase.total_ms / phase.samples for name, phase in totals.items()}
+
+
 def _purpose_document(reports, purpose, configured_limit):
     samples = [(seconds, purposes[purpose]) for seconds, purposes in reports if purpose in purposes]
     limits = [sample["observed_limit"] for _, sample in samples if sample["observed_limit"] is not None]
     attempts = sum(sample["claim_attempts"] for _, sample in samples)
     total_ms = sum(sample["claim_total_ms"] for _, sample in samples)
     max_ms = max((sample["claim_max_ms"] for _, sample in samples if sample["claim_max_ms"] is not None), default=None)
-    return {
+    document = {
         "configured_limit": configured_limit,
         "observed_limit_min": min(limits, default=None),
         "observed_limit_max": max(limits, default=None),
@@ -95,6 +130,10 @@ def _purpose_document(reports, purpose, configured_limit):
         "claim_max_ms": max_ms,
         "sqlite_lock_retries": sum(sample["sqlite_lock_retries"] for _, sample in samples) if samples else None,
     }
+    means = _phase_means(samples)
+    if means:
+        document["claim_phase_mean_ms"] = means
+    return document
 
 
 def dispatch_document(db, workers, purpose):

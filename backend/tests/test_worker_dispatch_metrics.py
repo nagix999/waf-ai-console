@@ -12,7 +12,6 @@ import pytest
 from sqlalchemy import event
 from sqlalchemy.exc import OperationalError
 
-from app import worker
 from app.models import Analysis, ConcurrencyConfiguration, ServiceApiKey, WorkerHeartbeat
 from app.services import runtime_status as runtime
 from app.services import worker_coordinator_stable as coordinator
@@ -91,6 +90,23 @@ def test_metrics_partition_claims_and_count_lock_attempts_without_an_observed_li
     assert metrics.snapshot(112) == report(2)
 
 
+def test_claim_phases_keep_their_own_sample_counts_and_reset_without_changing_legacy_shape():
+    metrics = DispatchMetrics(0)
+    metrics.claim("test", 10, observed_limit=4, phases={"connection": 1, "ready_check": 2})
+    metrics.claim("test", 30, observed_limit=4,
+                  phases={"connection": 3, "ready_check": 0, "assignment": 5})
+    metrics.claim("test", 100, observed_limit=4)  # An older caller has no phase samples.
+    metrics.claim("test", 999, phases={"assignment": 999})  # Idle probes stay excluded.
+    expected = report(15, test=sample(limit=4, attempts=3, total=140, maximum=100))
+    expected["purposes"]["test"]["claim_phases"] = {
+        "connection": {"total_ms": 4, "samples": 2},
+        "ready_check": {"total_ms": 2, "samples": 2},
+        "assignment": {"total_ms": 5, "samples": 1}}
+    assert metrics.snapshot(15) == expected
+    metrics.reset(15)
+    assert metrics.snapshot(30) == report(15)
+
+
 def test_runtime_without_worker_observations_returns_null_instead_of_measured_zero(client, monkeypatch):
     login(client)
     body = status(client, monkeypatch)
@@ -144,9 +160,10 @@ def test_real_claim_reports_test_limit_and_timing_in_runtime_status(client, monk
         db.commit()
         item_id = item.id
     metrics = DispatchMetrics(0)
-    assert coordinator._claim_analysis(sessions, "synthetic-worker", 60, "production", metrics) is None
-    claim = coordinator._claim_analysis(sessions, "synthetic-worker", 60, "test", metrics)
-    assert claim[0] == item_id and claim[2] == 1
+    assert coordinator._claim_analyses(sessions, "synthetic-worker", 60, "production", metrics, 4) == []
+    claims = coordinator._claim_analyses(sessions, "synthetic-worker", 60, "test", metrics, 4)
+    assert len(claims) == 1
+    assert claims[0][0] == item_id and claims[0][2] == 1
     metrics.start("test")
     monkeypatch.setattr(runtime, "utcnow", lambda: NOW)
     runtime.heartbeat(sessions, "synthetic-worker", "analysis", metrics.snapshot(15))
@@ -156,6 +173,9 @@ def test_real_claim_reports_test_limit_and_timing_in_runtime_status(client, monk
     test_stats = dispatch["purposes"]["test"]
     duration = test_stats["claim_mean_ms"]
     assert duration >= 0
+    phases = test_stats.pop("claim_phase_mean_ms")
+    assert set(phases) == {"connection", "ready_check", "configuration", "assignment"}
+    assert all(0 <= value <= duration for value in phases.values())
     assert test_stats == expected_purpose(configured=128, observed_min=128, observed_max=128,
                                           started=1, rate=4, attempts=1, mean=duration, maximum=duration, locks=0)
 
@@ -187,6 +207,36 @@ def test_runtime_aggregates_per_worker_rates_and_weighted_claim_latency(client, 
     assert status(client, monkeypatch, window="7d")["queue_dispatch"] == body["queue_dispatch"]
     assert body["health"]["model_worker"]["status"] == "healthy"
     assert body["health"]["assigned_models"]["status"] == "unknown"
+
+
+def test_runtime_phase_means_weight_only_reported_samples_and_preserve_missing_fields(client, monkeypatch):
+    login(client)
+    first = report(10, test=sample(limit=4, attempts=2, total=60, maximum=40))
+    first["purposes"]["test"]["claim_phases"] = {
+        "connection": {"total_ms": 20, "samples": 2},
+        "ready_check": {"total_ms": 0, "samples": 1},
+        "configuration": {"total_ms": 12, "samples": 2}}
+    second = report(20, test=sample(limit=4, attempts=1, total=40, maximum=40))
+    second["purposes"]["test"]["claim_phases"] = {
+        "connection": {"total_ms": 30, "samples": 1},
+        "assignment": {"total_ms": 7, "samples": 1}}
+    legacy = report(15, test=sample(limit=4, attempts=100, total=1000, maximum=10))
+    stale = report(15, test=sample(limit=4, attempts=1, total=1000, maximum=1000))
+    stale["purposes"]["test"]["claim_phases"] = {"connection": {"total_ms": 999, "samples": 1}}
+    with client.app.state.session_factory() as db:
+        worker_row(db, "synthetic-phases-a", first)
+        worker_row(db, "synthetic-phases-b", second)
+        worker_row(db, "synthetic-legacy", legacy)
+        worker_row(db, "synthetic-stale", stale, age=46)
+        db.commit()
+    dispatch = status(client, monkeypatch)["queue_dispatch"]
+    assert dispatch["workers_reporting"] == 3
+    assert "claim_phase_mean_ms" not in dispatch["purposes"]["production"]
+    measured = dispatch["purposes"]["test"]
+    assert measured["claim_attempts"] == 103
+    assert measured["claim_mean_ms"] == pytest.approx(1100 / 103)
+    assert measured["claim_phase_mean_ms"] == {
+        "connection": pytest.approx(50 / 3), "ready_check": 0, "configuration": 6, "assignment": 7}
 
 
 def test_only_current_analysis_workers_contribute_and_freshness_boundary_is_inclusive(client, monkeypatch):
@@ -265,26 +315,27 @@ def test_claim_instrumentation_uses_observed_limit_and_counts_sqlite_retry(monke
     @contextmanager
     def sessions():
         yield db
-    def claim(_db, _owner, seconds, **kwargs):
-        assert seconds == 60 and kwargs == {"purpose": "test", "enforce_limits": True}
+    def claim(_db, _owner, seconds, *, purpose, limit, timings):
+        assert seconds == 60 and purpose == "test" and limit == 4
+        assert isinstance(timings, dict)
         if scenario == "sqlite-locked":
             failure = sqlite3.OperationalError("database is locked")
             failure.sqlite_errorcode = sqlite3.SQLITE_BUSY
             raise OperationalError("synthetic statement", {}, failure)
         if scenario == "limit":
             _db.info[QUEUE_LIMIT_OBSERVATION]["test"] = 7
-            return SimpleNamespace(id="synthetic-analysis", lease_owner="synthetic-owner", attempt_count=1)
-        return None
+            return [("synthetic-analysis", "synthetic-owner", 1)]
+        return []
     clock = iter((1, 1.025))
     monkeypatch.setattr(coordinator, "monotonic", lambda: next(clock))
-    monkeypatch.setattr(worker, "claim_next", claim)
+    monkeypatch.setattr(coordinator, "claim_batch", claim)
     metrics = DispatchMetrics(0)
     if scenario == "sqlite-locked":
         with pytest.raises(OperationalError):
-            coordinator._claim_analysis(sessions, "synthetic-worker", 60, "test", metrics)
+            coordinator._claim_analyses(sessions, "synthetic-worker", 60, "test", metrics, 4)
     else:
-        actual = coordinator._claim_analysis(sessions, "synthetic-worker", 60, "test", metrics)
-        assert actual == (("synthetic-analysis", "synthetic-owner", 1) if scenario == "limit" else None)
+        actual = coordinator._claim_analyses(sessions, "synthetic-worker", 60, "test", metrics, 4)
+        assert actual == ([("synthetic-analysis", "synthetic-owner", 1)] if scenario == "limit" else [])
     measured = metrics.snapshot(2)["purposes"]["test"]
     expected = sample() if scenario == "idle" else sample(
         limit=7 if scenario == "limit" else None, attempts=1,
@@ -292,8 +343,10 @@ def test_claim_instrumentation_uses_observed_limit_and_counts_sqlite_retry(monke
     assert measured == expected
 
 
-@pytest.mark.parametrize("attempt,submission_fails", [(1, False), (2, False), (1, True)])
-def test_only_successful_first_submissions_increment_start_count(client, monkeypatch, attempt, submission_fails):
+@pytest.mark.parametrize("attempts,submission_fails", [
+    ((1,), False), ((2,), False), ((1,), True), ((1, 2, 1, 1), False),
+], ids=["first-start", "reclaim", "submission-rejected", "stop-after-four-claims"])
+def test_only_successful_first_submissions_increment_start_count(client, monkeypatch, attempts, submission_fails):
     stop, submissions = Event(), []
     metrics = DispatchMetrics(0)
     class Pool:
@@ -308,15 +361,18 @@ def test_only_successful_first_submissions_increment_start_count(client, monkeyp
             if submission_fails:
                 raise RuntimeError("synthetic submission failure")
             return object()
-    def claim(_sessions, _worker_id, _lease, purpose, measured):
+    def claim(_sessions, _worker_id, _lease, purpose, measured, limit):
         assert purpose == "production" and measured is metrics
+        assert limit == 4
+        # Every acquired lease still needs submission when stop arrives after claim.
         stop.set()
-        return "synthetic-analysis", "synthetic-owner", attempt
+        return [(f"synthetic-analysis-{index}", f"synthetic-owner-{index}", attempt)
+                for index, attempt in enumerate(attempts)]
     monkeypatch.setattr(coordinator, "ThreadPoolExecutor", Pool)
     monkeypatch.setattr(coordinator, "DispatchMetrics", lambda _now: metrics)
     monkeypatch.setattr(coordinator, "build_worker_check_engine", lambda _engine: None)
     monkeypatch.setattr(coordinator, "build_worker_slot_engine", lambda _engine: None)
-    monkeypatch.setattr(coordinator, "_claim_analysis", claim)
+    monkeypatch.setattr(coordinator, "_claim_analyses", claim)
     monkeypatch.setattr(runtime, "heartbeat", lambda *_args: None)
     monkeypatch.setattr("app.services.official_evaluations.recover_pending_evaluations", lambda *_args, **_kwargs: None)
     settings = SimpleNamespace(worker_role="analysis", job_lease_seconds=60, worker_poll_seconds=.01)
@@ -328,9 +384,11 @@ def test_only_successful_first_submissions_increment_start_count(client, monkeyp
             serve()
     else:
         serve()
-    assert len(submissions) == 1
+    assert len(submissions) == (1 if submission_fails else len(attempts))
+    for index, (args, _kwargs) in enumerate(submissions):
+        assert args[-3:] == (f"synthetic-analysis-{index}", f"synthetic-owner-{index}", attempts[index])
     measured = metrics.snapshot(coordinator.monotonic() + 1)["purposes"]
-    assert measured["production"]["started"] == int(attempt == 1 and not submission_fails)
+    assert measured["production"]["started"] == (0 if submission_fails else attempts.count(1))
     assert measured["test"]["started"] == 0
 
 

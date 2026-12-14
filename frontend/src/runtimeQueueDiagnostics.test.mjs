@@ -123,7 +123,7 @@ test("worker dispatch limits, short-interval starts and claim durations are disp
   assert.equal(data.freshnessSeconds, 45);
   assert.deepEqual(data.rows[0], { purpose: "test", configuredLimit: 128, observedLimitMin: 64,
     observedLimitMax: 128, startedPerMinute: 18.5, started: 12, claimAttempts: 43,
-    claimMeanMs: 25.5, claimMaxMs: 1500, sqliteLockRetries: 3 });
+    claimMeanMs: 25.5, claimMaxMs: 1500, claimPhaseMeanMs: null, sqliteLockRetries: 3 });
   const html = dispatchMarkup(source);
   for (const text of ["최근 45초 안에 보고한 워커 2개", "Test 작업 가져오기", "설정한 분석 한도", "워커가 확인한 한도", "64–128", "18.50건/분", "최근 관측 구간 12건", "가져오기 시도", "가져오기 시간", "25.5 ms", "1.5초", "SQLite 잠금 재시도", "다시 맡은 작업과 LLM 호출은 제외", "워커별 짧은 최근 관측 구간", "잠금 시간 초과도 포함"]) assert.ok(html.includes(text), text);
   assert.doesNotMatch(html, /worker|선점/);
@@ -252,4 +252,76 @@ test("a different dispatch scope is not mislabeled as all API keys and web submi
   source.queue_dispatch.scope = "selected_api_key";
   assert.equal(runtimeQueueDispatch(source), null);
   assert.doesNotMatch(render(source), /모든 API 키와 웹|runtime-dispatch-purpose/);
+});
+
+test("claim phase means are an accessible collapsed detail beside the total duration", () => {
+  const source = dispatchFixture();
+  source.queue_dispatch.purposes.test.claim_mean_ms = 1700;
+  source.queue_dispatch.purposes.test.claim_phase_mean_ms = {
+    connection: 0, ready_check: 12.5, configuration: null, assignment: 1500,
+    private_extra: "SYNTHETIC_VALUE_NOT_FOR_DISPLAY",
+  };
+  const row = runtimeQueueDispatch(source).rows[0];
+  assert.equal(row.claimMeanMs, 1700);
+  assert.deepEqual(row.claimPhaseMeanMs, { connection: 0, ready_check: 12.5, configuration: null, assignment: 1500 });
+  const html = dispatchMarkup(source);
+  assert.match(html, /<details class="runtime-dispatch-claim-phases">/);
+  assert.match(html, /<summary aria-label="Test 작업 가져오기 단계별 평균 시간">단계별 평균<\/summary>/);
+  assert.doesNotMatch(html, /<details[^>]*\bopen\b|SYNTHETIC_VALUE_NOT_FOR_DISPLAY/);
+  assert.match(html, /data-claim-phase="connection"><dt>DB 연결<\/dt><dd>0 ms<\/dd>/);
+  assert.match(html, /data-claim-phase="configuration"><dt>한도 확인\/잠금<\/dt><dd>—<\/dd>/);
+  for (const text of ["평균", "1.7초", "대기 확인", "12.5 ms", "배정과 저장", "1.5초", "최대 4건 배정", "시도 횟수와 시간은 이 DB 처리 단위 기준", "이전 시도 정리와 DB 반영/취소"]) assert.ok(html.includes(text), text);
+});
+
+test("legacy dispatch responses retain totals without inventing phase timings", () => {
+  for (const phases of [undefined, null, [], false, "invalid"]) {
+    const source = dispatchFixture();
+    source.queue_dispatch.purposes.test.claim_phase_mean_ms = phases;
+    assert.equal(runtimeQueueDispatch(source).rows[0].claimPhaseMeanMs, null);
+    const html = dispatchMarkup(source);
+    assert.match(html, /25.5 ms/);
+    assert.match(html, /1.5초/);
+    assert.doesNotMatch(html, /runtime-dispatch-claim-phases|단계별 평균|data-claim-phase/);
+  }
+});
+
+test("missing phase observations stay unknown and malformed values are never coerced", () => {
+  const keys = ["connection", "ready_check", "configuration", "assignment"];
+  for (const key of keys) {
+    for (const value of [undefined, null, false, "4", -1, Infinity, NaN, {}, []]) {
+      const source = dispatchFixture();
+      source.queue_dispatch.purposes.test.claim_phase_mean_ms = { [key]: value };
+      assert.deepEqual(runtimeQueueDispatch(source).rows[0].claimPhaseMeanMs,
+        { connection: null, ready_check: null, configuration: null, assignment: null });
+    }
+  }
+  const source = dispatchFixture();
+  source.queue_dispatch.purposes.test.claim_phase_mean_ms = { ready_check: 0 };
+  const html = dispatchMarkup(source);
+  assert.match(html, /data-claim-phase="ready_check"><dt>대기 확인<\/dt><dd>0 ms<\/dd>/);
+  for (const key of ["connection", "configuration", "assignment"]) {
+    assert.match(html, new RegExp(`data-claim-phase="${key}"><dt>[^<]+</dt><dd>—</dd>`));
+  }
+});
+
+test("missing fresh reporters never expose stale claim phase timings", () => {
+  const source = dispatchFixture();
+  source.queue_dispatch.purposes.test.claim_phase_mean_ms = { connection: 13, ready_check: 21, configuration: 34, assignment: 55 };
+  for (const reporting of [0, null]) {
+    source.queue_dispatch.workers_reporting = reporting;
+    assert.deepEqual(runtimeQueueDispatch(source).rows[0].claimPhaseMeanMs,
+      { connection: null, ready_check: null, configuration: null, assignment: null });
+    assert.doesNotMatch(dispatchMarkup(source), /13 ms|21 ms|34 ms|55 ms/);
+  }
+});
+
+test("claim phase details have per-purpose accessible names and complete English explanations", () => {
+  const source = dispatchFixture();
+  source.purpose = "all";
+  source.queue_dispatch.purposes.test.claim_phase_mean_ms = { connection: 2, ready_check: 3, configuration: 4, assignment: 5 };
+  source.queue_dispatch.purposes.production = { ...dispatchRow(), claim_phase_mean_ms: { connection: null } };
+  const html = render(source, { words: (ko, en) => en });
+  for (const text of ["Test mean claim duration by phase", "Production mean claim duration by phase", "Phase means", "DB connection", "Queue ready check", "Capacity / write lock", "Assignment / commit", "up to 4 analyses of the same purpose", "Attempt counts and durations use this transaction unit", "closing abandoned attempts", "DB commit or rollback"]) assert.ok(html.includes(text), text);
+  assert.doesNotMatch(html, /[가-힣]/);
+  assert.equal((html.match(/class="runtime-dispatch-claim-phases"/g) || []).length, 2);
 });

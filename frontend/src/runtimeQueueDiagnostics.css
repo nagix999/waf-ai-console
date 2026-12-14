@@ -16,5 +16,12 @@
 .runtime-dispatch-duration { display: grid; gap: 5px; }
 .runtime-dispatch-duration > span { display: flex; flex-wrap: wrap; align-items: baseline; gap: 4px 8px; }
 .runtime-dispatch-duration small { font-weight: 400; }
+.runtime-dispatch-claim-phases { min-width: 0; margin-top: 5px; font-size: 12px; font-weight: 400; }
+.runtime-dispatch-claim-phases > summary { padding: 4px 0; color: var(--text); cursor: pointer; line-height: 1.6; }
+.runtime-dispatch-claim-phases > summary:focus-visible { outline: 2px solid var(--accent, currentColor); outline-offset: 3px; border-radius: 3px; }
+.runtime-dispatch-claim-phases > dl { display: grid; gap: 9px; margin: 8px 0 0; padding-top: 9px; border-top: 1px solid var(--line); }
+.runtime-dispatch-claim-phases > dl > div { min-width: 0; }
+.runtime-dispatch-claim-phases dt { font-size: 11px; line-height: 1.5; }
+.runtime-dispatch-claim-phases dd { margin: 2px 0 0; font-size: 13px; font-weight: 600; line-height: 1.5; }
 @media (max-width: 680px) { .runtime-dispatch-metrics { grid-template-columns: repeat(2, minmax(0, 1fr)); } }
 @media (max-width: 400px) { .runtime-dispatch-metrics { grid-template-columns: minmax(0, 1fr); } }

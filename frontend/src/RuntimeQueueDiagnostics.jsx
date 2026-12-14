@@ -7,6 +7,8 @@ function QueueDispatch({ data, words: w }) {
   const observedLimit = row => row.observedLimitMin === null ? "—" : row.observedLimitMin === row.observedLimitMax
     ? performanceNumber(row.observedLimitMin) : `${performanceNumber(row.observedLimitMin)}–${performanceNumber(row.observedLimitMax)}`;
   const claimTime = value => value === null ? "—" : value < 1000 ? `${performanceNumber(value)} ms` : durationText(value, w);
+  const phaseLabels = [["connection", w("DB 연결", "DB connection")], ["ready_check", w("대기 확인", "Queue ready check")],
+    ["configuration", w("한도 확인/잠금", "Capacity / write lock")], ["assignment", w("배정과 저장", "Assignment / commit")]];
   const reportNote = data.workersReporting === 0
     ? w("최근 워커 보고가 없습니다. 설정 한도만 표시합니다.", "No recent worker reports. Only configured limits are shown.")
     : data.workersReporting === null
@@ -26,12 +28,18 @@ function QueueDispatch({ data, words: w }) {
         <div data-dispatch-metric="observed-limit"><dt>{w("워커가 확인한 한도", "Worker-observed limit")}</dt><dd>{observedLimit(row)}</dd><small>{w("보고한 최솟값과 최댓값", "Minimum and maximum reported")}</small></div>
         <div data-dispatch-metric="starts"><dt>{w("분당 새 분석 시작", "New analysis starts / min")}</dt><dd>{row.startedPerMinute === null ? "—" : w(`${row.startedPerMinute.toFixed(2)}건/분`, `${row.startedPerMinute.toFixed(2)} / min`)}</dd><small>{row.started === null ? w("시작 횟수 미기록", "Start count unavailable") : w(`최근 관측 구간 ${performanceNumber(row.started)}건`, `${performanceNumber(row.started)} starts in recent observation intervals`)}</small></div>
         <div data-dispatch-metric="claim-attempts"><dt>{w("가져오기 시도", "Claim attempts")}</dt><dd>{performanceNumber(row.claimAttempts)}</dd></div>
-        <div data-dispatch-metric="claim-time"><dt>{w("가져오기 시간", "Claim duration")}</dt><dd className="runtime-dispatch-duration"><span><small>{w("평균", "Mean")}</small>{claimTime(row.claimMeanMs)}</span><span><small>{w("최대", "Maximum")}</small>{claimTime(row.claimMaxMs)}</span></dd></div>
+        <div data-dispatch-metric="claim-time"><dt>{w("가져오기 시간", "Claim duration")}</dt><dd className="runtime-dispatch-duration"><span><small>{w("평균", "Mean")}</small>{claimTime(row.claimMeanMs)}</span><span><small>{w("최대", "Maximum")}</small>{claimTime(row.claimMaxMs)}</span>
+          {row.claimPhaseMeanMs && <details className="runtime-dispatch-claim-phases"><summary aria-label={w(`${row.purpose === "test" ? "Test" : "Production"} 작업 가져오기 단계별 평균 시간`, `${row.purpose === "test" ? "Test" : "Production"} mean claim duration by phase`)}>{w("단계별 평균", "Phase means")}</summary>
+            <dl>{phaseLabels.map(([key, label]) => <div key={key} data-claim-phase={key}><dt>{label}</dt><dd>{claimTime(row.claimPhaseMeanMs[key])}</dd></div>)}</dl>
+          </details>}
+        </dd></div>
         <div data-dispatch-metric="lock-retries"><dt>{w("SQLite 잠금 재시도", "SQLite lock retries")}</dt><dd>{performanceNumber(row.sqliteLockRetries)}</dd></div>
       </dl>
     </section>)}</div> : <p className="v5-context">{w("용도별 작업 가져오기 정보가 제공되지 않았습니다.", "Per-purpose claim observations are unavailable.")}</p>}
     <p className="v5-context">{w("시작은 워커가 처음 맡은 분석입니다. 다시 맡은 작업과 LLM 호출은 제외합니다. 분당 값은 워커별 짧은 최근 관측 구간을 기준으로 합니다.", "Starts count first dispatches, excluding reclaims and LLM calls. Per-minute rates use each worker's short recent observation interval.")}</p>
+    <p className="v5-context">{w("가져오기 1회에서 같은 용도의 분석을 최대 4건 배정합니다. 시도 횟수와 시간은 이 DB 처리 단위 기준입니다.", "One claim transaction can assign up to 4 analyses of the same purpose. Attempt counts and durations use this transaction unit.")}</p>
     <p className="v5-context">{w("가져오기 시간에는 대기 작업 확인 후 가져오지 못한 시도와 SQLite 잠금 시간 초과도 포함합니다. 미기록 값은 —로 표시합니다.", "Claim durations include attempts that found no assignable job after checking queued work, and SQLite lock timeouts. Unrecorded values appear as —.")}</p>
+    {data.rows.some(row => row.claimPhaseMeanMs) && <p className="v5-context">{w("한도 확인은 SQLite 쓰기 잠금 대기를 포함합니다. 배정과 저장은 작업 지정, 이전 시도 정리와 DB 반영/취소까지 포함합니다.", "Capacity checks include waiting for the SQLite write lock. Assignment includes selecting jobs, closing abandoned attempts, and DB commit or rollback.")}</p>}
   </section>;
 }
 

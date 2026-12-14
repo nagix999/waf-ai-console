@@ -18,6 +18,7 @@ export function runtimeQueueDispatch(summary, purpose = "all") {
     const minimum = reporting ? positiveCount(value.observed_limit_min) : null;
     const maximum = reporting ? positiveCount(value.observed_limit_max) : null;
     const validRange = minimum !== null && maximum !== null && minimum <= maximum;
+    const phases = record(value.claim_phase_mean_ms);
     return {
       purpose: key,
       configuredLimit: positiveCount(value.configured_limit),
@@ -28,6 +29,8 @@ export function runtimeQueueDispatch(summary, purpose = "all") {
       claimAttempts: reporting ? count(value.claim_attempts) : null,
       claimMeanMs: reporting ? number(value.claim_mean_ms) : null,
       claimMaxMs: reporting ? number(value.claim_max_ms) : null,
+      claimPhaseMeanMs: phases ? Object.fromEntries(["connection", "ready_check", "configuration", "assignment"]
+        .map(phase => [phase, reporting ? number(phases[phase]) : null])) : null,
       sqliteLockRetries: reporting ? count(value.sqlite_lock_retries) : null,
     };
   });

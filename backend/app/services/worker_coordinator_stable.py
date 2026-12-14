@@ -13,30 +13,27 @@ from .parser_job_dispatch import pending_parser_job, run_parser_job
 from .worker_concurrency_v245 import run_model_test
 from .worker_db_checks import build_worker_check_engine, build_worker_slot_engine, worker_db_check_scope
 from .worker_dispatch_metrics import DispatchMetrics
+from .worker_queue_claims import CLAIM_BATCH_SIZE, claim_batch
 from .worker_stability import is_sqlite_lock_error, run_analysis
 
 logger = logging.getLogger("waf-worker")
 
 
-def _claim_analysis(sessions, worker_id, lease_seconds, purpose, metrics):
-    from .. import worker
-
+def _claim_analyses(sessions, worker_id, lease_seconds, purpose, metrics, limit):
     observed = {}
+    phases = {}
     started = monotonic()
     sqlite_locked = False
     try:
         with sessions() as db:
             db.info[QUEUE_LIMIT_OBSERVATION] = observed
-            analysis = worker.claim_next(db, f"{worker_id}:{uuid.uuid4()}", lease_seconds,
-                                         purpose=purpose, enforce_limits=True)
-            if analysis is not None:
-                return analysis.id, analysis.lease_owner, analysis.attempt_count
+            return claim_batch(db, worker_id, lease_seconds, purpose=purpose, limit=limit, timings=phases)
     except OperationalError as exc:
         sqlite_locked = is_sqlite_lock_error(exc)
         raise
     finally:
         metrics.claim(purpose, (monotonic() - started) * 1000,
-                      observed_limit=observed.get(purpose), sqlite_locked=sqlite_locked)
+                      observed_limit=observed.get(purpose), sqlite_locked=sqlite_locked, phases=phases)
 
 
 def serve(session_factory, crypto, settings, worker_id, *, stop=None, install_signals=True,
@@ -112,8 +109,11 @@ def serve(session_factory, crypto, settings, worker_id, *, stop=None, install_si
                         for purpose in (("production", "test") if turn % 2 == 0 else ("test", "production")):
                             if stop.is_set() or len(jobs) >= capacity:
                                 break
-                            args = _claim_analysis(queue_sessions, worker_id, settings.job_lease_seconds, purpose, dispatch)
-                            if args:
+                            limit = min(CLAIM_BATCH_SIZE, capacity - len(jobs))
+                            claims = _claim_analyses(queue_sessions, worker_id, settings.job_lease_seconds,
+                                                    purpose, dispatch, limit)
+                            # Once the transaction commits, submit the entire group and drain it on shutdown.
+                            for args in claims:
                                 jobs.add(pool.submit(run_job, run_analysis, session_factory, crypto, settings,
                                                      *args, **lease_options))
                                 if args[2] == 1:

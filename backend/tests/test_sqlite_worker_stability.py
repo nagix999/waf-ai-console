@@ -100,7 +100,7 @@ def writer_lock(runtime):
 
 
 def observe_busy_claim(monkeypatch, stop):
-    original = worker.claim_next
+    original = coordinator.claim_batch
     failures = []
 
     def claim(*args, **kwargs):
@@ -111,7 +111,7 @@ def observe_busy_claim(monkeypatch, stop):
             stop.busy_observed.set()
             raise
 
-    monkeypatch.setattr(worker, "claim_next", claim)
+    monkeypatch.setattr(coordinator, "claim_batch", claim)
     return failures
 
 
@@ -333,7 +333,7 @@ def test_non_retryable_database_errors_propagate_without_resubmission(
         def wait(self, timeout=None):
             pytest.fail("non-contention database error was retried")
 
-    monkeypatch.setattr(worker, "claim_next", fail_claim)
+    monkeypatch.setattr(coordinator, "claim_batch", fail_claim)
     with pytest.raises(OperationalError) as raised:
         coordinator.serve(runtime.sessions, runtime.crypto, runtime.settings,
                           "synthetic-worker", stop=NoRetry(), install_signals=False)
