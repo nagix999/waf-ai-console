@@ -42,6 +42,8 @@ class ServerConcurrency(BaseModel):
     model_config = ConfigDict(extra="forbid", strict=True)
     server_key: str = Field(min_length=1, max_length=255)
     max_calls: int = Field(ge=1, le=MAX_SERVER_CALLS)
+    production_reserved: int = Field(default=0, ge=0, le=MAX_SERVER_CALLS - 1,
+        description="운영 전용으로 남길 호출 수. 생략하면 기존 값을 유지하고 신규 서버의 기본값은 0입니다. 전체 호출 상한보다 작아야 합니다.")
 
 
 class ConcurrencyUpdate(BaseModel):
@@ -76,15 +78,31 @@ def set_concurrency(payload: ConcurrencyUpdate, db: Db, admin: Admin, response: 
         raise HTTPException(409, "concurrency_configuration_changed")
     if {item.server_key for item in payload.servers} != {item["server_key"] for item in current["servers"]}:
         raise HTTPException(422, "concurrency_server_list_changed")
+    reservations = dict(config.production_reservations)
+    effective_servers = []
+    for item in payload.servers:
+        reserved = (item.production_reserved if "production_reserved" in item.model_fields_set
+                    else reservations.get(item.server_key, 0))
+        # Validate the effective value even when a legacy client omits the new
+        # setting while lowering max_calls. Never silently erase a reservation.
+        if type(reserved) is not int or not 0 <= reserved < item.max_calls:
+            raise HTTPException(422, "concurrency_production_reservation_invalid")
+        effective_servers.append({"server_key": item.server_key, "max_calls": item.max_calls,
+                                  "production_reserved": reserved})
+        if "production_reserved" in item.model_fields_set:
+            reservations[item.server_key] = reserved
     config.production, config.test = payload.production, payload.test
     # Preserve limits for temporarily absent endpoints; never silently reset.
     config.server_limits = {**config.server_limits, **{item.server_key: item.max_calls for item in payload.servers}}
+    config.production_reservations = reservations
     config.revision += 1
     from ..services.change_events import record_change
     record_change(db, category="runtime", actor=admin.username or "admin", action="update_concurrency",
         resource_type="concurrency_configuration", resource_id=str(config.revision),
-        before={"production": current["production"], "test": current["test"]},
-        after={"production": payload.production, "test": payload.test, "servers": [s.model_dump() for s in payload.servers]})
+        before={"production": current["production"], "test": current["test"], "servers": [
+            {"server_key": server["server_key"], "max_calls": server["max_calls"],
+             "production_reserved": server["production_reserved"]} for server in current["servers"]]},
+        after={"production": payload.production, "test": payload.test, "servers": effective_servers})
     db.add(AccessAudit(actor_kind=admin.kind, actor_id=admin.username or "admin",
                       action="update_concurrency_configuration", resource_type="concurrency_configuration",
                       resource_id=str(config.revision)))

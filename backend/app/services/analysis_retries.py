@@ -22,6 +22,7 @@ from .vllm_profiles import (TargetNotAllowedError, assignment_block_reason, norm
 from .evidence_editor import EditorSnapshot
 from .parser_versions import copy_parser_snapshot, parser_metadata, read_parser_snapshot
 from .signature_explanations import copy_snapshot as copy_explanations, read_snapshot as read_explanations, metadata as explanation_metadata
+from .worker_db_checks import worker_check_engine
 
 
 class RetryError(ValueError):
@@ -169,7 +170,7 @@ def check_profile(db, snapshot, *, role="primary") -> VLLMProfile:
 def execution_request_check(engine, snapshot):
     def check():
         # Fresh short transaction on EVERY transport/repair/Verifier call.
-        with Session(engine) as db:
+        with Session(worker_check_engine(engine)) as db:
             check_profile(db, snapshot)
             check_profile(db, snapshot, role="verifier")
     return check

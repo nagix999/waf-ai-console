@@ -20,7 +20,7 @@ test("incomplete output, refusal and timeout have distinct actionable messages",
     assert.match(modelValidationError(`${provider}_http_429`), /호출 한도/);
     assert.match(modelValidationError(`${provider}_http_503`), /HTTP 상태/);
   }
-  assert.match(modelValidationError("concurrency_limit_below_test"), /서버 상한/);
+  assert.match(modelValidationError("concurrency_limit_below_test"), /운영 예약을 제외한 호출 수/);
   assert.match(modelValidationError("json_schema_validation_failed"), /JSON 형식/);
   for (const code of [null, undefined, {}, "toString", "__proto__", "synthetic-secret-error"]) {
     assert.equal(modelValidationError(code), "검증을 완료하지 못했습니다. 확인 내용과 검증 기술정보를 확인하세요.");

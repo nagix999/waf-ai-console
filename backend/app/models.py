@@ -83,6 +83,7 @@ class Analysis(Base):
         Index("uq_analysis_source_event_original", "source_system", "event_id", unique=True,
               sqlite_where=text("retry_of_analysis_id IS NULL"), postgresql_where=text("retry_of_analysis_id IS NULL")),
         Index("ix_analyses_status_created", "status", "created_at"),
+        Index("ix_analyses_status_completed", "status", "completed_at"),
         Index("ix_analyses_purpose_created", "analysis_purpose", "created_at"),
         Index("ix_analyses_severity_created", "severity", "created_at"),
         Index("ix_analyses_category_created", "threat_category", "created_at"),
@@ -474,6 +475,8 @@ class ConcurrencyConfiguration(Base):
     production: Mapped[int] = mapped_column(Integer, default=1, nullable=False)
     test: Mapped[int] = mapped_column(Integer, default=1, nullable=False)
     server_limits: Mapped[dict[str, int]] = mapped_column(JSON, default=dict, nullable=False)
+    production_reservations: Mapped[dict[str, int]] = mapped_column(
+        JSON, default=dict, server_default=text("'{}'"), nullable=False)
 
 
 class LLMCallSlot(Base):
@@ -483,6 +486,7 @@ class LLMCallSlot(Base):
     id: Mapped[str] = mapped_column(String(36), primary_key=True)
     server_key: Mapped[str] = mapped_column(String(255), nullable=False)
     expires_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), nullable=False)
+    is_production: Mapped[bool] = mapped_column(Boolean, default=False, server_default=text("false"), nullable=False)
 
 
 class VLLMTestRun(Base):

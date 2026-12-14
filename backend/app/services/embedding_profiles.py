@@ -8,15 +8,18 @@ from urllib.parse import urlsplit
 
 from pydantic import SecretStr
 from sqlalchemy import select
+from sqlalchemy.orm import Session
 
 from ..evidence_embedding_profile_schemas import EmbeddingProfileListResponse, EmbeddingProfileResponse
 from ..models import AccessAudit, EvidenceEmbeddingProfile, InternalEgressTarget, TestConfigurationDefaults, utcnow
 from . import bge_embedding_client as transport
 from .change_events import metadata, record_change
+from .concurrency import call_slot
 from .internal_egress import lock_egress_mutation
 
 
 _PROBE_TEXTS = ("테스트 문장입니다.", "This is a synthetic embedding check.")
+ADMIN_EMBEDDING_SLOT_WAIT_SECONDS = 2
 _AUDIT_FIELDS = ("name", "model_name", "threshold", "is_active", "revision", "verification_status")
 _PROBE_ERRORS = transport.EMBEDDING_PROVIDER_ERROR_CODES | {
     "embedding_timeout", "embedding_response_invalid", "embedding_response_model_mismatch",
@@ -216,9 +219,24 @@ async def verify_profile(db, crypto, identifier, revision, actor):
     spec, fingerprint = _bound_connection(db, row, crypto)
     _audit(db, actor, "request_evidence_embedding_verification", identifier)
     db.commit()
+    engine = db.get_bind()
+
+    def check_connection():
+        with Session(engine) as check_db:
+            _, live_fingerprint = _bound_connection(check_db, _profile(check_db, identifier, revision), crypto)
+            if live_fingerprint != fingerprint:
+                raise EmbeddingProfileError("embedding_profile_changed")
+
     error = None
     try:
-        _check_probe_vectors(await transport.embed_texts(spec, list(_PROBE_TEXTS)))
+        async with call_slot(engine, spec, check_connection,
+                             timeout_seconds=transport.EMBEDDING_TIMEOUT_SECONDS + 2,
+                             wait_timeout_seconds=ADMIN_EMBEDDING_SLOT_WAIT_SECONDS):
+            _check_probe_vectors(await transport.embed_texts(spec, list(_PROBE_TEXTS)))
+    except TimeoutError:
+        raise EmbeddingProfileError("embedding_profile_busy") from None
+    except EmbeddingProfileError:
+        raise
     except transport.EmbeddingConnectionError as exc:
         error = exc.code if exc.code in _PROBE_ERRORS else "embedding_call_failed"
     except OverflowError:

@@ -9,7 +9,7 @@ import pytest
 from app import worker, worker_v244
 from app.agent import evidence_pipeline_v243, evidence_pipeline_v244, legacy_prompts_v243, legacy_prompts_v244, prompts
 from app.models import AgentRun, Analysis
-from app.services import worker_coordinator_v244, worker_runtime_v243, worker_runtime_v244
+from app.services import worker_coordinator_stable, worker_coordinator_v244, worker_runtime_v243, worker_runtime_v244
 from app.services.parser_engine import BODY_AWARE_HTTP_ENGINE
 from app.services.prompt_snapshots import PromptSnapshotError
 from test_agent_openai import completion, install_http
@@ -59,7 +59,8 @@ def test_compact_multipart_manifest_preserves_previous_files_and_shared_instruct
 
 
 @pytest.mark.usefixtures("registered_vllm_target")
-def test_named_test_keeps_multipart_context_internal_and_public_quotes_exact(client, candidate, event_payload, monkeypatch):
+@pytest.mark.parametrize("coordinator", [worker_coordinator_v244, worker_coordinator_stable], ids=["archived", "stable"])
+def test_named_test_keeps_multipart_context_internal_and_public_quotes_exact(client, candidate, event_payload, monkeypatch, coordinator):
     monkeypatch.setattr(prompts, "TEST_CANDIDATE_RULES", legacy_prompts_v244)
     separator = "#015#12"
     raw = multipart_request(note_parts(separator), separator)
@@ -104,7 +105,7 @@ def test_named_test_keeps_multipart_context_internal_and_public_quotes_exact(cli
         analysis = worker.claim_next(db, "synthetic-v244", 60, purpose="test")
         assert analysis.id == identifier
         owner, attempt = analysis.lease_owner, analysis.attempt_count
-    worker_coordinator_v244.run_analysis(app.session_factory, app.crypto, app.settings, identifier, owner, attempt)
+    coordinator.run_analysis(app.session_factory, app.crypto, app.settings, identifier, owner, attempt)
 
     assert len(requests) == 2 and documents[0] == documents[1]
     expected_instructions = legacy_prompts_v243.build_role_instructions("CANDIDATE-INSTRUCTIONS-FIXTURE")

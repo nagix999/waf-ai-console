@@ -10,6 +10,7 @@ from sqlalchemy import select
 from app.agent.legacy_prompts_v242 import FIXED_RULES_VERSION, PROMPT_VERSION
 from app.models import AccessAudit, AgentRun, AgentStep, Analysis, EvidenceEmbeddingProfile, utcnow
 from app.services import bge_embedding_client
+from app.services.concurrency import lock_configuration, release, try_reserve
 from test_core_evidence_meaning_groups import two_role_same_excerpt
 from test_validation_data import key, login
 
@@ -128,6 +129,39 @@ def test_comparison_routes_hide_production_and_reject_service_keys(
         assert denied.status_code == 404 and denied.json() == {"detail": "analysis_not_found"}
     assert embedding_mock[0] == []
     assert comparison_path("{analysis_id}") not in client.get("/openapi.json").json()["paths"]
+
+
+def test_embedding_probe_and_manual_comparison_respect_reserved_slots(
+        client, completed_test, embedding_mock, registered_vllm_target, monkeypatch):
+    from app.api import evidence_embedding_comparison as comparison_api
+    from app.services import embedding_profiles
+
+    login(client)
+    profile = register_active_profile(client)
+    requests, _ = embedding_mock
+    requests.clear()
+    server = "10.0.0.10:8000"
+    with client.app.state.session_factory() as db:
+        config = lock_configuration(db)
+        config.server_limits = {server: 2}
+        config.production_reservations = {server: 1}
+        db.commit()
+        engine = db.get_bind()
+    token = try_reserve(engine, server, 30)
+    assert token
+    monkeypatch.setattr(embedding_profiles, "ADMIN_EMBEDDING_SLOT_WAIT_SECONDS", 0.01)
+    monkeypatch.setattr(comparison_api, "ADMIN_EMBEDDING_SLOT_WAIT_SECONDS", 0.01)
+    try:
+        probe = profile_action(client, profile, "verify")
+        assert probe.status_code == 409 and probe.json() == {"detail": "embedding_profile_busy"}
+        compare = client.post(comparison_path(completed_test[0]))
+        assert compare.status_code == 409 and compare.json() == {"detail": "embedding_comparison_busy"}
+        assert requests == []
+        with client.app.state.session_factory() as db:
+            saved = db.get(EvidenceEmbeddingProfile, profile["id"])
+            assert saved.verification_status == "verified" and saved.is_active
+    finally:
+        release(engine, token)
 
 
 @pytest.mark.parametrize("legacy", [False, True], ids=["current", "legacy-v3"])

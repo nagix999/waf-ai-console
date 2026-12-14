@@ -1,0 +1,4 @@
+.runtime-queue-diagnostics .runtime-queue-metrics { flex-wrap: wrap; }
+.runtime-queue-diagnostics .runtime-queue-metrics > div { flex: 1 1 150px; }
+.runtime-queue-diagnostics .runtime-queue-metrics dd { white-space: normal; overflow-wrap: anywhere; font-variant-numeric: tabular-nums; }
+.runtime-queue-diagnostics > .v5-context { margin: 12px 0 0; }

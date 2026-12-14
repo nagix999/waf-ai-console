@@ -386,12 +386,19 @@ def test_actual_moduagent_and_connection_checks_share_server_cap(runtime, monkey
     assert peak == 3 and active == 0 and calls == 13
 
 
-def test_full_profile_check_cannot_silently_ignore_server_limit(runtime, monkeypatch):
+@pytest.mark.parametrize("reserved", [0, 1])
+def test_full_profile_check_cannot_silently_ignore_server_limit(runtime, monkeypatch, reserved):
     from app.services.vllm_test_runner import run_vllm_test
     from test_agent_openai import install_http
     from test_provider_test_runner import SyntheticCrypto, profile_for, successful_handler
     profile = profile_for("vllm"); profile.base_url = "http://10.0.0.10:8000/v1"
     profile.test_concurrency = 2
+    if reserved:
+        with runtime[2]() as db:
+            config = lock_configuration(db)
+            config.server_limits = {server_key(profile): 2}
+            config.production_reservations = {server_key(profile): reserved}
+            db.commit()
     requests, _ = install_http(monkeypatch, successful_handler(profile))
     result = asyncio.run(run_vllm_test(profile, SyntheticCrypto(), "full", egress_check=lambda: None, concurrency_engine=runtime[1]))
     assert not result.passed and result.error_code == "concurrency_limit_below_test"

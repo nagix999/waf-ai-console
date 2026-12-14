@@ -1,11 +1,58 @@
 """Telemetry only: never decrypt or select WAF content or agent input/output."""
 from datetime import UTC, timedelta
 from math import ceil
-from sqlalchemy import func, select, text
+from sqlalchemy import case, func, select, text
 from ..models import Analysis, ChangeEvent, ServiceApiKey, WorkerHeartbeat, utcnow
 from .analysis import AnalysisIngestError
 from .production_configurations import current_configuration
 from .performance_timings import completed_timing_summary
+
+
+THROUGHPUT_WINDOW_SECONDS = 300
+
+
+def _queue_observation(db, scope, now):
+    """Current scoped DB state, not live threads or GPU requests.
+
+    All admission dates are included, just like the legacy queue counts. Keep
+    these observations in one grouped query and never hydrate analysis rows.
+    """
+    rows = db.execute(select(
+        Analysis.status,
+        func.count().label("cases"),
+        func.min(Analysis.created_at).label("oldest_created_at"),
+        func.sum(case((Analysis.lease_expires_at > now, 1), else_=0)).label("valid_lease"),
+        func.sum(case((Analysis.lease_expires_at <= now, 1), else_=0)).label("expired_lease"),
+        func.sum(case((Analysis.lease_expires_at.is_(None), 1), else_=0)).label("unrecorded_lease"),
+    ).where(*scope, Analysis.status.in_(("pending", "processing"))).group_by(Analysis.status)).mappings()
+    states = {row["status"]: row for row in rows}
+    pending, processing = states.get("pending", {}), states.get("processing", {})
+    oldest = pending.get("oldest_created_at")
+    if oldest is not None and oldest.tzinfo is None:
+        oldest = oldest.replace(tzinfo=UTC)
+    return {
+        "basis": "current_scope_all_admission_dates", "observed_at": now,
+        "pending": pending.get("cases", 0), "processing": processing.get("cases", 0),
+        "oldest_pending_at": oldest,
+        "oldest_pending_age_ms": max(0, int((now - oldest).total_seconds() * 1000)) if oldest is not None else None,
+        "processing_valid_lease": processing.get("valid_lease", 0),
+        "processing_expired_lease": processing.get("expired_lease", 0),
+        "processing_unrecorded_lease": processing.get("unrecorded_lease", 0),
+    }
+
+
+def _completion_throughput(db, scope, now):
+    """Technical analysis completions in (from, to], not result-ready or quality.
+
+    Do not restrict created_at: a long-queued analysis completed now belongs in
+    this fixed window. The status/completed_at index bounds this history read.
+    """
+    start = now - timedelta(seconds=THROUGHPUT_WINDOW_SECONDS)
+    completed = db.scalar(select(func.count()).select_from(Analysis).where(
+        *scope, Analysis.status == "completed", Analysis.completed_at > start, Analysis.completed_at <= now))
+    return {"basis": "analysis_completed_at", "window_seconds": THROUGHPUT_WINDOW_SECONDS,
+        "from": start, "to": now, "completed": completed,
+        "per_minute": completed * 60 / THROUGHPUT_WINDOW_SECONDS}
 
 
 def heartbeat(session_factory, worker_id, kind):
@@ -32,7 +79,8 @@ def status_document(db, crypto, settings, window, purpose="all", service_api_key
         scope.append(Analysis.service_api_key_id == key.id)
     condition = (*scope, Analysis.created_at >= start, Analysis.created_at <= now)
     counts = dict(db.execute(select(Analysis.status, func.count()).where(*condition).group_by(Analysis.status)).all())
-    queue = dict(db.execute(select(Analysis.status, func.count()).where(*scope, Analysis.status.in_(["pending", "processing"])).group_by(Analysis.status)).all())
+    queue_observation = _queue_observation(db, scope, now)
+    completion_throughput = _completion_throughput(db, scope, now)
     # Only timestamps/status/counters are selected, never result_json or raw input.
     rows = db.execute(select(Analysis.created_at, Analysis.completed_at, Analysis.status, Analysis.attempt_count)
         .where(*condition)).all()
@@ -68,7 +116,8 @@ def status_document(db, crypto, settings, window, purpose="all", service_api_key
             "runtime_performance_cases").prefix_with("MATERIALIZED", dialect="sqlite")
     performance = completed_timing_summary(db, cases)
     return {"window": window, "purpose": purpose, "service_api_key_id": service_api_key_id, "updated_at": now, "production_configuration": current_configuration(db, crypto, settings),
-        "health": health, "queue": {k: queue.get(k, 0) for k in ("pending", "processing")},
+        "health": health, "queue": {k: queue_observation[k] for k in ("pending", "processing")},
+        "queue_observation": queue_observation, "completion_throughput": completion_throughput,
         "outcome_summary": {k: counts.get(k, 0) for k in ("completed", "failed", "pending", "processing", "canceled")},
         "request_volume_series": buckets, "request_count": len(rows), "retry_count": retries,
         "retry_basis": "queue_claim_attempts", "failure_types": [{"code": c, "count": n} for c, n in failures],

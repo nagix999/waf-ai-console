@@ -9,6 +9,7 @@ from ..schemas import AnalysisInput
 from .analysis import AnalysisIngestError
 from .input_schemas import pin_schema, validate_event
 from .manual_references import audit, latest_reference, utc_datetime
+from .pipeline_artifacts import pipeline_artifact_scope
 from .test_runs import MAX_TEST_ITEMS, add_run_items, create_run_record, write_lock
 
 
@@ -274,6 +275,7 @@ def require_internal_profiles(db, crypto, run):
             raise AnalysisIngestError("dataset_internal_models_required", 409)
 
 
+@pipeline_artifact_scope()
 def execute_dataset(db, crypto, settings, identifier, payload, actor):
     write_lock(db)
     # Check a replay before the latest revision: a retry of an accepted request

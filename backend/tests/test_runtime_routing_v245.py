@@ -8,7 +8,7 @@ import pytest
 from app import worker, worker_entrypoint_embeddings
 from app.agent import evidence_pipeline_v244, evidence_pipeline_v245, prompts
 from app.models import Analysis
-from app.services import worker_coordinator_v245
+from app.services import worker_coordinator_stable
 from app.services.parser_engine import BODY_AWARE_HTTP_ENGINE
 from test_agent_openai import completion, install_http
 from test_candidate_configurations import candidate, direct
@@ -22,7 +22,7 @@ def test_current_candidate_keeps_the_exact_previous_pipeline():
     assert previous["sha256"] == "6614d973bc89e2733f7696ab6ea3d02dcbc8bb2318998085c66995f58db4b393"
     assert evidence_pipeline_v245.pipeline_for_rules("waf-system-v2.44") == previous
     assert evidence_pipeline_v245.pipeline_artifact()["input_version"] == "agent-input-v10"
-    assert worker_entrypoint_embeddings.serve_analyses is worker_coordinator_v245.serve
+    assert worker_entrypoint_embeddings.serve_analyses is worker_coordinator_stable.serve
     assert prompts.TEST_CANDIDATE_RULES.FIXED_RULES_VERSION == "waf-system-v2.45"
 
 
@@ -70,7 +70,7 @@ def test_named_test_returns_a_complete_long_source_in_api_v3(client, candidate, 
         row = worker.claim_next(db, "synthetic-v245", 60, purpose="test")
         assert row.id == identifier
         owner, attempt = row.lease_owner, row.attempt_count
-    worker_coordinator_v245.run_analysis(app.session_factory, app.crypto, app.settings, identifier, owner, attempt)
+    worker_coordinator_stable.run_analysis(app.session_factory, app.crypto, app.settings, identifier, owner, attempt)
     with app.session_factory() as db:
         row = db.get(Analysis, identifier)
         assert row.status == "completed", row.error_code

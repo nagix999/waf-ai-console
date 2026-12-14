@@ -15,6 +15,7 @@ from .analysis import AnalysisIngestError
 from .evaluation import evaluation_relation, latest_labels, metadata_from_row, summarize_evaluations
 from .internal_egress import allowed_targets_from_db
 from .initial_assessment import split_admission
+from .pipeline_artifacts import pipeline_artifact_scope
 from .prompt_snapshots import SIGNATURE_SNAPSHOT_RULES, load_analysis_prompt, pin_analysis_prompt
 from .input_schemas import InputSchemaError, get_schema_version, pin_schema
 from .parser_versions import ParserVersionError, copy_parser_snapshot, pin_parser
@@ -22,6 +23,7 @@ from .upload_expected_labels import enqueue_test_upload_row
 from .uploads import UploadFormatError, extract_test_upload_row, normalize_upload_row
 from .vllm_profiles import assignment_block_reason, normalize_and_validate_profile_url, profile_fingerprint, validate_profile_provider_settings
 from .vllm_profiles import TargetNotAllowedError
+from .worker_db_checks import worker_check_engine
 
 METADATA_FIELDS = {"difficulty": 80, "test_category": 120, "case_name": 240}
 MAX_TEST_ITEMS = 5000
@@ -262,6 +264,7 @@ def add_run_items(db, crypto, settings, run, rows, *, ai_visible=None, source_re
         db.flush()
 
 
+@pipeline_artifact_scope()
 def enqueue_named_run(db, crypto, settings, *, name, idempotency_key, rows, kind, actor,
                       filename=None, content_hash=None, candidate_configuration=None, source_analysis_id=None):
     try:
@@ -564,7 +567,7 @@ def attach_test_run_ids(db, rows):
 
 def named_test_request_check(engine, run_id):
     def check():
-        with Session(engine) as latest:
+        with Session(worker_check_engine(engine)) as latest:
             run = latest.get(TestRun, run_id)
             if run and run.stopped_at is not None:
                 raise TargetNotAllowedError("test_run_stopped")
@@ -592,7 +595,7 @@ def named_test_request_check(engine, run_id):
 def selected_test_request_check(engine, profile_id, selected_fingerprint):
     """Keep a legacy in-flight test on its selected, still-approved configuration."""
     def check():
-        with Session(engine) as latest:
+        with Session(worker_check_engine(engine)) as latest:
             profile = latest.get(VLLMProfile, profile_id)
             if profile is None or profile.status == "disabled" or profile_fingerprint(profile) != selected_fingerprint:
                 raise TargetNotAllowedError("test_run_profile_changed")

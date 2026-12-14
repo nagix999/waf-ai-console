@@ -13,7 +13,7 @@ export function modelValidationError(code) {
     invalid_response: "모델 응답이 비어 있거나 응답 형식이 올바르지 않습니다. 서버의 응답 형식 설정을 확인하세요.",
     timeout: "제한 시간 안에 응답을 받지 못했습니다. 서버 부하와 프로필의 제한 시간을 확인하세요.",
     connection_failed: "모델 서버에 연결하지 못했습니다. 서버 상태와 등록된 주소·포트를 확인하세요.",
-    concurrency_limit_below_test: "Agent 설정 → 동시 처리의 서버 상한이 검증 요청 수보다 작습니다. 서버 상한 또는 프로필의 검증 동시 요청 수를 조정한 뒤 다시 실행하세요.",
+    concurrency_limit_below_test: "운영 예약을 제외한 호출 수가 검증 요청 수보다 적습니다. 운영 → 실행 상태에서 서버의 최대 호출 수와 예약 수를 확인하거나, 프로필의 검증 동시 요청 수를 줄이세요.",
     json_schema_validation_failed: "응답이 지정한 JSON 형식이나 값과 다릅니다. 모델 서버의 구조화 출력 지원을 확인하세요.",
     waf_schema_validation_failed: "응답이 WAF 판정 형식이나 필수 조건을 충족하지 못했습니다.",
     system_role_not_applied: "응답에서 검증용 지침이 적용된 것을 확인하지 못했습니다. 서버의 채팅 템플릿을 확인하세요.",

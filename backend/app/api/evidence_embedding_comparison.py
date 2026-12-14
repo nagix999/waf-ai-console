@@ -9,15 +9,18 @@ from fastapi import APIRouter, Depends, HTTPException, Request, Response
 from pydantic import BaseModel, ConfigDict, Field
 from sqlalchemy import func, select
 from sqlalchemy.exc import SQLAlchemyError
-from sqlalchemy.orm import load_only
+from sqlalchemy.orm import Session, load_only
 
 from .analyses import DbSession, record_access
 from ..agent.evidence_relations import VERSION as LEGACY_RELATIONS_VERSION
 from ..agent.evidence_relations_v238 import VERSION as RELATIONS_VERSION
 from ..models import AgentRun, AgentStep, Analysis, utcnow
 from ..security import Principal, require_scope
-from ..services.bge_embedding_client import EMBEDDING_PROVIDER_ERROR_CODES, EmbeddingConnectionError, embed_texts
-from ..services.embedding_profiles import resolve_active_embedding_profile
+from ..services.bge_embedding_client import (
+    EMBEDDING_PROVIDER_ERROR_CODES, EMBEDDING_TIMEOUT_SECONDS, EmbeddingConnectionError, embed_texts,
+)
+from ..services.concurrency import call_slot
+from ..services.embedding_profiles import ADMIN_EMBEDDING_SLOT_WAIT_SECONDS, resolve_active_embedding_profile
 from ..services.evidence_display_access import read_evidence_relations
 from ..services.evidence_display_plan_v3 import source_hash
 from ..services.evidence_embedding_comparison import (
@@ -36,6 +39,8 @@ _ERRORS = {
     "embedding_not_configured": (409, "embedding_not_configured"),
     "embedding_profile_not_verified": (409, "embedding_not_configured"),
     "embedding_target_not_allowed": (409, "embedding_target_not_allowed"),
+    "embedding_profile_changed": (409, "embedding_profile_changed"),
+    "embedding_comparison_busy": (409, "embedding_comparison_busy"),
     "embedding_timeout": (504, "embedding_connection_timeout"),
     **dict.fromkeys(EMBEDDING_PROVIDER_ERROR_CODES, (502, "embedding_provider_rejected")),
     "embedding_response_invalid": (502, "embedding_response_invalid"),
@@ -197,12 +202,23 @@ async def run_embedding_comparison(analysis_id: str, request: Request, response:
         _, comparison_relations, digest = _binding(db, crypto, analysis)
         result = analysis.result_json
         connection = resolve_active_embedding_profile(db, crypto)
+        engine = db.get_bind()
         # Release the DB connection before contacting the model.
         db.close()
 
+        def check_connection():
+            with Session(engine) as check_db:
+                if resolve_active_embedding_profile(check_db, crypto) != connection:
+                    raise EmbeddingConnectionError("embedding_profile_changed")
+
         async def embed(texts):
             try:
-                return await embed_texts(connection, texts)
+                async with call_slot(engine, connection, check_connection,
+                                     timeout_seconds=EMBEDDING_TIMEOUT_SECONDS + 2,
+                                     wait_timeout_seconds=ADMIN_EMBEDDING_SLOT_WAIT_SECONDS):
+                    return await embed_texts(connection, texts)
+            except TimeoutError:
+                raise EvidenceEmbeddingComparisonError("embedding_comparison_busy") from None
             except EmbeddingConnectionError as exc:
                 raise EvidenceEmbeddingComparisonError(exc.code) from None
 

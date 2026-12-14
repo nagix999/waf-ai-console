@@ -77,6 +77,7 @@ const errorMessages = {
     embedding_upstream_unavailable: ["임베딩 서버에서 오류가 발생했습니다. 모델이 실행 중인지 확인하세요.", "The embedding server returned an error. Check that the model is running."],
     embedding_upstream_redirect: ["임베딩 서버가 다른 주소로 이동시키려 했습니다. 등록한 주소에서 /v1/embeddings를 직접 처리하는지 확인하세요.", "The embedding server returned a redirect. Check that the registered address serves /v1/embeddings directly."],
     embedding_comparison_busy: ["다른 임베딩 작업이 진행 중입니다. 잠시 후 다시 시도하세요.", "Another embedding request is in progress. Try again shortly."],
+    embedding_profile_busy: ["임베딩 서버에 빈 호출 자리가 없습니다. 잠시 후 다시 시도하세요.", "The embedding server has no available call slots. Try again shortly."],
     authentication_required: ["로그인 세션을 확인할 수 없습니다. 다시 로그인한 뒤 시도하세요.", "Your login session could not be verified. Sign in and try again."],
     "scope_required:admin": ["임베딩 프로필을 관리하려면 관리자 권한이 필요합니다.", "Administrator access is required to manage embedding profiles."],
     csrf_origin_required: ["요청 출처를 확인할 수 없습니다. 평소 사용하는 콘솔 주소에서 다시 시도하세요.", "The request origin could not be verified. Retry from your usual console address."],

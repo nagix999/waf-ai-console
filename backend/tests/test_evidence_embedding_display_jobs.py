@@ -2,12 +2,15 @@
 
 import json
 import math
+from threading import Event
 
 import pytest
 
 from app.models import Analysis, EvidenceDisplayJob, InternalEgressTarget
 from app.services import bge_embedding_client, evidence_embedding_display_jobs as jobs
+from app.services.concurrency import lock_configuration, release, try_reserve
 from app.services.core_result_response import build_response_result
+from app.services.evidence_display_worker_embeddings import _run_display_job
 from test_evidence_embedding_comparison_api import (
     embedding_mock, profile_action, register_profile, save_completed_analysis,
 )
@@ -37,6 +40,30 @@ def process(client, job_id):
     with client.app.state.session_factory() as db:
         assert jobs.claim_next(db, owner) == job_id
     jobs.process_job(client.app.state.session_factory, client.app.state.crypto, job_id, owner)
+
+
+def test_automatic_production_display_uses_reserved_capacity_with_test_slot_full(
+        client, event_payload, registered_vllm_target, embedding_mock):
+    analysis_id, job_id, _ = queue(client, event_payload)
+    sessions, crypto = client.app.state.session_factory, client.app.state.crypto
+    server, owner = "10.0.0.10:8000", "synthetic-production-display"
+    with sessions() as db:
+        config = lock_configuration(db)
+        config.server_limits = {server: 2}
+        config.production_reservations = {server: 1}
+        db.get(Analysis, analysis_id).analysis_purpose = "production"
+        db.commit()
+        assert jobs.claim_next(db, owner) == job_id
+        engine = db.get_bind()
+    token = try_reserve(engine, server, 120)
+    assert token and try_reserve(engine, server, 120) is None
+    try:
+        _run_display_job(sessions, crypto, job_id, owner, stop=Event())
+        with sessions() as db:
+            assert db.get(EvidenceDisplayJob, job_id).status == "completed"
+        assert len(embedding_mock[0]) == 2  # Profile probe and automatic comparison.
+    finally:
+        release(engine, token)
 
 
 @pytest.mark.parametrize("legacy", [False, True], ids=["current", "earlier-relations"])

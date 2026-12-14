@@ -9,6 +9,7 @@ from ..models import AgentConfiguration, PromptPolicyState, VLLMProfile
 from .internal_egress import allowed_targets_from_db
 from .vllm_profiles import (TargetNotAllowedError, assignment_block_reason, normalize_and_validate_profile_url,
                            profile_fingerprint, to_profile_response, validate_profile_provider_settings)
+from .worker_db_checks import worker_check_engine
 
 
 def profile_metadata(profile):
@@ -76,7 +77,7 @@ def role_request_check(engine, profile, prior_check=None, *, require_verified=Tr
     def check():
         if prior_check:
             prior_check()
-        with Session(engine) as latest:
+        with Session(worker_check_engine(engine)) as latest:
             selected = latest.get(VLLMProfile, identifier)
             if internal_only and (selected is None or selected.provider != "vllm"):
                 raise TargetNotAllowedError("dataset_internal_models_required")

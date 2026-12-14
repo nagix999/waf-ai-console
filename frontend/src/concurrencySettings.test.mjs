@@ -42,7 +42,7 @@ test("loading preserves existing counts and accepts saved 512 without automatic 
     await controller.refresh();
     assert.equal(controller.getState().needsRefresh, false);
     assert.equal(controller.getState().loading, false);
-    assert.deepEqual(controller.getState().draft, { ...counts, servers: [{ server_key: "10.0.0.10:8000", max_calls: 1 }] });
+    assert.deepEqual(controller.getState().draft, { ...counts, servers: [{ server_key: "10.0.0.10:8000", max_calls: 1, production_reserved: 0 }] });
     assert.equal(value.production, counts.production); assert.equal(value.test, counts.test);
   }
 });
@@ -60,7 +60,7 @@ test("512 is accepted by draft validation, save and returned catalog for both li
   controller.change("server", 512, "10.0.0.10:8000");
   assert.equal(await controller.save(), true);
   assert.deepEqual(writes, [{ expected_state_token: "a".repeat(64), production: 512, test: 512,
-    servers: [{ server_key: "10.0.0.10:8000", max_calls: 512 }] }]);
+    servers: [{ server_key: "10.0.0.10:8000", max_calls: 512, production_reserved: 0 }] }]);
   assert.equal(controller.getState().draft.production, 512);
   assert.equal(controller.getState().draft.test, 512);
   assert.equal(controller.getState().draft.servers[0].max_calls, 512);
@@ -93,7 +93,7 @@ test("save submits counts and endpoint limits once without model assignment chan
     updateConcurrencySettings: async payload => { writes.push(payload); return { ...catalog(), ...payload, servers: [{ ...catalog().servers[0], ...payload.servers[0] }] }; } }, onChange() {} });
   await controller.refresh(); controller.change("production", 10); controller.change("server", 10, "10.0.0.10:8000");
   assert.equal(await controller.save(), true);
-  assert.deepEqual(writes, [{ expected_state_token: "a".repeat(64), production: 10, test: 1, servers: [{ server_key: "10.0.0.10:8000", max_calls: 10 }] }]);
+  assert.deepEqual(writes, [{ expected_state_token: "a".repeat(64), production: 10, test: 1, servers: [{ server_key: "10.0.0.10:8000", max_calls: 10, production_reserved: 0 }] }]);
   assert.equal(controller.getState().draft.production, 10);
 });
 
@@ -128,4 +128,55 @@ test("pending save disables duplicate submit and retains the confirmed values", 
   const pending = controller.save(); controller.change("test", 9);
   assert.equal(await controller.save(), false); assert.equal(controller.getState().draft.test, 4);
   resolve({ ...catalog(), test: 4 }); assert.equal(await pending, true); assert.equal(writes, 1);
+});
+
+test("server reservations default only missing values to zero and preserve saved allocations", () => {
+  const previous = catalog();
+  assert.equal(concurrencyDraft(previous).servers[0].production_reserved, 0);
+  assert.equal(Object.hasOwn(previous.servers[0], "production_reserved"), false);
+  for (const production_reserved of [0, 1, 511]) {
+    const value = catalog(); value.servers[0] = { ...value.servers[0], max_calls: 512, production_reserved };
+    assert.equal(validConcurrencyCatalog(value), true);
+    assert.equal(concurrencyIssue(concurrencyDraft(value)), "");
+    assert.equal(concurrencyDraft(value).servers[0].production_reserved, production_reserved);
+  }
+  for (const production_reserved of [null, "", "0", "3", true, false, -1, 512, 1.5, NaN, Infinity]) {
+    const value = catalog(); value.servers[0] = { ...value.servers[0], max_calls: 512, production_reserved };
+    assert.equal(validConcurrencyCatalog(value), false);
+    assert.match(concurrencyIssue(concurrencyDraft(value)), /Production 예약/);
+  }
+  const single = catalog(); single.servers[0].production_reserved = 1;
+  assert.equal(validConcurrencyCatalog(single), false);
+});
+
+test("analysis-only updates retain reservations and shrinking limits never silently clamps them", async () => {
+  const original = catalog(); original.servers[0] = { ...original.servers[0], max_calls: 10, production_reserved: 4 };
+  const writes = [];
+  const controller = createConcurrencyController({ api: {
+    concurrencySettings: async () => original,
+    updateConcurrencySettings: async payload => { writes.push(payload); return { ...original, ...payload, servers: [{ ...original.servers[0], ...payload.servers[0] }] }; },
+  }, onChange() {} });
+  await controller.refresh();
+  controller.change("test", 7);
+  assert.equal(await controller.save(), true);
+  assert.equal(writes[0].servers[0].production_reserved, 4);
+  controller.change("server", 4, "10.0.0.10:8000");
+  assert.equal(controller.getState().draft.servers[0].production_reserved, 4);
+  assert.equal(await controller.save(), false);
+  assert.equal(writes.length, 1);
+  controller.change("production_reserved", "", "10.0.0.10:8000");
+  assert.equal(await controller.save(), false);
+  controller.change("production_reserved", 3, "10.0.0.10:8000");
+  assert.equal(await controller.save(), true);
+  assert.deepEqual(writes[1].servers, [{ server_key: "10.0.0.10:8000", max_calls: 4, production_reserved: 3 }]);
+  assert.equal(controller.getState().draft.servers[0].production_reserved, 3);
+  assert.equal(original.servers[0].max_calls, 10);
+  assert.equal(original.servers[0].production_reserved, 4);
+});
+
+test("reserved capacity validation has the same bounds in English", () => {
+  const draft = concurrencyDraft(catalog()); draft.servers[0].production_reserved = 1;
+  const issue = concurrencyIssue(draft, (ko, en) => en);
+  assert.match(issue, /from 0 to one less than the server call limit/);
+  assert.doesNotMatch(issue, /[가-힣]/);
 });
