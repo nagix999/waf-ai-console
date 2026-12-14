@@ -9,9 +9,11 @@ import importlib
 import json
 from pathlib import Path
 import re
+from sqlite3 import SQLITE_READONLY
 
 from sqlalchemy import create_engine, event, select
 from sqlalchemy.engine import URL, make_url
+from sqlalchemy.exc import SQLAlchemyError
 from sqlalchemy.orm import Session, load_only
 
 
@@ -66,7 +68,7 @@ def diagnose(db, crypto):
         load_analysis_prompt,
     )
 
-    result = {"diagnostic_version": 1, "status": "attention", "codes": []}
+    result = {"diagnostic_version": 2, "status": "attention", "codes": []}
     codes = result["codes"]
     record = approved_production_record(db)
     if record is None:
@@ -172,6 +174,86 @@ def diagnose(db, crypto):
     return result
 
 
+def _legacy_editor_checks(db):
+    from app.models import VLLMProfile
+    from app.services.agent_configuration import configuration_document
+    from app.services.evidence_display_jobs_v4 import SUPPORTED_VERSIONS, capture_display_profile
+    from app.services.evidence_editor import capture_editor_profile
+    from app.services.prompt_snapshots import PromptSnapshotError, approved_production_record
+    from app.services.vllm_profiles import profile_fingerprint
+
+    record = approved_production_record(db)
+    expected = record.snapshot_json.get("evidence_editor", {}) if record else {}
+    roles = configuration_document(db)["assignments"]["production"]
+    identifier = roles["evidence_editor_profile_id"] or roles["primary_profile_id"]
+    profile = db.get(VLLMProfile, identifier) if identifier else None
+    if expected.get("method") == "embedding" or not roles["evidence_editor_enabled"] or profile is None:
+        return None
+    try:
+        capture_editor_profile(profile, db=db)
+    except PromptSnapshotError:
+        checks = {"approved_enabled": expected.get("enabled") is True,
+                  "profile_matches": expected.get("profile_id") == profile.id,
+                  "profile_settings_match": expected.get("profile_fingerprint") == profile_fingerprint(profile)}
+        version = expected.get("version")
+        if isinstance(version, str) and version in SUPPORTED_VERSIONS:
+            checks["version"] = version
+            try:
+                actual = capture_display_profile(profile, version=version)
+            except ValueError:
+                checks["implementation_available"] = False
+            else:
+                checks["implementation_matches"] = expected.get("implementation_hash") == actual.implementation_hash
+                checks["instructions_match"] = expected.get("instructions_hash") == actual.instructions_hash
+        return checks
+    return None
+
+
+def check_running_app(db, crypto, settings, result):
+    from app.services.overview import overview_document
+    from app.services.production_configurations import current_configuration
+    from app.services.prompt_snapshots import PromptSnapshotError, approved_production_prompt
+    from app.services.signature_explanations import SignatureExplanationError
+
+    # Keep each success marker specific to a step run by the deployed code.
+    codes = result["codes"]
+    try:
+        if approved_production_prompt(db, crypto) is None:
+            raise PromptSnapshotError()
+    except PromptSnapshotError:
+        result.update(status="attention", codes=["approved_prompt_runtime_check_failed"])
+        return
+
+    stage = "production_configuration"
+    try:
+        current_configuration(db, crypto, settings)
+        codes.append("production_configuration_ok")
+        stage = "production_overview"
+        overview_document(db, crypto, settings)
+        codes.append("production_overview_ok")
+        return
+    except PromptSnapshotError:
+        # The approved prompt check already passed in this same DB snapshot.
+        try:
+            checks = _legacy_editor_checks(db)
+        except (ValueError, TypeError, KeyError, AttributeError, SQLAlchemyError):
+            checks = None
+        if checks is not None:
+            result["evidence_editor_checks"] = checks
+            codes.append("production_evidence_editor_invalid")
+        else:
+            codes.append(f"{stage}_prompt_error")
+    except SignatureExplanationError:
+        codes.append(f"{stage}_signature_explanations_invalid")
+    except SQLAlchemyError as exc:
+        error_code = getattr(getattr(exc, "orig", None), "sqlite_errorcode", None)
+        readonly = isinstance(error_code, int) and (error_code & 0xff) == SQLITE_READONLY
+        codes.append(f"{stage}_readonly_initialization_required" if readonly else f"{stage}_database_error")
+    except (ValueError, TypeError, KeyError, AttributeError):
+        codes.append(f"{stage}_invalid")
+    result["status"] = "attention"
+
+
 def main(settings=None):
     engine = None
     try:
@@ -182,10 +264,15 @@ def main(settings=None):
         crypto = CryptoService(settings.data_encryption_key, settings.encryption_key_version)
         engine = readonly_engine(settings.database_url)
         with Session(engine, autoflush=False) as db:
+            # The app's SQLite bootstrap helpers skip BEGIN IMMEDIATE when a
+            # deferred transaction is already open. The connection stays RO.
+            db.connection().exec_driver_sql("BEGIN")
             result = diagnose(db, crypto)
+            if result["status"] == "ok":
+                check_running_app(db, crypto, settings, result)
     except Exception:
         # Exception values can contain paths, SQL parameters or decrypted text.
-        result = {"diagnostic_version": 1, "status": "attention", "codes": ["diagnostic_unavailable"]}
+        result = {"diagnostic_version": 2, "status": "attention", "codes": ["diagnostic_unavailable"]}
     finally:
         if engine is not None:
             engine.dispose()

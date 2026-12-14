@@ -10,16 +10,17 @@ from types import SimpleNamespace
 from cryptography.fernet import Fernet
 from fastapi.testclient import TestClient
 import pytest
-from sqlalchemy import text
+from sqlalchemy import select, text
 from sqlalchemy.engine import URL
 from sqlalchemy.exc import OperationalError
 
 from app.agent import evidence_pipeline, legacy_prompts_v220
 from app.main import create_app
-from app.models import PromptPolicyState, PromptPolicyVersion
+from app.models import AgentConfiguration, ProductionPromotion, PromptPolicyState, PromptPolicyVersion, VLLMProfile
 from app.services import prompt_snapshots
 from app.services.candidate_configurations import configuration_digest
 from app.services.crypto import CryptoService
+from app.services.evidence_display_jobs_v4 import capture_display_profile, editor_metadata
 from app.services.prompt_policies import content_hash
 from test_service_api_keys import login
 
@@ -75,7 +76,7 @@ def rehash(state):
 
 
 def test_valid_baseline_uses_existing_archived_prompt_and_checksums(state):
-    assert output(state) == {"diagnostic_version": 1, "status": "ok",
+    assert output(state) == {"diagnostic_version": 2, "status": "ok",
         "codes": ["production_prompt_ok"], "rules_version": "waf-system-v2.20"}
 
 
@@ -227,11 +228,63 @@ def test_main_never_prints_exception_config_or_database_paths(tmp_path, monkeypa
     assert str(path) not in captured.out + captured.err
 
 
-def test_main_reads_an_app_created_production_baseline(settings, tmp_path, capsys):
+@pytest.fixture
+def file_client(settings, tmp_path):
     settings = settings.model_copy(update={"database_url": f"sqlite+pysqlite:///{tmp_path / 'production.sqlite'}"})
     with TestClient(create_app(settings, create_schema=True), headers={"Origin": "http://testserver"}) as client:
         login(client)
         assert client.get("/api/v1/admin/production-configurations").status_code == 200
-        assert diagnostic.main(settings) == 0
+        yield client
+
+
+def test_main_reads_an_app_created_production_baseline(file_client, capsys):
+    assert diagnostic.main(file_client.app.state.settings) == 0
     result = json.loads(capsys.readouterr().out)
-    assert result["codes"] == ["production_prompt_ok"]
+    assert result["codes"] == ["production_prompt_ok", "production_configuration_ok", "production_overview_ok"]
+
+
+def test_valid_prompt_and_mismatched_editor_reproduce_the_overview_503(file_client, capsys):
+    sessions = file_client.app.state.session_factory
+    with sessions() as db:
+        profile = VLLMProfile(name=PRIVATE, model_name="synthetic", base_url="http://192.0.2.1:8000/v1")
+        db.add(profile)
+        db.flush()
+        approval = db.scalar(select(ProductionPromotion))
+        approval.snapshot_json = {**approval.snapshot_json,
+                                  "evidence_editor": editor_metadata(capture_display_profile(profile))}
+        approval.configuration_hash = configuration_digest(approval.snapshot_json)
+        db.add(AgentConfiguration(id=1, production_evidence_editor_enabled=True,
+                                  production_evidence_editor_profile_id=profile.id))
+        profile_id = profile.id
+        db.commit()
+
+    assert file_client.get("/api/v1/admin/production-configurations/overview").status_code == 200
+    with sessions() as db:
+        db.get(VLLMProfile, profile_id).timeout_seconds += 1
+        db.commit()
+
+    response = file_client.get("/api/v1/admin/production-configurations/overview")
+    assert response.status_code == 503
+    assert response.json() == {"detail": "prompt_snapshot_invalid"}
+    assert diagnostic.main(file_client.app.state.settings) == 1
+    stdout = capsys.readouterr().out
+    assert PRIVATE not in stdout and profile_id not in stdout
+    result = json.loads(stdout)
+    assert result["codes"] == ["production_prompt_ok", "production_evidence_editor_invalid"]
+    assert result["evidence_editor_checks"] == {
+        "approved_enabled": True, "profile_matches": True, "profile_settings_match": False,
+        "version": "evidence-display-editor-v4", "implementation_matches": True, "instructions_match": True,
+    }
+
+
+def test_metadata_with_an_unknown_null_field_fails_the_running_prompt_check(file_client, capsys):
+    with file_client.app.state.session_factory() as db:
+        approval = db.scalar(select(ProductionPromotion))
+        approval.snapshot_json = {**approval.snapshot_json, "prompt": {**approval.snapshot_json["prompt"], PRIVATE: None}}
+        approval.configuration_hash = configuration_digest(approval.snapshot_json)
+        db.commit()
+
+    assert diagnostic.main(file_client.app.state.settings) == 1
+    stdout = capsys.readouterr().out
+    assert PRIVATE not in stdout
+    assert json.loads(stdout)["codes"] == ["approved_prompt_runtime_check_failed"]
