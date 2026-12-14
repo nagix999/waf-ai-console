@@ -29,8 +29,9 @@ def prepare(request, db, response):
 @router.get("")
 def current(request: Request, db: Db, response: Response, _admin: Admin):
     prepare(request, db, response)
-    result = service.current_configuration(db, request.app.state.crypto, request.app.state.settings)
-    result["evaluation"] = service.official_document(service.official_for_hash(db, result["configuration_hash"]))
+    result = service.current_configuration(db, request.app.state.crypto, request.app.state.settings, allow_unavailable_editor=True)
+    evaluation = None if result.get("configuration_warning") else service.official_for_hash(db, result["configuration_hash"])
+    result["evaluation"] = service.official_document(evaluation)
     db.commit()
     return result
 
@@ -48,7 +49,7 @@ def history(request: Request, db: Db, response: Response, _admin: Admin):
 @router.get("/evaluations")
 def evaluations(request: Request, db: Db, response: Response, _admin: Admin):
     prepare(request, db, response)
-    config = service.current_configuration(db, request.app.state.crypto, request.app.state.settings)
+    config = service.current_configuration(db, request.app.state.crypto, request.app.state.settings, allow_unavailable_editor=True)
     rows = db.scalars(select(TestEvaluation).join(TestRun, TestRun.id == TestEvaluation.test_run_id)
         .join(ValidationDatasetVersion, ValidationDatasetVersion.id == TestRun.dataset_version_id)
         .where(ValidationDatasetVersion.is_published.is_(True), TestEvaluation.configuration_hash == config["configuration_hash"],

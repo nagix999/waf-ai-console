@@ -123,7 +123,7 @@ def status_document(db, crypto, settings, window, purpose="all", service_api_key
             "runtime_performance_cases").prefix_with("MATERIALIZED", dialect="sqlite")
     performance = completed_timing_summary(db, cases)
     try:
-        production = {"production_configuration": current_configuration(db, crypto, settings)}
+        production = {"production_configuration": current_configuration(db, crypto, settings, allow_unavailable_editor=True)}
     except PromptSnapshotError as exc:
         db.rollback()
         production = {"production_configuration": None, "production_configuration_error": exc.code}

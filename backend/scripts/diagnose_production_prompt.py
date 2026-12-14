@@ -4,6 +4,7 @@ Run in the existing API container, without copying or executing app.main:
 docker compose -p waf-standalone exec -T api python -B - < backend/scripts/diagnose_production_prompt.py
 """
 
+import hashlib
 import hmac
 import importlib
 import json
@@ -15,6 +16,9 @@ from sqlalchemy import create_engine, event, select
 from sqlalchemy.engine import URL, make_url
 from sqlalchemy.exc import SQLAlchemyError
 from sqlalchemy.orm import Session, load_only
+
+
+DIAGNOSTIC_VERSION = 3
 
 
 def readonly_engine(database_url):
@@ -68,7 +72,7 @@ def diagnose(db, crypto):
         load_analysis_prompt,
     )
 
-    result = {"diagnostic_version": 2, "status": "attention", "codes": []}
+    result = {"diagnostic_version": DIAGNOSTIC_VERSION, "status": "attention", "codes": []}
     codes = result["codes"]
     record = approved_production_record(db)
     if record is None:
@@ -174,7 +178,60 @@ def diagnose(db, crypto):
     return result
 
 
-def _legacy_editor_checks(db):
+def _approved_editor_files(crypto, ciphertext, expected):
+    """Verify the saved manifest against approval without loading it for execution."""
+    try:
+        snapshot = json.loads(crypto.decrypt_text(ciphertext))
+        metadata = ("version", "profile_id", "profile_fingerprint", "instructions_hash", "implementation_hash")
+        if any(snapshot[key] != expected[key] for key in metadata):
+            return None
+        manifest = snapshot["implementation"]
+        files = manifest["files"]
+        if (manifest.keys() != {"version", "files", "sha256"} or manifest["version"] != expected["version"]
+                or not isinstance(files, dict) or not files):
+            return None
+        encoded = json.dumps({"version": manifest["version"], "files": files}, sort_keys=True, separators=(",", ":"))
+        digest = hashlib.sha256(encoded.encode()).hexdigest()
+        if digest == manifest["sha256"] == expected["implementation_hash"]:
+            return files
+    except (ValueError, TypeError, KeyError, AttributeError):
+        pass
+    return None
+
+
+def _editor_artifact_difference(db, crypto, record, expected, current):
+    from app.models import Analysis, EvidenceDisplayJob, TestRun
+
+    saved = None
+    source = None
+    if record.source_test_run_id is not None:
+        ciphertext = db.scalar(select(TestRun.display_editor_snapshot_ciphertext).where(TestRun.id == record.source_test_run_id))
+        saved = _approved_editor_files(crypto, ciphertext, expected) if ciphertext else None
+        if saved is not None:
+            source = "approved_test"
+
+    if saved is None:
+        snapshots = db.scalars(select(EvidenceDisplayJob.snapshot_ciphertext).join(Analysis,
+            Analysis.id == EvidenceDisplayJob.analysis_id).where(Analysis.production_configuration_id == record.id,
+            Analysis.analysis_purpose == "production").limit(8))
+        for ciphertext in snapshots:
+            saved = _approved_editor_files(crypto, ciphertext, expected)
+            if saved is not None:
+                source = "production_history"
+                break
+
+    result = {"artifact_manifest_source": source}
+    digest = expected.get("implementation_hash")
+    if isinstance(digest, str) and re.fullmatch(r"[0-9a-f]{64}", digest):
+        result["approved_implementation_hash"] = digest
+    if saved is not None:
+        different = {name for name in saved.keys() | current.keys() if saved.get(name) != current.get(name)}
+        # Paths are sourced from the deployed manifest, never emitted from DB JSON.
+        result.update(artifact_mismatch_count=len(different), artifact_files=sorted(different & current.keys()))
+    return result
+
+
+def _legacy_editor_checks(db, crypto):
     from app.models import VLLMProfile
     from app.services.agent_configuration import configuration_document
     from app.services.evidence_display_jobs_v4 import SUPPORTED_VERSIONS, capture_display_profile
@@ -205,6 +262,8 @@ def _legacy_editor_checks(db):
             else:
                 checks["implementation_matches"] = expected.get("implementation_hash") == actual.implementation_hash
                 checks["instructions_match"] = expected.get("instructions_hash") == actual.instructions_hash
+                if not checks["implementation_matches"]:
+                    checks.update(_editor_artifact_difference(db, crypto, record, expected, actual.implementation["files"]))
         return checks
     return None
 
@@ -235,7 +294,7 @@ def check_running_app(db, crypto, settings, result):
     except PromptSnapshotError:
         # The approved prompt check already passed in this same DB snapshot.
         try:
-            checks = _legacy_editor_checks(db)
+            checks = _legacy_editor_checks(db, crypto)
         except (ValueError, TypeError, KeyError, AttributeError, SQLAlchemyError):
             checks = None
         if checks is not None:
@@ -272,7 +331,7 @@ def main(settings=None):
                 check_running_app(db, crypto, settings, result)
     except Exception:
         # Exception values can contain paths, SQL parameters or decrypted text.
-        result = {"diagnostic_version": 2, "status": "attention", "codes": ["diagnostic_unavailable"]}
+        result = {"diagnostic_version": DIAGNOSTIC_VERSION, "status": "attention", "codes": ["diagnostic_unavailable"]}
     finally:
         if engine is not None:
             engine.dispose()

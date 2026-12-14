@@ -10,7 +10,7 @@ from .test_runs import describe_run
 
 
 def document(db, crypto, settings, *, current=None):
-    current = current if current is not None else current_configuration(db, crypto, settings)
+    current = current if current is not None else current_configuration(db, crypto, settings, allow_unavailable_editor=True)
     complete = True
     for key in ("primary", "verifier", "evidence_editor"):
         value = current["snapshot"][key]
@@ -24,6 +24,8 @@ def document(db, crypto, settings, *, current=None):
         except ValueError:
             complete = False
     state = "promoted" if current["configuration_id"] else "legacy_active" if complete else "unconfigured"
+    if current.get("configuration_warning"):
+        state = "blocked"
     verified = False
     for profile in db.scalars(select(VLLMProfile).where(VLLMProfile.status != "disabled")):
         try:

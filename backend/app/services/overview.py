@@ -12,8 +12,8 @@ from .test_attempts import failed_test_ids
 
 
 def overview_document(db, crypto, settings):
-    current = current_configuration(db, crypto, settings)
-    latest = official_for_hash(db, current["configuration_hash"])
+    current = current_configuration(db, crypto, settings, allow_unavailable_editor=True)
+    latest = None if current.get("configuration_warning") else official_for_hash(db, current["configuration_hash"])
     ground_truth = (latest.summary_json or {}).get("ground_truth") if latest else None
     comparison_key = ground_truth.get("comparison_key") if ground_truth else None
     working = None

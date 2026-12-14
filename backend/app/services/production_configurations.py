@@ -14,7 +14,7 @@ from .candidate_configurations import (capture_candidate_embedding, configuratio
                                        snapshot_from_run, verify_configuration)
 from .embedding_profiles import resolve_embedding_profile
 from .change_events import record_change
-from .evidence_editor import capture_editor_profile
+from .evidence_editor import ApprovedEditorImplementationMismatch, capture_editor_profile
 from .input_schemas import (activate_schema_version, get_schema_state, get_schema_version,
                             load_definition, pin_schema)
 from .official_evaluations import METRICS_VERSION, ground_truth_metadata
@@ -41,6 +41,15 @@ def fail(code):
 
 def live_snapshot(db, crypto, settings, *, roles=None, prompt_id=None, schema_id=None,
                   parser_id=None, include_parser=None, signature_explanation_id=None, candidate_rules=None):
+    snapshot, _ = _live_snapshot(db, crypto, settings, roles=roles, prompt_id=prompt_id, schema_id=schema_id,
+        parser_id=parser_id, include_parser=include_parser, signature_explanation_id=signature_explanation_id,
+        candidate_rules=candidate_rules)
+    return snapshot
+
+
+def _live_snapshot(db, crypto, settings, *, roles=None, prompt_id=None, schema_id=None,
+                   parser_id=None, include_parser=None, signature_explanation_id=None, candidate_rules=None,
+                   allow_unavailable_editor=False):
     production = roles is None and prompt_id is None
     roles = roles or configuration_document(db)["assignments"]["production"]
     primary = db.get(VLLMProfile, roles["primary_profile_id"]) if roles["primary_profile_id"] else None
@@ -77,6 +86,7 @@ def live_snapshot(db, crypto, settings, *, roles=None, prompt_id=None, schema_id
 
     record = approved_production_record(db) if production else None
     approved_editor = record.snapshot_json.get("evidence_editor", {}) if record else {}
+    warning = None
     if production and approved_editor.get("method") == "embedding":
         editor = select_display_for_purpose(db, crypto, "production") if roles["evidence_editor_enabled"] else None
     elif not production and roles.get("evidence_embedding_profile_id") is not None:
@@ -85,12 +95,23 @@ def live_snapshot(db, crypto, settings, *, roles=None, prompt_id=None, schema_id
     elif editor_profile and not production:
         editor = capture_display_profile(editor_profile)
     else:
-        editor = capture_editor_profile(editor_profile, db=db) if editor_profile else None
+        try:
+            editor = capture_editor_profile(editor_profile, db=db) if editor_profile else None
+        except ApprovedEditorImplementationMismatch as exc:
+            if not allow_unavailable_editor:
+                raise
+            editor = None
+            warning = exc.warning
     if isinstance(editor, (DisplayEditorSnapshot, EmbeddingDisplaySnapshot)):
         temporary.display_editor_snapshot_ciphertext = crypto.encrypt_text(editor.model_dump_json())
     else:
         temporary.evidence_editor_snapshot_ciphertext = crypto.encrypt_text(editor.model_dump_json()) if editor else None
-    return snapshot_from_run(temporary, crypto, include_parser=include_parser)
+    snapshot = snapshot_from_run(temporary, crypto, include_parser=include_parser)
+    if warning:
+        # Historical metadata for display and comparison only. No runnable
+        # editor snapshot was constructed or persisted on this path.
+        snapshot["evidence_editor"] = approved_editor
+    return snapshot, warning
 
 
 def ensure_baseline(db, crypto, settings):
@@ -106,8 +127,8 @@ def ensure_baseline(db, crypto, settings):
         resource_type="production_configuration", resource_id=row.id, after=snapshot)
 
 
-def current_configuration(db, crypto, settings):
-    snapshot = live_snapshot(db, crypto, settings)
+def current_configuration(db, crypto, settings, *, allow_unavailable_editor=False):
+    snapshot, warning = _live_snapshot(db, crypto, settings, allow_unavailable_editor=allow_unavailable_editor)
     latest = db.scalar(select(ProductionPromotion).where(ProductionPromotion.kind == "promotion")
         .order_by(ProductionPromotion.created_at.desc(), ProductionPromotion.id.desc()).limit(1))
     digest = configuration_digest(snapshot)
@@ -123,7 +144,8 @@ def current_configuration(db, crypto, settings):
         "snapshot": snapshot, "profile_names": profile_names, "version_names": version_names,
         "source_test_run_id": latest.source_test_run_id if latest else None,
         "applied_at": latest.created_at if latest else None,
-        "drifted": bool(latest and latest.configuration_hash != digest)}
+        "drifted": bool(warning or (latest and latest.configuration_hash != digest)),
+        **({"configuration_warning": warning} if warning else {})}
 
 
 def official_document(record):
@@ -157,13 +179,20 @@ def preflight(db, crypto, settings, identifier):
     run = db.get(TestRun, identifier, populate_existing=True)
     if not run:
         raise AnalysisIngestError("test_run_not_found", 404)
-    current = current_configuration(db, crypto, settings)
+    current = current_configuration(db, crypto, settings, allow_unavailable_editor=True)
     checks = []
     def check(code, passed):
         remedies = {"tested_profiles_still_valid": "open_llm_profile", "tested_instructions_still_current": "open_instructions",
                     "parser_structure_reviewed": "open_parsers"}
-        checks.append({"code": code, "passed": bool(passed), "remediation": None if passed else
-            {"kind": remedies.get(code, "rerun_test"), "resource_id": None if code in remedies else run.id}})
+        remediation = None
+        if not passed and code != "current_production_configuration_consistent":
+            remediation = {"kind": remedies.get(code, "rerun_test"), "resource_id": None if code in remedies else run.id}
+        checks.append({"code": code, "passed": bool(passed), "remediation": remediation})
+    if current.get("configuration_warning"):
+        # This is the comparison baseline for replacing the unavailable editor.
+        # A second drift would make the approval an unsafe baseline for review.
+        approved = approved_production_record(db)
+        check("current_production_configuration_consistent", current["configuration_hash"] == approved.configuration_hash)
     try:
         snapshot = verify_configuration(run, crypto)
     except (ValueError, AnalysisIngestError):
@@ -298,7 +327,8 @@ def promote(db, crypto, settings, payload, actor):
     # operation, even if its retired method cannot qualify a new promotion.
     prior = db.scalar(select(ProductionPromotion).where(ProductionPromotion.kind == "promotion")
         .order_by(ProductionPromotion.created_at.desc(), ProductionPromotion.id.desc()).limit(1))
-    if (prior and review["evaluation"] and prior.source_test_run_id == payload.candidate_test_run_id
+    if (prior and not review["current"].get("configuration_warning") and review["evaluation"]
+            and prior.source_test_run_id == payload.candidate_test_run_id
             and prior.evaluation_id == review["evaluation"]["id"]
             and prior.configuration_hash == review["current"]["configuration_hash"]):
         db.commit()

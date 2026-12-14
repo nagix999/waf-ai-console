@@ -5,6 +5,11 @@ from ..agent.evidence_editor import (instructions_hash, CANONICAL_INSTRUCTIONS a
                                      CANONICAL_VERSION as VERSION)
 from ..models import AgentConfiguration, VLLMProfile
 from .agent_configuration import profile_metadata, validate_role_profile
+from .prompt_snapshots import PromptSnapshotError
+
+
+class ApprovedEditorImplementationMismatch(PromptSnapshotError):
+    warning = "production_evidence_editor_implementation_mismatch"
 
 
 class EditorSnapshot(BaseModel):
@@ -46,7 +51,7 @@ def capture_editor(db, purpose, primary):
 def capture_editor_profile(profile, *, db=None):
     version, instructions = VERSION, INSTRUCTIONS
     if db is not None:
-        from .prompt_snapshots import approved_production_record, PromptSnapshotError
+        from .prompt_snapshots import approved_production_record
         from ..agent import evidence_editor, result_editor
         approved = approved_production_record(db)
         if approved is not None:
@@ -55,7 +60,12 @@ def capture_editor_profile(profile, *, db=None):
                 from .evidence_display_jobs_v4 import SUPPORTED_VERSIONS, capture_display_profile, editor_metadata
                 if expected.get("version") in SUPPORTED_VERSIONS:
                     selected = capture_display_profile(profile, version=expected["version"])
-                    if editor_metadata(selected) != expected:
+                    actual = editor_metadata(selected)
+                    if actual != expected:
+                        if "implementation_hash" in expected and actual == {
+                            **expected, "implementation_hash": actual["implementation_hash"]
+                        }:
+                            raise ApprovedEditorImplementationMismatch()
                         raise ValueError()
                     return selected
                 if not expected["enabled"]:
@@ -67,6 +77,8 @@ def capture_editor_profile(profile, *, db=None):
                     VERSION: INSTRUCTIONS}[version]
                 if instructions_hash(instructions) != expected["instructions_hash"]:
                     raise ValueError()
+            except ApprovedEditorImplementationMismatch:
+                raise
             except (ValueError, TypeError, KeyError):
                 raise PromptSnapshotError() from None
     meta = profile_metadata(profile)

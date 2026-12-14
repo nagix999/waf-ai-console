@@ -16,12 +16,17 @@ from sqlalchemy.exc import OperationalError
 
 from app.agent import evidence_pipeline, legacy_prompts_v220
 from app.main import create_app
-from app.models import AgentConfiguration, ProductionPromotion, PromptPolicyState, PromptPolicyVersion, VLLMProfile
+from app.models import (
+    AgentConfiguration, Analysis, EvidenceDisplayJob, ProductionPromotion, PromptPolicyState,
+    PromptPolicyVersion, TestRun as NamedRun, VLLMProfile,
+)
 from app.services import prompt_snapshots
 from app.services.candidate_configurations import configuration_digest
 from app.services.crypto import CryptoService
 from app.services.evidence_display_jobs_v4 import capture_display_profile, editor_metadata
+from app.services.evidence_editor import capture_editor_profile
 from app.services.prompt_policies import content_hash
+from app.services.prompt_snapshots import PromptSnapshotError
 from test_service_api_keys import login
 
 
@@ -76,7 +81,7 @@ def rehash(state):
 
 
 def test_valid_baseline_uses_existing_archived_prompt_and_checksums(state):
-    assert output(state) == {"diagnostic_version": 2, "status": "ok",
+    assert output(state) == {"diagnostic_version": 3, "status": "ok",
         "codes": ["production_prompt_ok"], "rules_version": "waf-system-v2.20"}
 
 
@@ -266,6 +271,12 @@ def test_valid_prompt_and_mismatched_editor_reproduce_the_overview_503(file_clie
     response = file_client.get("/api/v1/admin/production-configurations/overview")
     assert response.status_code == 503
     assert response.json() == {"detail": "prompt_snapshot_invalid"}
+    assert file_client.get("/api/v1/admin/production-configurations").status_code == 503
+    runtime = file_client.get("/api/v1/admin/runtime/status")
+    assert runtime.status_code == 200, runtime.text
+    assert runtime.json()["production_configuration"] is None
+    assert runtime.json()["production_configuration_error"] == "prompt_snapshot_invalid"
+    assert "latency_summary" in runtime.json()
     assert diagnostic.main(file_client.app.state.settings) == 1
     stdout = capsys.readouterr().out
     assert PRIVATE not in stdout and profile_id not in stdout
@@ -277,6 +288,99 @@ def test_valid_prompt_and_mismatched_editor_reproduce_the_overview_503(file_clie
     }
 
 
+@pytest.mark.parametrize("source", ["approved_test", "production_history", None])
+def test_editor_only_artifact_drift_identifies_files_from_authenticated_history(file_client, monkeypatch, capsys, source):
+    sessions = file_client.app.state.session_factory
+    crypto = file_client.app.state.crypto
+    with sessions() as db:
+        profile = VLLMProfile(name=PRIVATE, model_name="synthetic", base_url="http://192.0.2.1:8000/v1")
+        db.add(profile)
+        db.flush()
+        approval = db.scalar(select(ProductionPromotion))
+        original = capture_display_profile(profile)
+        editor_ciphertext = crypto.encrypt_text(original.model_dump_json())
+        if source == "approved_test":
+            prompt = prompt_snapshots.approved_production_prompt(db, crypto)
+            run = NamedRun(name=PRIVATE, kind="dataset", source_system="synthetic-editor-drift",
+                           idempotency_key="synthetic-editor-drift", request_hash="0" * 64, execution_mode="moduagent",
+                           prompt_snapshot_ciphertext=crypto.encrypt_text(prompt.model_dump_json()),
+                           prompt_policy_version_id=prompt.policy_version_id, prompt_version=prompt.prompt_version,
+                           display_editor_snapshot_ciphertext=editor_ciphertext,
+                           encryption_key_version=crypto.key_version, created_by="synthetic")
+            db.add(run)
+            db.flush()
+            approval.kind = "promotion"
+            approval.source_test_run_id = run.id
+        elif source == "production_history":
+            analysis = Analysis(source_system="synthetic-editor-drift", event_id="synthetic-editor-drift",
+                company_name=PRIVATE, src_ip="192.0.2.2", dest_ip="192.0.2.3", waf_vendor="generic", waf_action="D",
+                analysis_purpose="production", payload_ciphertext=crypto.encrypt_text(PRIVATE),
+                production_configuration_id=approval.id, encryption_key_version=crypto.key_version)
+            db.add(analysis)
+            db.flush()
+            db.add(EvidenceDisplayJob(analysis_id=analysis.id, snapshot_ciphertext=editor_ciphertext,
+                                      encryption_key_version=crypto.key_version))
+        approval.snapshot_json = {**approval.snapshot_json, "evidence_editor": editor_metadata(original)}
+        approval.configuration_hash = configuration_digest(approval.snapshot_json)
+        db.add(AgentConfiguration(id=1, production_evidence_editor_enabled=True,
+                                  production_evidence_editor_profile_id=profile.id))
+        profile_id = profile.id
+        db.commit()
+
+    before_response = file_client.get("/api/v1/admin/production-configurations")
+    assert before_response.status_code == 200, before_response.text
+    before = before_response.json()
+    original_read = Path.read_bytes
+    def changed_source(path):
+        data = original_read(path)
+        return data + b"\n# synthetic drift\n" if path.name == "evidence_display_jobs.py" else data
+    monkeypatch.setattr(Path, "read_bytes", changed_source)
+
+    response = file_client.get("/api/v1/admin/production-configurations/overview")
+    assert response.status_code == 200, response.text
+    overview = response.json()
+    production = overview["production"]
+    assert production["configuration_warning"] == "production_evidence_editor_implementation_mismatch"
+    assert production["drifted"] is True
+    assert production["snapshot"] == before["snapshot"]
+    assert production["profile_names"] == before["profile_names"]
+    assert production["version_names"] == before["version_names"]
+    assert overview["evaluation"] is None
+    assert overview["setup"]["production_state"] == "blocked"
+
+    current = file_client.get("/api/v1/admin/production-configurations")
+    assert current.status_code == 200, current.text
+    assert current.json()["configuration_warning"] == production["configuration_warning"]
+    assert current.json()["evaluation"] is None
+    runtime = file_client.get("/api/v1/admin/runtime/status")
+    assert runtime.status_code == 200, runtime.text
+    runtime_document = runtime.json()
+    assert runtime_document["production_configuration"]["configuration_warning"] == production["configuration_warning"]
+    assert "production_configuration_error" not in runtime_document
+    assert set(runtime_document["queue"]) == {"pending", "processing"}
+    assert "sample_count" in runtime_document["latency_summary"]
+    assert "completion_throughput" in runtime_document
+    # Read-only status recovery never authorizes a changed editor at admission.
+    with sessions() as db:
+        with pytest.raises(PromptSnapshotError):
+            capture_editor_profile(db.get(VLLMProfile, profile_id), db=db)
+    assert diagnostic.main(file_client.app.state.settings) == 1
+    stdout = capsys.readouterr().out
+    assert PRIVATE not in stdout and editor_ciphertext not in stdout
+    result = json.loads(stdout)
+    assert result["codes"] == ["production_prompt_ok", "production_evidence_editor_invalid"]
+    checks = result["evidence_editor_checks"]
+    assert checks["profile_settings_match"] and checks["instructions_match"]
+    assert checks["implementation_matches"] is False
+    assert checks["approved_implementation_hash"] == original.implementation_hash
+    assert checks["artifact_manifest_source"] == source
+    if source is None:
+        assert "artifact_files" not in checks and "artifact_mismatch_count" not in checks
+    else:
+        assert checks["artifact_files"] == ["evidence_display_jobs.py"]
+        assert checks["artifact_mismatch_count"] == 1
+
+
 def test_metadata_with_an_unknown_null_field_fails_the_running_prompt_check(file_client, capsys):
     with file_client.app.state.session_factory() as db:
         approval = db.scalar(select(ProductionPromotion))
@@ -284,6 +388,14 @@ def test_metadata_with_an_unknown_null_field_fails_the_running_prompt_check(file
         approval.configuration_hash = configuration_digest(approval.snapshot_json)
         db.commit()
 
+    for path in ("/api/v1/admin/production-configurations", "/api/v1/admin/production-configurations/overview"):
+        response = file_client.get(path)
+        assert response.status_code == 503, response.text
+        assert response.json() == {"detail": "prompt_snapshot_invalid"}
+    runtime = file_client.get("/api/v1/admin/runtime/status")
+    assert runtime.status_code == 200, runtime.text
+    assert runtime.json()["production_configuration"] is None
+    assert runtime.json()["production_configuration_error"] == "prompt_snapshot_invalid"
     assert diagnostic.main(file_client.app.state.settings) == 1
     stdout = capsys.readouterr().out
     assert PRIVATE not in stdout

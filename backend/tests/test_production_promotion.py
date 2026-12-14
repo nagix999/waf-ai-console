@@ -1,8 +1,14 @@
 """Release gate uses only synthetic data and local, mocked completions."""
+from copy import deepcopy
+from pathlib import Path
+
 import pytest
 from sqlalchemy import func, select, text
 from app.models import ChangeEvent, ProductionPromotion, VLLMProfile
+from app.services.evidence_display_jobs_v4 import capture_display_profile as real_capture_display_profile, editor_metadata
 from test_candidate_configurations import candidate
+from test_evidence_embedding_comparison_api import embedding_mock
+from test_embedding_organization_lifecycle import complete_analysis, verify_embedding
 from test_official_evaluations import approved_item, execute, finalize
 from test_test_retries import finish
 from test_validation_data import create_dataset
@@ -256,3 +262,174 @@ def test_concurrent_promotions_have_one_winner_and_duplicate_confirmation_is_ide
         assert db.scalar(select(func.count()).select_from(ProductionPromotion).where(ProductionPromotion.kind == "promotion")) == 1
         assert db.execute(text("PRAGMA foreign_key_check")).all() == []
     engine.dispose()
+
+
+def approved_display_baseline(client, candidate, monkeypatch):
+    """Keep the real archived display binding in this synthetic approval."""
+    from app.models import AgentConfiguration
+    from app.services.candidate_configurations import configuration_digest
+    from app.services.production_configurations import live_snapshot
+
+    # This module's old fixtures replace display capture with the in-core
+    # editor. These recovery cases require the real artifact-bound editor.
+    monkeypatch.setattr("app.services.evidence_display_jobs_v4.capture_display_profile", real_capture_display_profile)
+    initial = client.get(BASE)
+    assert initial.status_code == 200, initial.text
+    with client.app.state.session_factory() as db:
+        baseline = db.scalar(select(ProductionPromotion).where(ProductionPromotion.kind == "baseline"))
+        selected = real_capture_display_profile(db.get(VLLMProfile, candidate["evidence_editor_profile_id"]))
+        config = db.get(AgentConfiguration, 1)
+        if config is None:
+            config = AgentConfiguration(id=1)
+            db.add(config)
+        db.get(VLLMProfile, candidate["primary_profile_id"]).status = "production"
+        config.production_verifier_profile_id = candidate["verifier_profile_id"]
+        config.production_evidence_editor_enabled = False
+        db.flush()
+        snapshot = live_snapshot(db, client.app.state.crypto, client.app.state.settings)
+        baseline.snapshot_json = {**snapshot, "evidence_editor": editor_metadata(selected)}
+        baseline.configuration_hash = configuration_digest(baseline.snapshot_json)
+        config.production_evidence_editor_enabled = True
+        config.production_evidence_editor_profile_id = selected.profile_id
+        db.commit()
+        approval = {"id": baseline.id, "snapshot": deepcopy(baseline.snapshot_json), "hash": baseline.configuration_hash}
+    current = client.get(BASE)
+    assert current.status_code == 200, current.text
+    assert current.json()["configuration_hash"] == approval["hash"]
+    return approval
+
+
+def change_only_legacy_display_artifact(monkeypatch):
+    original = Path.read_bytes
+
+    def read(path):
+        contents = original(path)
+        return contents + b"\n# synthetic legacy display drift\n" if path.name == "evidence_display_jobs.py" else contents
+
+    monkeypatch.setattr(Path, "read_bytes", read)
+
+
+def configuration_check(review, name):
+    return next(check["passed"] for check in review["checks"] if check["code"] == name)
+
+
+@pytest.mark.parametrize("grouping", ["disabled", "embedding"])
+def test_official_promotion_recovers_isolated_legacy_display_drift(
+        client, event_payload, candidate, monkeypatch, embedding_mock, grouping):
+    from app.models import Analysis, TestEvaluation as SavedEvaluation, TestRun as SavedRun
+    from app.services.evidence_embedding_display_jobs import claim_next, process_job
+
+    selected = {**candidate, "evidence_editor_enabled": False, "evidence_editor_profile_id": None}
+    if grouping == "embedding":
+        selected["evidence_embedding_profile_id"] = verify_embedding(client, "Synthetic recovery embedding")
+        dataset = create_dataset(client)
+        event = {**event_payload, "vendor_score": 2, "payload": event_payload["payload"].replace("q=test", "q=sample")}
+        approved_item(client, dataset, event, "false_positive")
+        run = execute(client, dataset, selected)
+        complete_analysis(client, run["items"][0]["analysis_id"], event["payload"])
+        with client.app.state.session_factory() as db:
+            job_id = claim_next(db, "synthetic-recovery-display")
+        assert job_id is not None
+        process_job(client.app.state.session_factory, client.app.state.crypto, job_id, "synthetic-recovery-display")
+        finalize(client, run)  # The display worker may already have frozen it.
+        with client.app.state.session_factory() as db:
+            assert db.scalar(select(SavedEvaluation.id).where(SavedEvaluation.test_run_id == run["id"])) is not None
+    else:
+        run = qualified(client, event_payload, selected)
+    approval = approved_display_baseline(client, candidate, monkeypatch)
+    with client.app.state.session_factory() as db:
+        saved = db.get(SavedRun, run["id"])
+        pinned = (deepcopy(saved.configuration_snapshot_json), saved.prompt_snapshot_ciphertext,
+                  saved.input_schema_snapshot_ciphertext, saved.display_editor_snapshot_ciphertext)
+    change_only_legacy_display_artifact(monkeypatch)
+    rejected = client.post("/api/v1/analyses?wait_seconds=0", json={**event_payload,
+        "event_id": f"synthetic-blocked-{grouping}"})
+    assert rejected.status_code == 503, rejected.text
+    assert rejected.json()["detail"] == "display_editor_configuration_unavailable"
+    with client.app.state.session_factory() as db:
+        assert db.scalar(select(Analysis.id).where(Analysis.event_id == f"synthetic-blocked-{grouping}")) is None
+    review_response = client.get(f"{BASE}/preflight/{run['id']}")
+    assert review_response.status_code == 200, review_response.text
+    review = review_response.json()
+    assert review["current"]["configuration_warning"] == "production_evidence_editor_implementation_mismatch"
+    assert review["current"]["configuration_hash"] == approval["hash"]
+    assert configuration_check(review, "current_production_configuration_consistent")
+    assert review["eligible"], review["checks"]
+    requests_before = len(embedding_mock[0])
+    promoted = client.post(f"{BASE}/promote", json={"candidate_test_run_id": run["id"],
+        "expected_production_configuration_hash": approval["hash"], "acknowledge_schema_change": True})
+    assert promoted.status_code == 200, promoted.text
+    assert len(embedding_mock[0]) == requests_before
+    assert promoted.json()["configuration_hash"] == run["configuration_hash"]
+    current = client.get(BASE)
+    assert current.status_code == 200, current.text
+    assert current.json()["snapshot"] == run["configuration_snapshot"]
+    assert not current.json().get("configuration_warning") and not current.json()["drifted"]
+    # New Production admission must still pass strict configuration binding.
+    admitted = client.post("/api/v1/analyses?wait_seconds=0", json={**event_payload,
+        "event_id": f"synthetic-recovered-{grouping}", "vendor_score": 2})
+    assert admitted.status_code == 202, admitted.text
+    with client.app.state.session_factory() as db:
+        original = db.get(ProductionPromotion, approval["id"])
+        assert original.snapshot_json == approval["snapshot"] and original.configuration_hash == approval["hash"]
+        saved = db.get(SavedRun, run["id"])
+        assert (saved.configuration_snapshot_json, saved.prompt_snapshot_ciphertext,
+                saved.input_schema_snapshot_ciphertext, saved.display_editor_snapshot_ciphertext) == pinned
+
+
+def test_legacy_display_recovery_does_not_accept_additional_live_configuration_drift(
+        client, event_payload, candidate, monkeypatch):
+    from app.models import InputSchemaState
+
+    run = qualified(client, event_payload, {**candidate, "evidence_editor_enabled": False, "evidence_editor_profile_id": None})
+    approval = approved_display_baseline(client, candidate, monkeypatch)
+    with client.app.state.session_factory() as db:
+        db.get(InputSchemaState, 1).active_version_id = candidate["input_schema_version_id"]
+        db.commit()
+    change_only_legacy_display_artifact(monkeypatch)
+    response = client.get(f"{BASE}/preflight/{run['id']}")
+    assert response.status_code == 200, response.text
+    review = response.json()
+    assert review["current"]["configuration_warning"] == "production_evidence_editor_implementation_mismatch"
+    assert not configuration_check(review, "current_production_configuration_consistent")
+    assert not review["eligible"]
+    promoted = client.post(f"{BASE}/promote", json={"candidate_test_run_id": run["id"],
+        "expected_production_configuration_hash": review["current"]["configuration_hash"], "acknowledge_schema_change": True})
+    assert promoted.status_code == 409 and promoted.json()["detail"] == "candidate_not_eligible_for_promotion"
+    with client.app.state.session_factory() as db:
+        assert db.scalar(select(func.count()).select_from(ProductionPromotion).where(ProductionPromotion.kind == "promotion")) == 0
+        assert db.get(ProductionPromotion, approval["id"]).snapshot_json == approval["snapshot"]
+
+
+@pytest.mark.parametrize("problem,check", [
+    ("pending", "official_approved_evaluation"),
+    ("incomplete", "candidate_completed_without_failures"),
+    ("missing_evaluation", "official_snapshot_matches_candidate"),
+])
+def test_legacy_display_recovery_keeps_official_evaluation_gates(
+        client, event_payload, candidate, monkeypatch, problem, check):
+    from app.models import Analysis, TestEvaluation as SavedEvaluation, TestRun as SavedRun
+
+    run = qualified(client, event_payload, {**candidate, "evidence_editor_enabled": False, "evidence_editor_profile_id": None})
+    approval = approved_display_baseline(client, candidate, monkeypatch)
+    with client.app.state.session_factory() as db:
+        if problem == "pending":
+            db.get(SavedRun, run["id"]).official_evaluation_pending = True
+        elif problem == "incomplete":
+            db.get(Analysis, run["items"][0]["analysis_id"]).status = "processing"
+        else:
+            for row in db.scalars(select(SavedEvaluation).where(SavedEvaluation.test_run_id == run["id"])):
+                db.delete(row)
+        db.commit()
+    change_only_legacy_display_artifact(monkeypatch)
+    response = client.get(f"{BASE}/preflight/{run['id']}")
+    assert response.status_code == 200, response.text
+    review = response.json()
+    assert configuration_check(review, "current_production_configuration_consistent")
+    assert not configuration_check(review, check) and not review["eligible"]
+    promoted = client.post(f"{BASE}/promote", json={"candidate_test_run_id": run["id"],
+        "expected_production_configuration_hash": approval["hash"], "acknowledge_schema_change": True})
+    assert promoted.status_code == 409 and promoted.json()["detail"] == "candidate_not_eligible_for_promotion"
+    with client.app.state.session_factory() as db:
+        assert db.scalar(select(func.count()).select_from(ProductionPromotion).where(ProductionPromotion.kind == "promotion")) == 0
+        assert db.get(ProductionPromotion, approval["id"]).snapshot_json == approval["snapshot"]
