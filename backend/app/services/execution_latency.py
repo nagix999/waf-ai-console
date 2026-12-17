@@ -34,6 +34,11 @@ OUTPUT_ERROR_CODES = ("output_validation_failed", "model_output_incomplete",
                       "vllm_output_incomplete", "openai_output_incomplete")
 PROVIDER_FINISH_REASONS = ("stop", "length", "max_tokens", "timeout")
 ATTEMPT_FINISH_REASONS = ("completed", "failed", "error", "canceled")
+CORRECTED_SEVERITIES = {
+    "false_positive_requires_none_severity": "NONE",
+    "inconclusive_requires_unknown_severity": "UNKNOWN",
+}
+SEVERITIES = ("NONE", "UNKNOWN", "LOW", "MEDIUM", "HIGH", "CRITICAL")
 VALIDATION_FIELDS = ("$", "evidence", "evidence_relations", "signature_assessment", "summary_ko",
     "verdict", "confidence_score", "threat_analysis", "decision_issue", "input_truncated",
     "interpretation_conflict", "capture_assessment", "corrections", "analyst_checks",
@@ -53,7 +58,7 @@ VALIDATION_TYPES = (
     "recommended_tuning_requires_scope_proposal_risk_and_validation", "duplicate_correction_index",
     "signature_exact_requires_match", "signature_exact_disallows_mismatch",
     "signature_partial_requires_match_and_mismatch", "signature_mismatch_requires_difference",
-    "signature_unknown_requires_reason", "signature_v2_explanation_must_be_null",
+    "signature_unknown_requires_reason", "signature_relation_changed", "signature_v2_explanation_must_be_null",
     "signature_legacy_requires_explanation", "signature_v2_requires_version",
     "signature_detail_requires_explanation", "analyst_check_purpose_required",
     "decisive_verdict_disallows_decision_condition", "recommended_checks_legacy_only",
@@ -222,6 +227,11 @@ class _OutputFailures:
     states: Counter = field(default_factory=Counter)
     outcomes: Counter = field(default_factory=Counter)
     issues: Counter = field(default_factory=Counter)
+    case_outcomes: dict = field(default_factory=dict)
+    partial_retry_cases: int = 0
+    partial_recovered_cases: int = 0
+    affected_cases: int = 0
+    recovered_cases: int = 0
     recorded_cases: int = 0
     unrecorded_cases: int = 0
     cases_with_output_failure: int = 0
@@ -236,15 +246,32 @@ class _OutputFailures:
             return
         self.recorded_cases += 1
         observed_failure = False
+        affected, corrected = set(), set()
+        partial_attempted = partial_completed = False
         for attempt in (attempt for call in calls for attempt in call):
             outcome = _output_outcome(attempt)
+            if attempt.get("repair_scope") == "signature_assessment":
+                partial_attempted = True
+                partial_completed |= outcome == "completed" and attempt.get("provider_finish_reason") == "stop"
             self.outcomes[outcome] += 1
             observed_failure |= outcome not in {"completed", "unrecorded"}
+            terminal = set()
+            if outcome == "completed" and attempt.get("provider_finish_reason") == "stop":
+                correction = _mapping(attempt.get("severity_correction"))
+                code = _fixed(correction.get("type"), CORRECTED_SEVERITIES)
+                if (code in CORRECTED_SEVERITIES and correction.get("to") == CORRECTED_SEVERITIES[code]
+                        and correction.get("from") in SEVERITIES and correction["from"] != correction["to"]):
+                    corrected.add(("threat_analysis", code))
+            if outcome in ("output_limit", "timeout", "incomplete_unspecified"):
+                terminal.add(("$", outcome))
+                affected.update(terminal)
             if outcome != "output_validation":
                 continue
             issues = attempt.get("validation_issues")
             if not isinstance(issues, list) or not 1 <= len(issues) <= 12:
                 self.validation_attempts_without_recorded_issues += 1
+                terminal.add(("$", "validation_unrecorded"))
+                affected.update(terminal)
                 continue
             # Count each field/type once per attempt; repeated Pydantic paths
             # do not inflate the number of affected attempts.
@@ -255,13 +282,42 @@ class _OutputFailures:
                 root = path.split(".", 1)[0] if isinstance(path, str) else None
                 seen.add((_fixed(root, VALIDATION_FIELDS), _fixed(issue.get("type"), VALIDATION_TYPES)))
             self.issues.update(seen)
+            terminal = seen
+            affected.update(seen)
+        self.partial_retry_cases += partial_attempted
+        self.partial_recovered_cases += partial_completed and state == "completed" and outcome == "completed"
+        if affected or corrected:
+            self.affected_cases += 1
+            self.recovered_cases += state == "completed" and outcome == "completed"
+        # One observation per case/role/issue. A different error on the final
+        # attempt must not be attributed to a problem seen on an earlier call.
+        for key in affected | corrected:
+            counts = self.case_outcomes.setdefault(key, Counter())
+            if state == "failed":
+                counts["failed" if key in terminal else "other_failure"] += 1
+            elif state == "completed" and outcome == "completed":
+                counts["retry_recovered" if key in affected else "auto_corrected"] += 1
+            else:
+                counts["unresolved"] += 1
         if observed_failure:
             self.cases_with_output_failure += 1
             if state == "completed":
                 self.completed_cases_with_output_failure += 1
 
     def present(self):
+        issue_cases = []
+        for (name, kind), counts in sorted(self.case_outcomes.items()):
+            recovered = counts["auto_corrected"] + counts["retry_recovered"]
+            resolved = recovered + counts["failed"] + counts["other_failure"]
+            issue_cases.append({"field": name, "type": kind, "affected_cases": sum(counts.values()),
+                "auto_corrected_cases": counts["auto_corrected"], "retry_recovered_cases": counts["retry_recovered"],
+                "failed_cases": counts["failed"], "other_failure_cases": counts["other_failure"],
+                "unresolved_cases": counts["unresolved"], "recovery_rate": recovered / resolved if resolved else None})
         return {"stage_states": dict(sorted(self.states.items())),
+                "issue_cases": issue_cases,
+                "affected_cases": self.affected_cases, "recovered_cases": self.recovered_cases,
+                "signature_retry_cases": self.partial_retry_cases,
+                "signature_recovered_cases": self.partial_recovered_cases,
                 "recorded_cases": self.recorded_cases, "unrecorded_cases": self.unrecorded_cases,
                 "attempt_outcomes": dict(sorted(self.outcomes.items())),
                 "cases_with_output_failure": self.cases_with_output_failure,

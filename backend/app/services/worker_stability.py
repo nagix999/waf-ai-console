@@ -20,7 +20,7 @@ from .worker_db_checks import worker_check_engine
 logger = logging.getLogger("waf-worker")
 COORDINATION_BUSY_TIMEOUT_MS = 500
 _PINNED_WORKERS = {f"waf-system-v2.{version}": f"..worker_v2{version:02d}"
-                   for version in range(21, 46) if version != 33}
+                   for version in range(21, 48) if version != 33}
 
 
 class AnalysisLease:
@@ -89,7 +89,7 @@ def _monitor_lease(engine, claim, expires_at, lease_seconds, *, read_engine=None
 
 
 def _analysis_processor(analysis, crypto):
-    from .worker_runtime_v245 import execution_rules, process_moduagent
+    from .worker_runtime_v247 import execution_rules, process_moduagent
 
     # Resolve the encrypted pin once instead of revalidating its manifest at
     # each link in the archived runtime dispatch chain.

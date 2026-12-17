@@ -55,6 +55,21 @@ const fieldNames = {
   recommended_checks: ["확인 사항", "Checks"], tuning_recommendation: ["정책 제안", "Policy suggestion"],
 };
 const issueNames = {
+  output_limit: ["출력 한도 초과", "Output limit reached"],
+  timeout: ["응답 시간 초과", "Response timeout"],
+  incomplete_unspecified: ["응답 미완료", "Incomplete response"],
+  validation_unrecorded: ["검증 사유 미기록", "Validation cause not recorded"],
+  false_positive_requires_none_severity: ["오탐 판정과 심각도 불일치", "False positive with incorrect severity"],
+  inconclusive_requires_unknown_severity: ["보류 판정과 심각도 불일치", "Inconclusive verdict with incorrect severity"],
+  true_positive_requires_threat_severity: ["정탐의 심각도 미지정", "Missing threat severity"],
+  decisive_verdict_disallows_missing_condition: ["확정 판정에 미확인 조건이 남음", "Unresolved condition on a decisive verdict"],
+  signature_exact_requires_match: ["시그니처 일치점 누락", "Missing signature match"],
+  signature_exact_disallows_mismatch: ["일치로 분류했지만 차이 또는 제약이 있음", "Exact match with differences or limitations"],
+  signature_partial_requires_match_and_mismatch: ["부분 일치 설명에 일치점 또는 차이점 누락", "Incomplete partial signature match"],
+  signature_mismatch_requires_difference: ["시그니처와 다른 점 누락", "Missing signature difference"],
+  signature_unknown_requires_reason: ["시그니처 비교가 어려운 이유 누락", "Missing reason for an unknown match"],
+  signature_detail_requires_explanation: ["시그니처 비교 설명 부족", "Incomplete signature explanation"],
+  signature_relation_changed: ["부분 교정에서 일치 여부 변경", "Signature relation changed during repair"],
   evidence_text_required: ["근거 설명 누락", "Missing evidence explanation"],
   evidence_source_repeated: ["근거 원문 중복", "Repeated source"],
   evidence_expansion_limit: ["근거 수 초과", "Too many evidence items"],
@@ -93,14 +108,24 @@ export function performanceIssueLabel(key, words = ko => ko) {
   return words(...(label || (jsonIssues.has(key) ? ["JSON 형식 오류", "Invalid JSON"] : typeIssues.has(key) ? ["타입 또는 값 제한 오류", "Invalid type or value"] : ["기타 출력 검증 오류", "Other output validation issue"])));
 }
 
+const issueType = key => knownName(issueNames, key) || (jsonIssues.has(key) || typeIssues.has(key) ? key : null);
+const outcomeCounts = ["affected_cases", "auto_corrected_cases", "retry_recovered_cases", "failed_cases", "other_failure_cases", "unresolved_cases"];
+function caseIssue(raw) {
+  const item = mapping(raw), rate = number(item.recovery_rate);
+  return { field: knownName(fieldNames, item.field), type: issueType(item.type),
+    ...Object.fromEntries(outcomeCounts.map(key => [key, performanceCount(item[key])])),
+    recovery_rate: rate !== null && rate <= 1 ? rate : null };
+}
+
 function roleSummary(raw) {
   const source = mapping(raw), failure = mapping(source.output_failures), outcomes = mapping(failure.attempt_outcomes);
   return { accounting: Object.fromEntries(accountingFields.map(key => [key, performanceCount(mapping(source.accounting)[key])])),
     ...Object.fromEntries(roleFields.map(key => [key, performanceMetric(source[key])])),
     tokens: Object.fromEntries(["input_tokens", "output_tokens", "first_attempt_output_tokens"].map(key => [key, tokenMetric(mapping(source.tokens)[key])])),
-    output_failures: { ...Object.fromEntries(["recorded_cases", "unrecorded_cases", "cases_with_output_failure", "completed_cases_with_output_failure", "validation_attempts_without_recorded_issues"].map(key => [key, performanceCount(failure[key])])),
+    output_failures: { ...Object.fromEntries(["recorded_cases", "unrecorded_cases", "cases_with_output_failure", "completed_cases_with_output_failure", "validation_attempts_without_recorded_issues", "signature_retry_cases", "signature_recovered_cases", "affected_cases", "recovered_cases"].map(key => [key, performanceCount(failure[key])])),
       attempt_outcomes: Object.fromEntries(["completed", "output_validation", "output_limit", "timeout", "incomplete_unspecified", "unrecorded"].map(key => [key, performanceCount(outcomes[key])])),
-      validation_issues: Array.isArray(failure.validation_issues) ? failure.validation_issues.map(item => ({ field: knownName(fieldNames, item?.field), type: knownName(issueNames, item?.type) || (jsonIssues.has(item?.type) || typeIssues.has(item?.type) ? item.type : null), attempts: performanceCount(item?.attempts) })).filter(item => item.attempts !== null) : [],
+      issue_cases: Array.isArray(failure.issue_cases) ? failure.issue_cases.map(caseIssue).filter(item => item.affected_cases > 0) : [],
+      validation_issues: Array.isArray(failure.validation_issues) ? failure.validation_issues.map(item => ({ field: knownName(fieldNames, item?.field), type: issueType(item?.type), attempts: performanceCount(item?.attempts) })).filter(item => item.attempts !== null) : [],
     } };
 }
 

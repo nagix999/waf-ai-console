@@ -253,3 +253,26 @@ test("statistics compact mode keeps all four timing cards visible and retains st
   for (const phrase of ["첫 출력량", "전체 출력량", "출력 문제와 교정", "20.0%", "2 / 10"]) assert.ok(html.indexOf(phrase) > html.indexOf("<details"), phrase);
   assert.equal(JSON.stringify(source), before);
 });
+
+test("case recovery separates final causes from earlier failures in both languages", () => {
+  const source = fixture();
+  const issue = { field: "signature_assessment", type: "signature_mismatch_requires_difference",
+    affected_cases: 5, retry_recovered_cases: 2, auto_corrected_cases: 0,
+    failed_cases: 1, other_failure_cases: 1, unresolved_cases: 1, recovery_rate: .5 };
+  source.roles.primary.output_failures = { ...source.roles.primary.output_failures,
+    affected_cases: 7, recovered_cases: 4, signature_retry_cases: 3, signature_recovered_cases: 2,
+    issue_cases: [issue, { ...issue, field: "threat_analysis", type: "false_positive_requires_none_severity",
+      affected_cases: 2, retry_recovered_cases: 0, auto_corrected_cases: 2,
+      failed_cases: 0, other_failure_cases: 0, unresolved_cases: 0, recovery_rate: 1 }] };
+  source.roles.verifier.output_failures.issue_cases = [{ ...issue, field: "PRIVATE_FIELD", type: "PRIVATE_TEXT",
+    recovery_rate: 5, failed_cases: 2 }, { ...issue, type: "summary_must_describe_request", affected_cases: "BAD" }];
+  const html = render(source);
+  for (const label of ["출력 문제 발생 7", "해당 단계 복구 완료 4", "시그니처 부분 교정으로 복구 2 / 3",
+    "시그니처와 다른 점 누락", "오탐 판정과 심각도 불일치", "다른 사유로 실패 1", "미확정 1", "자동 보정",
+    "재시도 복구", "최종 실패", "복구율", "50.0%", "100.0%"]) assert.ok(html.includes(label), label);
+  assert.doesNotMatch(html, /PRIVATE_|500\.0%|BAD|분석 요약 내용 오류/);
+  const english = render(source, { words: (ko, en) => en });
+  assert.match(english, /Missing signature difference/);
+  assert.match(english, /Recovered by signature repair 2 \/ 3/);
+  assert.doesNotMatch(english, /[가-힣]|PRIVATE_/);
+});

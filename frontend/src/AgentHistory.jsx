@@ -92,6 +92,17 @@ export function StepMetrics({ metadata = {} }) {
   ].map(([label, value]) => <div key={label}><dt>{label}</dt><dd>{value}</dd></div>)}</dl><p className="ux-muted">{w("토큰은 마지막 호출의 기록이며, 재시도를 포함한 단계 전체 사용량은 아닙니다.", "Tokens describe the last call, not the entire step including retries.")}</p></div>;
 }
 
+function severityChange(attempt) {
+  const value = attempt?.severity_correction;
+  if (!value || attempt.finish_reason !== "completed" || attempt.provider_finish_reason !== "stop" || attempt.error_code) return null;
+  if (!["NONE", "UNKNOWN", "LOW", "MEDIUM", "HIGH", "CRITICAL"].includes(value.from) || value.from === value.to) return null;
+  if ((value.type === "false_positive_requires_none_severity" && value.to === "NONE")
+    || (value.type === "inconclusive_requires_unknown_severity" && value.to === "UNKNOWN")) {
+    return `${value.from} → ${value.to}`;
+  }
+  return null;
+}
+
 export function RepairSummary({ metadata }) {
   const w = useR5Words();
   const grounding = metadata?.evidence_grounding_retry;
@@ -102,9 +113,17 @@ export function RepairSummary({ metadata }) {
     : [metadata?.output_validation_retry];
   const known = calls.length && calls.every(call => Number.isInteger(call?.attempt_count) && call.attempt_count > 0);
   const formatRetries = known ? calls.reduce((sum, call) => sum + call.attempt_count - 1, 0) : null;
+  const attempts = calls.flatMap(call => Array.isArray(call?.attempts) ? call.attempts : []);
+  const changes = attempts.map(severityChange).filter(Boolean);
+  const partial = attempts.find(attempt => attempt?.repair_scope === "signature_assessment");
   if (!grounding && !metadata?.output_validation_retry) return null;
   return <dl className="inspection-repair-summary">
     <div><dt>{w("출력 형식 재시도", "Output format retries")}</dt><dd>{formatRetries === null ? w("미기록", "Not recorded") : w(`${formatRetries}회`, String(formatRetries))}</dd></div>
+    {changes.length > 0 && <div><dt>{w("심각도 자동 보정", "Automatic severity correction")}</dt><dd>{changes.join(", ")}</dd></div>}
+    {partial && <div><dt>{w("시그니처 부분 교정", "Signature-only repair")}</dt><dd>
+      {partial.finish_reason === "completed" && partial.provider_finish_reason === "stop" && !partial.error_code
+        ? w("전체 검증 통과", "Full validation passed") : w("미적용", "Not applied")}
+    </dd></div>}
     <div><dt>{w("근거 인용 교정", "Evidence citation repairs")}</dt><dd>{Number.isInteger(grounding?.attempt_count) && grounding.attempt_count > 0 ? w(`${grounding.attempt_count - 1}회`, String(grounding.attempt_count - 1)) : w("미기록", "Not recorded")}</dd></div>
     {grounding?.attempted && <div><dt>{w("교정 결과", "Repair result")}</dt><dd>{grounding.recovered ? w("원문 대조 통과", "Source verification passed") : w("교정 미완료", "Repair incomplete")}</dd></div>}
   </dl>;

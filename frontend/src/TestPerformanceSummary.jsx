@@ -17,6 +17,35 @@ function MetricCell({ metric, words: w, note }) {
   return <><strong>{durationText(metric.mean_ms, w)}</strong><small>{note || recorded(metric, w)}</small></>;
 }
 
+function CaseRecovery({ roles, words: w }) {
+  const rows = roles.flatMap(({ role, output_failures }) => output_failures.issue_cases
+    .map((item, index) => ({ ...item, role, rowKey: `${role}-case-${index}` })))
+    .sort((a, b) => b.failed_cases - a.failed_cases || b.affected_cases - a.affected_cases);
+  if (!rows.length) return null;
+  const countColumn = (id, header) => ({ id, header, width: "11%", className: "numeric", render: row => performanceNumber(row[id]) });
+  const columns = [
+    { id: "type", header: w("발생 사유", "Issue"), width: "30%", render: row => <>
+      <strong>{performanceIssueLabel(row.type, w)}</strong>
+      <small>{[performanceFieldLabel(row.field, w),
+        row.other_failure_cases > 0 && w(`다른 사유로 실패 ${performanceNumber(row.other_failure_cases)}`, `Failed elsewhere ${performanceNumber(row.other_failure_cases)}`),
+        row.unresolved_cases > 0 && w(`미확정 ${performanceNumber(row.unresolved_cases)}`, `Unresolved ${performanceNumber(row.unresolved_cases)}`),
+      ].filter(Boolean).join(" / ")}</small>
+    </> },
+    { id: "role", header: w("단계", "Stage"), width: "13%", render: row => roleLabel(row.role, w) },
+    countColumn("affected_cases", w("발생 문항", "Affected")),
+    countColumn("auto_corrected_cases", w("자동 보정", "Auto-fixed")),
+    countColumn("retry_recovered_cases", w("재시도 복구", "Retry recovery")),
+    countColumn("failed_cases", w("최종 실패", "Final failures")),
+    { id: "recovery_rate", header: w("복구율", "Recovery rate"), width: "13%", className: "numeric",
+      render: row => <strong>{fraction(row.recovery_rate)}</strong> },
+  ];
+  return <>
+    <DataTable className="test-performance-case-table" label={w("사유별 문항과 복구 결과", "Case recovery by issue")} data={rows} columns={columns} getRowId={row => row.rowKey} />
+    <p className="test-performance-note">{w("같은 단계에서 같은 사유가 반복돼도 한 문항으로 셉니다. 여러 사유가 있으면 각 행에 포함합니다. 최종 실패는 해당 단계의 마지막 시도에 남은 사유만 셉니다.", "Each case counts once per stage and issue. Cases may appear in several rows. Final failures count only issues on the last attempt of a failed stage.")}</p>
+    <p className="test-performance-note">{w("복구율은 결과가 확정된 문항 중 자동 보정 또는 재시도로 해당 단계를 완료한 비율입니다. 시그니처 부분 교정은 재시도에 포함합니다.", "Recovery rate is the share of resolved cases where the stage completed after an automatic fix or retry. Retries include signature-only repairs.")}</p>
+  </>;
+}
+
 export function PerformanceSummaryContent({ summary, words: w = ko => ko, compact = false }) {
   const data = performanceSummary(summary);
   if (!data) return <p className="test-performance-note">{w("이 테스트에는 처리 시간 통계가 제공되지 않습니다.", "Performance statistics are not available for this test.")}</p>;
@@ -41,6 +70,8 @@ export function PerformanceSummaryContent({ summary, words: w = ko => ko, compac
   ];
   const pendingDisplay = [display.states.pending, display.states.running].every(value => value !== null) ? display.states.pending + display.states.running : null;
   const Detail = compact ? "details" : "div";
+  const hasCaseCounts = roles.some(row => row.output_failures.issue_cases.length);
+  const AttemptDetail = hasCaseCounts ? "details" : "div";
   return <>
     <p className="test-performance-note">{w("선택한 문항 조건에 맞는 전체 범위입니다. 집계 기준, 항목 검색과 페이지 변경에는 영향을 받지 않습니다.", "Covers all cases matching the case filters. Grouping, group search and pagination do not change the scope.")} {w("전체 문항", "All cases")} {performanceNumber(data.cases)}.</p>
     <TimingSummaryCards timings={timings} words={w} />
@@ -55,8 +86,25 @@ export function PerformanceSummaryContent({ summary, words: w = ko => ko, compac
     </div>
     <div className="test-performance-failures">
       <h4>{w("출력 문제와 교정", "Output issues and recovery")}</h4>
-      <div className="test-performance-recovery">{roles.map(row => <div key={row.role}><p><strong>{roleLabel(row.role, w)}</strong><span>{w("출력 문제 발생", "Cases with output issues")} {performanceNumber(row.output_failures.cases_with_output_failure)}</span><span>{w("해당 단계 복구 완료", "Stage recovered")} {performanceNumber(row.output_failures.completed_cases_with_output_failure)}</span></p>{outcomeLabels.some(([key]) => row.output_failures.attempt_outcomes[key] > 0) && <p className="test-performance-outcomes"><span>{w("시도 기준", "Attempts")}:</span>{outcomeLabels.filter(([key]) => row.output_failures.attempt_outcomes[key] > 0).map(([key, label]) => <span key={key}>{label} {performanceNumber(row.output_failures.attempt_outcomes[key])}</span>)}</p>}</div>)}</div>
-      {!!issues.length && <><DataTable className="test-performance-issue-table" label={w("많이 발생한 출력 검증 사유", "Most frequent output validation issues")} data={issues} columns={issueColumns} getRowId={row => row.rowKey} /><p className="test-performance-note">{w("많이 기록된 검증 사유를 최대 5개 표시합니다. 한 시도에 여러 사유가 있을 수 있으며, 교정 후 성공한 문항도 포함합니다.", "Shows up to 5 most frequently recorded validation issues. One attempt can have several issues; successfully recovered cases are included.")}</p></>}
+      <div className="test-performance-recovery">{roles.map(({ role, output_failures: stats }) => <div key={role}>
+        <p><strong>{roleLabel(role, w)}</strong>
+          <span>{w("출력 문제 발생", "Cases with output issues")} {performanceNumber(stats.affected_cases ?? stats.cases_with_output_failure)}</span>
+          <span>{w("해당 단계 복구 완료", "Stage recovered")} {performanceNumber(stats.recovered_cases ?? stats.completed_cases_with_output_failure)}</span>
+        </p>
+        {stats.signature_retry_cases > 0 && <p>
+          <span>{w("시그니처 부분 교정으로 복구", "Recovered by signature repair")} {performanceNumber(stats.signature_recovered_cases)} / {performanceNumber(stats.signature_retry_cases)}</span>
+        </p>}
+        {outcomeLabels.some(([key]) => stats.attempt_outcomes[key] > 0) && <p className="test-performance-outcomes">
+          <span>{w("시도 기준", "Attempts")}</span>
+          {outcomeLabels.filter(([key]) => stats.attempt_outcomes[key] > 0)
+            .map(([key, label]) => <span key={key}>{label} {performanceNumber(stats.attempt_outcomes[key])}</span>)}
+        </p>}
+      </div>)}</div>
+      <CaseRecovery roles={roles} words={w} />
+      {!!issues.length && <AttemptDetail className="test-performance-attempts">
+        {hasCaseCounts && <summary>{w("시도 횟수로 보기", "View attempt counts")}</summary>}
+        <DataTable className="test-performance-issue-table" label={w("많이 발생한 출력 검증 사유", "Most frequent output validation issues")} data={issues} columns={issueColumns} getRowId={row => row.rowKey} /><p className="test-performance-note">{w("많이 기록된 검증 사유를 최대 5개 표시합니다. 한 시도에 여러 사유가 있을 수 있으며, 교정 후 성공한 문항도 포함합니다.", "Shows up to 5 most frequently recorded validation issues. One attempt can have several issues; successfully recovered cases are included.")}</p>
+      </AttemptDetail>}
       <p className="test-performance-note">{w("출력량, 재시도 시간과 근거 정리 대기를 함께 비교하세요. 집계만으로 지연 원인이 확정되지는 않습니다.", "Compare output tokens, retry time and evidence-presentation waiting. Aggregates alone do not establish the cause of slowness.")}</p>
     </div>
     </Detail>

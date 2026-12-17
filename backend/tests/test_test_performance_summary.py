@@ -320,3 +320,66 @@ def test_large_synthetic_cohort_uses_fixed_scalar_queries(client, event_payload)
     assert CANARY not in json.dumps(result)
     print("synthetic_performance_summary_benchmark " + json.dumps({
         "cases": count + 8, "elapsed_ms": elapsed_ms, "queries": len(statements), "query_ms": query_ms}))
+
+
+def test_issue_recovery_is_per_case_per_role_and_last_failure_only():
+    cause = {"field": "signature_assessment.mismatched_points", "type": "signature_mismatch_requires_difference"}
+    bad = {"error_code": "output_validation_failed", "finish_reason": "failed", "provider_finish_reason": "stop",
+           "validation_issues": [cause, cause]}
+    limit = {"error_code": "model_output_incomplete", "finish_reason": "failed", "provider_finish_reason": "length"}
+    ok = {"error_code": None, "finish_reason": "completed", "provider_finish_reason": "stop"}
+    fixed = {**ok, "severity_correction": {"type": "false_positive_requires_none_severity", "from": "HIGH", "to": "NONE"}}
+    def step(*values, state="completed", name="llm_primary"):
+        return phase({"output_validation_retry": {"attempt_count": len(values), "attempts": list(values)}},
+                     name=name, state=state)
+    rows = [
+        record(steps=[step(bad, bad, {**ok, "repair_scope": "signature_assessment"}),
+                      step(bad, state="failed", name="llm_verifier")]),
+        record(steps=[step(bad, limit, state="failed")]),
+        record(steps=[step(bad, bad, state="failed")]),
+        record(steps=[step(bad, state="running")]),
+        record(steps=[step(fixed)]),
+        record(steps=[step({**fixed, "severity_correction": {"type": CANARY, "from": "LOW", "to": "NONE"}})]),
+    ]
+    report = summarize_performance(rows)
+    assert CANARY not in json.dumps(report)
+    primary = report["roles"]["primary"]["output_failures"]
+    assert primary["affected_cases"] == 5 and primary["recovered_cases"] == 2
+    assert primary["signature_retry_cases"] == primary["signature_recovered_cases"] == 1
+    assert primary["validation_issues"][0]["attempts"] == 6
+    grouped = {row["type"]: row for row in primary["issue_cases"]}
+    assert grouped[cause["type"]] == {"field": "signature_assessment", "type": cause["type"],
+        "affected_cases": 4, "auto_corrected_cases": 0, "retry_recovered_cases": 1, "failed_cases": 1,
+        "other_failure_cases": 1, "unresolved_cases": 1, "recovery_rate": 1 / 3}
+    assert grouped["output_limit"]["failed_cases"] == 1
+    assert grouped["false_positive_requires_none_severity"]["auto_corrected_cases"] == 1
+    verifier = report["roles"]["verifier"]["output_failures"]["issue_cases"]
+    assert len(verifier) == 1 and verifier[0]["failed_cases"] == 1 and verifier[0]["recovery_rate"] == 0
+
+
+def test_sql_projection_tracks_nested_automatic_and_partial_repairs_once(client, event_payload, monkeypatch):
+    run = fixture_run(client, event_payload)
+    ids = [item["analysis_id"] for item in run["items"]]
+    first = attempts((100, 20, 10), (50, 20, 5))
+    first["attempts"][0].update(error_code="output_validation_failed", provider_finish_reason="stop",
+        finish_reason="failed", validation_issues=[{"field": "signature_assessment.mismatched_points",
+                                                  "type": "signature_mismatch_requires_difference"}])
+    first["attempts"][1].update(repair_scope="signature_assessment", provider_finish_reason="stop")
+    second = attempts((100, 20, 10))
+    second["attempts"][0].update(provider_finish_reason="stop", severity_correction={
+        "type": "inconclusive_requires_unknown_severity", "from": "LOW", "to": "UNKNOWN", "ignored": CANARY})
+    with client.app.state.session_factory() as db:
+        db.get(NamedRun, run["id"]).execution_mode = "moduagent"
+        for identifier, output in zip(ids, [first, second]):
+            add_run(db, identifier, metadata={"output_validation_retry": output, "evidence_grounding_retry": {
+                "attempt_count": 1, "attempts": [{"output_validation_retry": output}]}})
+        db.commit()
+    monkeypatch.setattr(client.app.state.crypto, "decrypt_text", lambda _: pytest.fail("No trace decryption"))
+    result = summary(client, run)
+    assert CANARY not in json.dumps(result)
+    counts = result["roles"]["primary"]["output_failures"]
+    assert counts["affected_cases"] == counts["recovered_cases"] == 2
+    assert counts["signature_retry_cases"] == counts["signature_recovered_cases"] == 1
+    rows = {row["type"]: row for row in counts["issue_cases"]}
+    assert rows["inconclusive_requires_unknown_severity"]["auto_corrected_cases"] == 1
+    assert rows["signature_mismatch_requires_difference"]["retry_recovered_cases"] == 1

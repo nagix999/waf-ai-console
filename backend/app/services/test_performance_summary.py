@@ -80,6 +80,10 @@ def _attempt_values(document, *, valid_object):
         _enum(f"json_extract({document},'$.provider_finish_reason')", latency.PROVIDER_FINISH_REASONS) + " AS provider_finish_reason",
         _enum(f"json_extract({document},'$.finish_reason')", latency.ATTEMPT_FINISH_REASONS) + " AS finish_reason",
         _validation_issues(document) + " AS validation_issues",
+        _enum(f"json_extract({document},'$.repair_scope')", ("signature_assessment",)) + " AS repair_scope",
+        _enum(f"json_extract({document},'$.severity_correction.type')", latency.CORRECTED_SEVERITIES) + " AS correction_type",
+        _enum(f"json_extract({document},'$.severity_correction.from')", latency.SEVERITIES) + " AS correction_from",
+        _enum(f"json_extract({document},'$.severity_correction.to')", latency.SEVERITIES) + " AS correction_to",
         _number(document, "$.usage.input_tokens", _TOKEN_LIMIT) + " AS input_tokens",
         _number(document, "$.usage.output_tokens", _TOKEN_LIMIT) + " AS output_tokens",
     ])
@@ -89,9 +93,11 @@ def _attempt_record(row):
     if not row["valid_object"]:
         return None
     return {key: row[key] for key in (
-        "duration_ms", "retry_kind", "error_code", "error_code_present", "provider_finish_reason", "finish_reason")} | {
+        "duration_ms", "retry_kind", "error_code", "error_code_present", "provider_finish_reason", "finish_reason", "repair_scope")} | {
         "error_code_present": bool(row["error_code_present"]),
         "validation_issues": json.loads(row["validation_issues"]) if row["validation_issues"] else None,
+        "severity_correction": {"type": row["correction_type"], "from": row["correction_from"],
+                                "to": row["correction_to"]} if row["correction_type"] else None,
         "usage": {"input_tokens": row["input_tokens"], "output_tokens": row["output_tokens"]}}
 
 

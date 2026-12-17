@@ -16,7 +16,7 @@ from .services.parser_rule_versions import RuleSnapshotOptions
 
 LEGACY_EXCERPT_LIMIT = 300
 FIELD_ALIGNED_EXCERPT_LIMIT = 500
-FIELD_ALIGNED_RULES_VERSION = "waf-system-v2.45"
+FIELD_ALIGNED_RULES_VERSIONS = {"waf-system-v2.45", "waf-system-v2.46", "waf-system-v2.47"}
 
 
 class StoredResultInvalid(ValueError):
@@ -278,7 +278,7 @@ class AnalysisResultV3(ResultCore):
             length = len(item.excerpt)
             if length <= LEGACY_EXCERPT_LIMIT:
                 continue
-            if self.policy.fixed_rules_version != FIELD_ALIGNED_RULES_VERSION:
+            if self.policy.fixed_rules_version not in FIELD_ALIGNED_RULES_VERSIONS:
                 raise ValueError("result_evidence_excerpt_limit_exceeded")
             if not item.source_spans or any(span.end - span.start != length for span in item.source_spans):
                 raise ValueError("result_evidence_excerpt_span_invalid")

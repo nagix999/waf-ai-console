@@ -357,3 +357,17 @@ def test_read_transaction_is_consistent_if_another_connection_adds_retry(tmp_pat
     second = cli.summarize_file(path, "synthetic-run")
     assert inserted and first["statuses"] == {"failed": 1}
     assert second["statuses"] == {"completed": 1}
+
+
+def test_automatic_severity_recovery_in_backup_uses_only_known_enums(tmp_path):
+    path = fixture_db(tmp_path / "output-recovered.db")
+    good = {"finish_reason": "completed", "provider_finish_reason": "stop", "repair_scope": MARKER,
+            "severity_correction": {"type": "false_positive_requires_none_severity", "from": "LOW",
+                                    "to": "NONE", "private": MARKER}}
+    with sqlite3.connect(path) as db:
+        db.execute("UPDATE agent_steps SET metadata_json=?", (json.dumps({"output_validation_retry": {
+            "attempt_count": 1, "attempts": [good]}}),))
+    assert MARKER not in json.dumps(read_fixture(path), default=str)
+    report = cli.summarize_file(path, "synthetic-run")["roles"]["primary"]["output_failures"]
+    assert report["issue_cases"][0]["auto_corrected_cases"] == 1
+    assert report["signature_retry_cases"] == 0

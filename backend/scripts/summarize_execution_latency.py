@@ -24,7 +24,7 @@ from sqlalchemy.dialects import sqlite
 
 from app.services.test_attempts import test_attempts
 from app.models import TestRunItem
-from app.services.execution_latency import (ATTEMPT_FINISH_REASONS, OUTPUT_ERROR_CODES,
+from app.services.execution_latency import (ATTEMPT_FINISH_REASONS, OUTPUT_ERROR_CODES, CORRECTED_SEVERITIES, SEVERITIES,
     PROVIDER_FINISH_REASONS, VALIDATION_FIELDS, VALIDATION_TYPES)
 
 CHUNK_SIZE = 100
@@ -150,6 +150,10 @@ def _attempt_values(document):
         _enum(f"json_extract({document},'$.provider_finish_reason')", PROVIDER_FINISH_REASONS) + " AS provider_finish_reason",
         _enum(f"json_extract({document},'$.finish_reason')", ATTEMPT_FINISH_REASONS) + " AS finish_reason",
         _validation_issues(document) + " AS validation_issues",
+        _enum(f"json_extract({document},'$.repair_scope')", ("signature_assessment",)) + " AS repair_scope",
+        _enum(f"json_extract({document},'$.severity_correction.type')", CORRECTED_SEVERITIES) + " AS correction_type",
+        _enum(f"json_extract({document},'$.severity_correction.from')", SEVERITIES) + " AS correction_from",
+        _enum(f"json_extract({document},'$.severity_correction.to')", SEVERITIES) + " AS correction_to",
     ])
 
 
@@ -170,6 +174,9 @@ def _attempt_record(row):
     return {"attempt": row["attempt"], "duration_ms": row["duration_ms"], "retry_kind": row["retry_kind"],
             "error_code": row["error_code"], "error_code_present": _as_bool(row["error_code_present"]),
             "provider_finish_reason": row["provider_finish_reason"], "finish_reason": row["finish_reason"],
+            "repair_scope": row["repair_scope"],
+            "severity_correction": {"type": row["correction_type"], "from": row["correction_from"],
+                                    "to": row["correction_to"]} if row["correction_type"] else None,
             "validation_issues": json.loads(row["validation_issues"]) if row["validation_issues"] else None}
 
 

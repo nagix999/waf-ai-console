@@ -6,7 +6,7 @@ import pytest
 
 from app.agent import (
     legacy_prompts_v239, legacy_prompts_v240, legacy_prompts_v241, legacy_prompts_v242,
-    legacy_prompts_v243, legacy_prompts_v244, legacy_prompts_v245, prompts,
+    legacy_prompts_v243, legacy_prompts_v244, legacy_prompts_v245, legacy_prompts_v246, legacy_prompts_v247, prompts,
 )
 from app.agent import evidence_pipeline_v239 as previous
 from app.agent import evidence_pipeline_v240 as candidate_pipeline
@@ -15,12 +15,13 @@ from app.models import Analysis, TestRun as Run, VLLMProfile
 from app.services.candidate_configurations import verify_configuration
 from app.services.evidence_relation_dispatch_v240 import empty_relations, validate_saved_relations
 from app.services.prompt_snapshots import load_analysis_prompt
-from test_candidate_configurations import candidate, direct
+import test_candidate_configurations as candidate_cases
 from test_mixed_evidence_relations_v238 import relations, result
 from test_production_promotion import BASE, qualified
 
 
 pytestmark = pytest.mark.usefixtures("registered_vllm_target", "legacy_evidence_editor_admissions")
+candidate = candidate_cases.candidate
 
 
 def test_candidate_manifest_preserves_previous_bytes_and_role_text():
@@ -38,31 +39,35 @@ def test_candidate_manifest_preserves_previous_bytes_and_role_text():
         candidate_pipeline.validate_pipeline_snapshot(before, candidate_pipeline.RULES_VERSION)
 
 
-def test_explicit_test_pins_candidate_and_default_keeps_v239(client, candidate, event_payload, monkeypatch):
-    monkeypatch.setattr(prompts, "TEST_CANDIDATE_RULES", legacy_prompts_v240)
+@pytest.mark.parametrize("rules", [legacy_prompts_v240, legacy_prompts_v246, legacy_prompts_v247])
+def test_explicit_test_pins_candidate_and_default_keeps_v239(client, candidate, event_payload, monkeypatch, rules):
     production = client.get(BASE).json()
     with client.app.state.session_factory() as db:
         db.get(VLLMProfile, candidate["primary_profile_id"]).is_test = True
         db.commit()
-    explicit = direct(client, {**event_payload, "vendor_score": 2}, candidate)
+    with monkeypatch.context() as patch:
+        patch.setattr(prompts, "TEST_CANDIDATE_RULES", rules)
+        explicit = candidate_cases.direct(client, {**event_payload, "vendor_score": 2}, candidate)
     implicit = client.post("/api/v1/test-runs", json={"name": "Default source boundary fixture",
         "idempotency_key": str(uuid.uuid4()), "event": event_payload})
     assert explicit.status_code == implicit.status_code == 202
     crypto = client.app.state.crypto
     with client.app.state.session_factory() as db:
-        for response, expected in ((explicit, candidate_pipeline.RULES_VERSION), (implicit, previous.RULES_VERSION)):
+        for response, expected in ((explicit, rules), (implicit, legacy_prompts_v239)):
             admitted = response.json()
             run = db.get(Run, admitted["id"])
             row = db.get(Analysis, admitted["items"][0]["analysis_id"])
             prompt = load_analysis_prompt(run, crypto)
-            assert prompt.fixed_rules_version == expected
+            assert prompt.fixed_rules_version == expected.FIXED_RULES_VERSION
+            assert prompt.primary_instructions.startswith(expected.FIXED_INSTRUCTIONS)
+            assert prompt.verifier_instructions.startswith(expected.FIXED_INSTRUCTIONS)
             assert load_analysis_prompt(row, crypto) == prompt
             assert verify_configuration(run, crypto, row)["evidence_pipeline"] == prompt.evidence_pipeline
     assert client.get(BASE).json() == production
 
 
 @pytest.mark.parametrize("rules", [legacy_prompts_v239, legacy_prompts_v240, legacy_prompts_v241,
-                                    legacy_prompts_v242, legacy_prompts_v243, legacy_prompts_v244, legacy_prompts_v245])
+                                    legacy_prompts_v242, legacy_prompts_v243, legacy_prompts_v244, legacy_prompts_v245, legacy_prompts_v246, legacy_prompts_v247])
 def test_official_test_approval_keeps_its_own_rules(client, event_payload, candidate, monkeypatch, rules):
     before = client.get(BASE).json()
     with monkeypatch.context() as patch:
