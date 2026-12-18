@@ -25,7 +25,7 @@ def _canonical(value):
 
 
 def _current_document(artifacts, rules_version):
-    from ..agent.evidence_pipeline_v247 import pipeline_for_rules
+    from ..agent.evidence_pipeline_v248 import pipeline_for_rules
 
     if rules_version not in artifacts:
         current = pipeline_for_rules(rules_version)
@@ -34,7 +34,7 @@ def _current_document(artifacts, rules_version):
 
 
 def current_pipeline_artifact(rules_version):
-    from ..agent.evidence_pipeline_v247 import pipeline_for_rules
+    from ..agent.evidence_pipeline_v248 import pipeline_for_rules
 
     artifacts = _artifacts.get()
     if artifacts is None:
@@ -44,7 +44,7 @@ def current_pipeline_artifact(rules_version):
 
 
 def verify_pipeline_artifact(snapshot, rules_version):
-    from ..agent.evidence_pipeline_v247 import validate_pipeline_snapshot
+    from ..agent.evidence_pipeline_v248 import archived_display_manifest, validate_pipeline_snapshot
 
     artifacts = _artifacts.get()
     if artifacts is None:
@@ -54,7 +54,14 @@ def verify_pipeline_artifact(snapshot, rules_version):
     if expected is None and snapshot is None:
         return
     try:
-        if expected is None or not hmac.compare_digest(_canonical(snapshot), expected):
-            raise ValueError()
+        actual = _canonical(snapshot)
+        if expected is not None:
+            if hmac.compare_digest(actual, expected):
+                return
+            # Reuse the same immutable file set for the display-only release.
+            archived = archived_display_manifest(json.loads(expected), rules_version)
+            if archived is not None and hmac.compare_digest(actual, _canonical(archived)):
+                return
     except (TypeError, ValueError):
-        raise ValueError("evidence_pipeline_snapshot_invalid") from None
+        pass
+    raise ValueError("evidence_pipeline_snapshot_invalid")

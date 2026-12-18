@@ -98,6 +98,7 @@ def diagnose(db, crypto):
         result["rules_version"] = rules_version
 
     pipeline = _pipeline_module()
+    baseline_options = {}
     missing = [name for name in _known_files(pipeline, rules_version)
                if not (Path(pipeline.__file__).parent / name).is_file()]
     if missing:
@@ -108,7 +109,11 @@ def diagnose(db, crypto):
         try:
             live = pipeline.pipeline_for_rules(rules_version)
             saved = document.get("evidence_pipeline")
-            pipeline.validate_pipeline_snapshot(saved, rules_version)
+            validated = pipeline.validate_pipeline_snapshot(saved, rules_version)
+            # Older containers only accept the live manifest. Pass a historical
+            # one only when this runtime has authenticated it in full.
+            if validated is not None and validated == saved and saved != live:
+                baseline_options["approved_pipeline"] = validated
         except (ValueError, TypeError) as exc:
             codes.append("implementation_artifact_unavailable" if str(exc) == "evidence_pipeline_unavailable"
                          else "implementation_manifest_mismatch")
@@ -163,7 +168,7 @@ def diagnose(db, crypto):
                 codes.append("approved_policy_version_missing")
             else:
                 try:
-                    snapshot = _build_snapshot(policy, crypto, rules=rules)
+                    snapshot = _build_snapshot(policy, crypto, rules=rules, **baseline_options)
                 except (ValueError, TypeError, AttributeError):
                     codes.append("approved_prompt_reconstruction_failed")
     else:

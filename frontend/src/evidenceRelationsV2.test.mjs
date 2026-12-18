@@ -48,7 +48,7 @@ test("field-aligned v3 display keeps exact quotes of up to 500 Unicode character
   const plan = buildEvidenceDisplayPlan(result, null, relations);
   assert.equal(validateEvidenceDisplayPlan(result, plan, relations), true);
   assert.equal(evidenceDisplayView(result, null, relations).items[0].excerpt, excerpt);
-  for (const version of ["waf-system-v2.46", "waf-system-v2.47"]) {
+  for (const version of ["waf-system-v2.46", "waf-system-v2.47", "waf-system-v2.48"]) {
     result.policy.fixed_rules_version = version;
     assert.equal(evidenceDisplayView(result, null, relations).items[0].excerpt, excerpt);
   }

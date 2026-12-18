@@ -46,10 +46,12 @@ def test_create_encrypted_immutable_catalog_and_audited_reads(client):
     first = create(client)
     second = create(client, parent_id=first["id"], entries=[{**ENTRY, "signature_explanation": "Revised synthetic reference."}])
     assert (first["version_no"], second["version_no"]) == (1, 2)
+    assert first["created_at"].endswith("+09:00")
     assert first["fingerprint"] != second["fingerprint"]
     assert first["entries"] == [ENTRY]
     listed = client.get(PREFIX).json()
     assert listed["active_version_id"] is None
+    assert all(item["created_at"].endswith("+09:00") for item in listed["items"])
     assert ENTRY["signature_explanation"] not in json.dumps(listed)
     assert ENTRY["reference_source"] not in json.dumps(listed)
     assert client.get(PREFIX + "/" + first["id"]).json()["entries"] == [ENTRY]

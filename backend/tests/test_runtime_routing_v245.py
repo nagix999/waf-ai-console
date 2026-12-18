@@ -8,7 +8,7 @@ import pytest
 from app import worker, worker_entrypoint_embeddings
 from app.agent import (
     evidence_pipeline_v244, evidence_pipeline_v245, evidence_pipeline_v246,
-    legacy_prompts_v245, legacy_prompts_v246, legacy_prompts_v247, prompts,
+    legacy_prompts_v245, legacy_prompts_v246, legacy_prompts_v247, legacy_prompts_v248, prompts,
 )
 from app.models import Analysis
 from app.services import worker_coordinator_stable
@@ -29,17 +29,17 @@ def test_current_candidate_keeps_the_exact_previous_pipeline():
     assert evidence_pipeline_v245.pipeline_for_rules("waf-system-v2.44") == previous
     assert evidence_pipeline_v245.pipeline_artifact()["input_version"] == "agent-input-v10"
     assert worker_entrypoint_embeddings.serve_analyses is worker_coordinator_stable.serve
-    assert prompts.TEST_CANDIDATE_RULES is legacy_prompts_v247
+    assert prompts.TEST_CANDIDATE_RULES is legacy_prompts_v248
     assert evidence_pipeline_v245.pipeline_artifact()["sha256"] == "d76269e83e5ca33ca1cfeafa67de182157d367dd0c71342b59d5323014de6b32"
     assert evidence_pipeline_v246.pipeline_for_rules("waf-system-v2.45") == evidence_pipeline_v245.pipeline_artifact()
 
 
 @pytest.mark.usefixtures("registered_vllm_target")
 @pytest.mark.parametrize("repair_source", [False, True], ids=["direct", "source-repair"])
-@pytest.mark.parametrize("rules", [legacy_prompts_v245, legacy_prompts_v246, legacy_prompts_v247])
+@pytest.mark.parametrize("rules", [legacy_prompts_v245, legacy_prompts_v246, legacy_prompts_v247, legacy_prompts_v248])
 def test_named_test_returns_a_complete_long_source_in_api_v3(client, candidate, event_payload, monkeypatch, repair_source, rules):
     monkeypatch.setattr(prompts, "TEST_CANDIDATE_RULES", rules)
-    raw = syslog_csv()
+    raw = syslog_csv() + (" /@/  \r\n" if rules is legacy_prompts_v248 else "")
     prepared = client.post("/api/v1/admin/parsers/bundled-candidates")
     assert prepared.status_code == 200
     parser = next(row for row in prepared.json()["items"] if row["engine_version"] == BODY_AWARE_HTTP_ENGINE)
@@ -54,6 +54,9 @@ def test_named_test_returns_a_complete_long_source_in_api_v3(client, candidate, 
         current = stage(request)
         document = user_document(request)
         items = document["evidence_candidates"]["items"]
+        if rules is legacy_prompts_v248:
+            assert "/@/" not in json.dumps(document)
+            assert any(item["excerpt"].endswith(",recorded") for item in items)
         first = next(item for item in items if FILENAME in item["excerpt"])
         if current == "source_repair":
             assert repair_source
@@ -71,7 +74,7 @@ def test_named_test_returns_a_complete_long_source_in_api_v3(client, candidate, 
         reply = wire()
         reply.update(verdict="false_positive", confidence_score=.61, decision_issue=None,
                      summary_ko="파일 이름과 처리 범위를 포함한 업무 기록입니다.")
-        reply["threat_analysis"]["severity"] = "LOW" if rules in (legacy_prompts_v246, legacy_prompts_v247) and not repair_source else "NONE"
+        reply["threat_analysis"]["severity"] = "LOW" if rules in (legacy_prompts_v246, legacy_prompts_v247, legacy_prompts_v248) and not repair_source else "NONE"
         source = next(item for item in items if item["field"] == "signature") if repair_source else first
         reply["evidence"] = [{"evidence_id": "e1", "source_id": source["source_id"],
                               "interpretation_ko": "업무 보고서의 파일 이름이 인용 필드에 기록되어 있습니다.",
@@ -96,7 +99,7 @@ def test_named_test_returns_a_complete_long_source_in_api_v3(client, candidate, 
     result = response.json()["result"]
     assert result["policy"]["fixed_rules_version"] == rules.FIXED_RULES_VERSION
     assert "severity_correction" not in response.text
-    if rules in (legacy_prompts_v246, legacy_prompts_v247) and not repair_source:
+    if rules in (legacy_prompts_v246, legacy_prompts_v247, legacy_prompts_v248) and not repair_source:
         stats = client.post(f"/api/v1/test-runs/{queued.json()['id']}/performance-summary", json={})
         assert stats.status_code == 200
         for role in ("primary", "verifier"):

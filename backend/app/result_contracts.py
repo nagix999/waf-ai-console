@@ -16,7 +16,7 @@ from .services.parser_rule_versions import RuleSnapshotOptions
 
 LEGACY_EXCERPT_LIMIT = 300
 FIELD_ALIGNED_EXCERPT_LIMIT = 500
-FIELD_ALIGNED_RULES_VERSIONS = {"waf-system-v2.45", "waf-system-v2.46", "waf-system-v2.47"}
+FIELD_ALIGNED_RULES_VERSIONS = {"waf-system-v2.45", "waf-system-v2.46", "waf-system-v2.47", "waf-system-v2.48"}
 
 
 class StoredResultInvalid(ValueError):

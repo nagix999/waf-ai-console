@@ -1,6 +1,7 @@
 """Offline diagnostics only: synthetic policy text, immutable output and SQLite RO."""
 
 from copy import deepcopy
+import hashlib
 import importlib.util
 import json
 from pathlib import Path
@@ -83,6 +84,32 @@ def rehash(state):
 def test_valid_baseline_uses_existing_archived_prompt_and_checksums(state):
     assert output(state) == {"diagnostic_version": 3, "status": "ok",
         "codes": ["production_prompt_ok"], "rules_version": "waf-system-v2.20"}
+
+
+def test_display_only_release_keeps_exact_approved_manifest_and_instructions(state):
+    from app.agent import legacy_prompts_v247
+    from app.services.pipeline_artifacts import pipeline_artifact_scope
+
+    prompt = prompt_snapshots._build_snapshot(state.policy, state.crypto, rules=legacy_prompts_v247)
+    # Exact file and manifest identities of the deployed KST-only release.
+    saved = deepcopy(prompt.evidence_pipeline)
+    saved["files"]["../services/signature_explanations.py"] = (
+        "0bfb7e5999f623821b6abf76a4e2e5dbaf69387e3893ab437616715aac5dda9e")
+    saved["sha256"] = "f681b71711463ae607bd18967e164eb39b482bcb738426a86d1d164cb248eb36"
+    state.approval.snapshot_json = {"prompt": prompt.metadata(), "evidence_pipeline": saved}
+    rehash(state)
+    assert output(state)["codes"] == ["production_prompt_ok"]
+    with pipeline_artifact_scope():
+        approved = prompt_snapshots.approved_production_prompt(state.db, state.crypto)
+        assert approved.evidence_pipeline == saved
+        assert approved.primary_instructions == prompt.primary_instructions
+        saved["files"]["input_builder_v245.py"] = "a" * 64
+        identity = {k: v for k, v in saved.items() if k != "sha256"}
+        saved["sha256"] = hashlib.sha256(json.dumps(identity, sort_keys=True, separators=(",", ":")).encode()).hexdigest()
+        rehash(state)
+        with pytest.raises(PromptSnapshotError):
+            prompt_snapshots.approved_production_prompt(state.db, state.crypto)
+    assert "implementation_manifest_mismatch" in output(state)["codes"]
 
 
 def test_no_approval_does_not_create_a_policy_or_baseline(state):

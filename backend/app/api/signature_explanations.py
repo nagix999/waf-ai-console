@@ -7,6 +7,7 @@ from sqlalchemy import func, select
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.orm import Session
 
+from ..time_display import display_times
 from ..database import get_db
 from ..models import AccessAudit, SignatureExplanationVersion
 from ..security import Principal, require_scope
@@ -54,7 +55,7 @@ def list_versions(db: DbSession, principal: Admin, limit: int = Query(25, ge=1, 
                        "signature_explanation_chars": 2000, "reference_source_chars": 1000}}
         _audit(db, principal, "list_signature_explanations", "all")
         db.commit()
-        return result
+        return display_times(result)
 
 
 @router.post("", status_code=201)
@@ -64,7 +65,7 @@ def save_version(payload: SignatureExplanationCreate, request: Request, db: DbSe
         result = version_detail(row, request.app.state.crypto)
         _audit(db, principal, "create_signature_explanation", row.id)
         db.commit()
-        return result
+        return display_times(result)
 
 
 @router.post("/match")
@@ -76,7 +77,7 @@ def preview_match(payload: SignatureExplanationMatch, request: Request, db: DbSe
         result = {"matched": entry is not None, "entry": entry, "version": version_summary(row)}
         _audit(db, principal, "preview_signature_explanation", row.id)
         db.commit()
-        return result
+        return display_times(result)
 
 
 @router.get("/{version_id}")
@@ -85,7 +86,7 @@ def detail(version_id: str, request: Request, db: DbSession, principal: Admin):
         result = version_detail(get_version(db, version_id), request.app.state.crypto)
         _audit(db, principal, "view_signature_explanation", version_id)
         db.commit()
-        return result
+        return display_times(result)
 
 
 @router.post("/{version_id}/activate")

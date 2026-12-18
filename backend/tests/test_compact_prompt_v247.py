@@ -35,7 +35,7 @@ def test_candidate_keeps_critical_decision_and_output_guidance():
 
 
 def test_only_explicit_candidate_gets_new_snapshot():
-    assert prompts.TEST_CANDIDATE_RULES is candidate
+    assert prompts.TEST_CANDIDATE_RULES.FIXED_INSTRUCTIONS == candidate.FIXED_INSTRUCTIONS
     assert prompts.FIXED_RULES_VERSION != candidate.FIXED_RULES_VERSION
     original = baseline.pipeline_artifact()
     assert original["sha256"] == "20783d8bc0aaa657aef107ea8dbea3e6478b7e3da7c544b8f22402cfd15fb11a"
