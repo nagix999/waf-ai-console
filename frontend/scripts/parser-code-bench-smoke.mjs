@@ -11,8 +11,8 @@ const root = fileURLToPath(new URL("..", import.meta.url));
 const output = mkdtempSync(join(tmpdir(), "waf-parser-code-bench-"));
 const assets = join(output, "dist");
 const base = "/api/v1/admin/parser-workbench";
-const baseline = "generic-http-v5";
-const candidate = "generic-http-v6";
+const baseline = "generic-http-v6";
+const candidate = "generic-http-v7";
 const candidateId = "00000680-1111-4111-8111-111111111111";
 const datasetId = "00000681-1111-4111-8111-111111111111";
 const caseId = "00000682-1111-4111-8111-111111111111";
@@ -47,6 +47,16 @@ const comparison = { raw_payload: raw, source_bytes: Buffer.byteLength(raw), sou
   results: [{ engine_version: baseline, parsed: previous, valid_source_spans: true },
     { engine_version: candidate, parsed, valid_source_spans: true }],
   changed_fields: [] };
+const preamble = "sample|수집 장비😀|정책 정보||";
+const offset = Array.from(preamble).length;
+const separated = { ...comparison, raw_payload: preamble + raw, results: [
+  { engine_version: baseline, valid_source_spans: true,
+    parsed: { parse_status: "failed", warnings: ["request_line_not_recognized"], raw_source_spans: {} } },
+  { engine_version: candidate, valid_source_spans: true, parsed: { ...parsed,
+    request_partition: { status: "separated", metadata_span: [0, offset], request_span: [offset, offset + Array.from(raw).length] },
+    raw_source_spans: { request_line: [[offset, offset + requestLine.length]], ...Object.fromEntries(
+      Object.entries(parsed.raw_source_spans).map(([key, spans]) => [key, spans.map(range => range.map(i => i + offset))])) } } },
+] };
 const emptyBodySpans = { ...parsed.raw_source_spans };
 delete emptyBodySpans.body;
 const emptyBodyComparison = { ...comparison, raw_payload: emptyBodyRaw, source_bytes: Buffer.byteLength(emptyBodyRaw),
@@ -125,12 +135,14 @@ const fixtureLargeDataset = ${JSON.stringify(largeDatasetId)};
 const fixtureTest = ${JSON.stringify(testRunId)};
 const fixtureTestCase = ${JSON.stringify(testCaseId)};
 const fixtureComparison = ${JSON.stringify(comparison)};
+const separatedLog = ${JSON.stringify(separated)};
 const fixtureEmptyBodyComparison = ${JSON.stringify(emptyBodyComparison)};
 const fixtureBatch = ${JSON.stringify(batch)};
 const fixtureDetails = ${JSON.stringify(details)};
 const fixtureLargeBatch = ${JSON.stringify(largeBatch)};
 const fixtureLargeDetails = ${JSON.stringify(largeDetails)};
 state.codeRequests = [];
+methods.embeddingProfiles = async () => ({items: []});
 let savedCodeParser = null;
 const oldParsers = methods.parsers;
 methods.parsers = async () => {
@@ -139,7 +151,7 @@ methods.parsers = async () => {
 };
 methods.bundledParserCandidates = async () => {
   state.codeRequests.push({path:'/api/v1/admin/parsers/bundled-candidates', method:'POST', cache:'no-store', payload:null});
-  savedCodeParser ||= {id:fixtureCandidate, name:'HTTP v6', engine_version:${JSON.stringify(candidate)}};
+  savedCodeParser ||= {id:fixtureCandidate, name:'HTTP v7', engine_version:${JSON.stringify(candidate)}};
   const catalog = await methods.parsers();
   return {...catalog, bundled_versions:[savedCodeParser]};
 };
@@ -150,8 +162,8 @@ export async function request(path, options = {}) {
   if (path === codeBase + '/code-parsers') return {items: [
     {engine_version:'generic-http-v3', name:'Generic HTTP v3', version_id:'generic-http-v3', active:true},
     {engine_version:'generic-http-v4', name:'Generic HTTP v4', version_id:null, active:false},
-    {engine_version:${JSON.stringify(baseline)}, name:'Generic HTTP v5', version_id:null, active:false},
-    {engine_version:${JSON.stringify(candidate)}, name:'Generic HTTP v6', version_id:savedCodeParser?.id || null, active:false},
+    {engine_version:${JSON.stringify(baseline)}, name:'Generic HTTP v6', version_id:null, active:false},
+    {engine_version:${JSON.stringify(candidate)}, name:'Generic HTTP v7', version_id:savedCodeParser?.id || null, active:false},
   ], active_version_id:'generic-http-v3', limits:{source_bytes:65536}};
   if (path === codeBase + '/catalog') return {dataset_versions:[{id:fixtureDataset, dataset_name:'합성 입력', name:'검토본'},
     {id:fixtureLargeDataset, dataset_name:'합성 일괄 입력', name:'검토본'}],
@@ -164,7 +176,7 @@ export async function request(path, options = {}) {
   if (path === codeBase + '/compare-code/dataset' && payload.dataset_version_id === fixtureDataset) return fixtureBatch;
   if (path === codeBase + '/compare-code/dataset' && payload.dataset_version_id === fixtureLargeDataset) return fixtureLargeBatch;
   if (path === codeBase + '/compare-code') {
-    if (!payload.source) return fixtureComparison;
+    if (!payload.source) return payload.raw_payload === separatedLog.raw_payload ? separatedLog : fixtureComparison;
     if (payload.source.test_run_id === fixtureTest && payload.source.case_id === fixtureTestCase) {
       return {...fixtureEmptyBodyComparison, source:{kind:'test_run', case_id:fixtureTestCase, case_name:'합성 테스트 문항'}};
     }
@@ -224,7 +236,7 @@ try {
   await bench.waitFor();
   const baselineSelect = bench.getByRole("combobox", { name: "기준 파서", exact: true });
   const candidateSelect = bench.getByRole("combobox", { name: "비교 파서", exact: true });
-  await baselineSelect.getByRole("option", { name: "HTTP v5", exact: true }).waitFor({ state: "attached" });
+  await baselineSelect.getByRole("option", { name: "HTTP v6", exact: true }).waitFor({ state: "attached" });
   assert.equal(await baselineSelect.inputValue(), baseline);
   assert.equal(await candidateSelect.inputValue(), candidate);
   assert.equal(await bench.getByRole("button", { name: /파서 만들기|LLM/ }).count(), 0);
@@ -236,14 +248,14 @@ try {
   const results = bench.getByRole("region", { name: "파싱 비교 결과" });
   const sourcePane = bench.getByRole("region", { name: "원문 입력" });
   const original = bench.locator("pre.pw-raw-source");
-  const version = results.getByRole("button", { name: "HTTP v6 HTTP 버전", exact: true });
+  const version = results.getByRole("button", { name: "HTTP v7 HTTP 버전", exact: true });
   await version.focus();
   await version.press("Enter");
   await original.locator("mark").waitFor();
   assert.equal(await original.locator("mark").textContent(), "HTTP/1.1");
   assert.equal(await original.textContent(), raw);
   assert.equal(await version.getAttribute("aria-pressed"), "true");
-  await results.getByRole("button", { name: "HTTP v6 본문", exact: true }).click();
+  await results.getByRole("button", { name: "HTTP v7 본문", exact: true }).click();
   assert.equal(await original.locator("mark").textContent(), body);
   const before = await page.evaluate(() => fixture.writes.length);
   assert.equal(before, 0, "Comparison should not register a version, start a model task or update Production");
@@ -253,7 +265,7 @@ try {
   await capture("01-manual-comparison");
 
   await page.setViewportSize({ width: 390, height: 844 });
-  await results.getByRole("button", { name: "HTTP v6 헤더", exact: true }).click();
+  await results.getByRole("button", { name: "HTTP v7 헤더", exact: true }).click();
   assert.equal(await original.locator("mark").textContent(), header);
   const narrowSource = await sourcePane.boundingBox();
   const narrowResults = await results.boundingBox();
@@ -261,6 +273,20 @@ try {
   await capture("02-narrow-comparison");
   await page.setViewportSize({ width: 1366, height: 768 });
 
+  await bench.getByRole("button", { name: "입력 수정", exact: true }).click();
+  await bench.getByRole("textbox", { name: "로그 원문", exact: true }).fill(preamble + raw);
+  await compare.click();
+  await original.locator(".pw-excluded-source").waitFor();
+  assert.equal(await original.locator(".pw-excluded-source").textContent(), preamble);
+  const scope = bench.getByRole("group", { name: "원문 표시 범위" });
+  await scope.getByRole("button", { name: /장비 정보/ }).click();
+  assert.equal(await original.textContent(), preamble);
+  await scope.getByRole("button", { name: /HTTP 요청/ }).click();
+  assert.equal(await original.textContent(), raw);
+  await version.press("Enter");
+  assert.equal(await original.textContent(), preamble + raw);
+  assert.equal(await original.locator("mark:not(.pw-excluded-source)").textContent(), "HTTP/1.1");
+  await capture("09-v7-request");
   const logSource = bench.getByRole("combobox", { name: "로그 출처", exact: true });
   const logSearch = bench.getByRole("searchbox", { name: "로그 이름 검색", exact: true });
   const testLogs = bench.getByRole("listbox", { name: "비교할 로그", exact: true });
@@ -281,7 +307,7 @@ try {
   const bodyCells = results.getByRole("row").filter({ has: page.getByRole("rowheader", { name: /^본문/ }) }).getByRole("cell");
   const queryCells = results.getByRole("row").filter({ has: page.getByRole("rowheader", { name: /^쿼리/ }) }).getByRole("cell");
   assert.deepEqual(await bodyCells.allTextContents(), [endMarker, "본문 없음"]);
-  assert.equal(await results.getByRole("button", { name: "HTTP v6 본문", exact: true }).count(), 0);
+  assert.equal(await results.getByRole("button", { name: "HTTP v7 본문", exact: true }).count(), 0);
   await logSearch.fill("표본 18");
   assert.equal(await testLogs.getByRole("option", { name: /일괄 비교 표본/ }).count(), 1);
   await testLogs.selectOption(largeCases.at(-1).row.case_id);
@@ -301,14 +327,14 @@ try {
   await summary.waitFor();
   assert.match(await summary.getByRole("heading", { name: /데이터셋 비교 결과/ }).textContent(), /5건/);
   const status = name => summary.getByRole("button", { name, exact: true });
-  const filters = [["HTTP v5 인식", 0], ["HTTP v5 미인식", 1], ["HTTP v6 인식", 1],
-    ["HTTP v6 일부 인식", 2], ["HTTP v6 미인식", 1], ["HTTP v6 비교 불가", 1]];
+  const filters = [["HTTP v6 인식", 0], ["HTTP v6 미인식", 1], ["HTTP v7 인식", 1],
+    ["HTTP v7 일부 인식", 2], ["HTTP v7 미인식", 1], ["HTTP v7 비교 불가", 1]];
   for (const [name, count] of filters) assert.equal(await status(name).locator("b").textContent(), String(count));
   assert.equal(await status("전체 보기").getAttribute("aria-pressed"), "true");
   const accessibility = await page.context().newCDPSession(page);
   const { root: documentNode } = await accessibility.send("DOM.getDocument");
   const { nodeId } = await accessibility.send("DOM.querySelector", {
-    nodeId: documentNode.nodeId, selector: '[aria-label="HTTP v6 일부 인식"]',
+    nodeId: documentNode.nodeId, selector: '[aria-label="HTTP v7 일부 인식"]',
   });
   const { nodes } = await accessibility.send("Accessibility.queryAXTree", { nodeId, role: "button" });
   assert.equal(nodes[0]?.description?.value, "2");
@@ -320,16 +346,16 @@ try {
   assert.deepEqual(await results.locator(".parser-code-state").allTextContents(), ["일부 인식", "인식"]);
   await capture("03-dataset-comparison");
 
-  await status("HTTP v6 인식").click();
+  await status("HTTP v7 인식").click();
   assert.equal(await datasetLogs.inputValue(), caseId);
   assert.ok(await previousLog.isDisabled());
   assert.ok(await nextLog.isDisabled());
-  await status("HTTP v6 일부 인식").focus();
-  await status("HTTP v6 일부 인식").press("Enter");
+  await status("HTTP v7 일부 인식").focus();
+  await status("HTTP v7 일부 인식").press("Enter");
   await waitForRaw(firstPartial);
   assert.deepEqual(await bodyCells.allTextContents(), ["미인식", "미인식"]);
   assert.equal(await datasetLogs.inputValue(), firstPartialId);
-  assert.equal(await status("HTTP v6 일부 인식").getAttribute("aria-pressed"), "true");
+  assert.equal(await status("HTTP v7 일부 인식").getAttribute("aria-pressed"), "true");
   assert.equal(await original.locator("mark").count(), 0);
   assert.ok(await previousLog.isDisabled());
   await nextLog.click();
@@ -344,18 +370,18 @@ try {
   await capture("05-narrow-filtered-dataset");
   await page.setViewportSize({ width: 1366, height: 768 });
 
-  await status("HTTP v6 미인식").click();
+  await status("HTTP v7 미인식").click();
   await waitForRaw(unread);
   assert.equal(await datasetLogs.inputValue(), unreadId);
   assert.deepEqual(await queryCells.allTextContents(), ["미인식", "미인식"]);
   await status("전체 보기").click();
   assert.equal(await datasetLogs.inputValue(), unreadId);
   assert.equal(await original.textContent(), unread);
-  await status("HTTP v6 비교 불가").click();
+  await status("HTTP v7 비교 불가").click();
   await results.getByRole("alert").waitFor();
   assert.equal(await datasetLogs.inputValue(), unavailableId);
   assert.equal(await original.count(), 0);
-  await status("HTTP v5 인식").click();
+  await status("HTTP v6 인식").click();
   await bench.getByText("이 상태에 해당하는 로그가 없습니다.", { exact: true }).waitFor();
   assert.equal(await datasetLogs.getByRole("option").count(), 0);
   assert.equal(await original.count(), 0);
@@ -373,7 +399,7 @@ try {
   await waitForRaw(largeCases[11].original);
   await nextLog.click();
   await waitForRaw(largeCases[12].original);
-  await status("HTTP v6 일부 인식").click();
+  await status("HTTP v7 일부 인식").click();
   assert.equal(await datasetLogs.getByRole("option").count(), 2);
   assert.equal(await datasetLogs.inputValue(), largeCases[12].row.case_id);
   await nextLog.click();
@@ -420,6 +446,7 @@ try {
   const singleCalls = calls.filter(item => item.path.endsWith("/compare-code")).map(item => item.payload);
   assert.deepEqual(singleCalls.filter(call => !call.source?.dataset_version_id), [
     { engine_versions: [baseline, candidate], raw_payload: raw },
+    { engine_versions: [baseline, candidate], raw_payload: preamble + raw },
     { engine_versions: [baseline, candidate], source: { test_run_id: testRunId, case_id: testCaseId } },
     { engine_versions: [baseline, candidate], source: { test_run_id: testRunId, case_id: largeCases.at(-1).row.case_id } },
   ]);
@@ -436,7 +463,7 @@ try {
   ]);
   assert.equal(calls.filter(item => item.path.endsWith("/source-preview")).length, 0);
 
-  await results.getByRole("button", { name: "HTTP v6로 테스트", exact: true }).click();
+  await results.getByRole("button", { name: "HTTP v7로 테스트", exact: true }).click();
   await page.waitForURL(`**/#evaluate/tests/new?candidate_parser_version_id=${candidateId}`);
   const parser = page.getByRole("combobox", { name: "파서 버전", exact: true });
   await parser.waitFor();
@@ -446,7 +473,7 @@ try {
   await capture("07-test-candidate");
   await page.goto("https://fixture.invalid/?fresh-catalog=1#evaluate/tests/new");
   const directParser = page.getByRole("combobox", { name: "파서 버전", exact: true });
-  await directParser.getByRole("option", { name: /HTTP v6/ }).waitFor({ state: "attached" });
+  await directParser.getByRole("option", { name: /HTTP v7/ }).waitFor({ state: "attached" });
   assert.notEqual(await directParser.inputValue(), candidateId, "Loading versions must not switch the selection");
   await directParser.selectOption(candidateId);
   assert.equal(await directParser.inputValue(), candidateId);

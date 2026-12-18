@@ -5,7 +5,7 @@ import NavigationAction from "./NavigationAction.jsx";
 import ParserJsonInspector from "./ParserJsonInspector.jsx";
 import ParserDatasetBatch, { ParserLogList, codeParserLabel as engineLabel, PARSER_CODE_STATES as STATUSES,
   filterParserLogs, parserDatasetLogs, preferredParserLog } from "./ParserDatasetBatch.jsx";
-import ParserSourceViewer from "./ParserSourceViewer.jsx";
+import ParserRequestSource from "./ParserRequestSource.jsx";
 import { parserWorkbenchApi as api } from "./parserWorkbenchApi.js";
 import { parserFieldValue } from "./parserWorkbench.js";
 import "./parserManagement.css";
@@ -113,7 +113,7 @@ export default function ParserCodeBench({ onReview }) {
   const { locale } = useConsolePreferences();
   const w = useCallback((ko, en) => locale === "en" ? en : ko, [locale]);
   const [catalog, setCatalog] = useState(null), [catalogError, setCatalogError] = useState(false), [attempt, setAttempt] = useState(0);
-  const [base, setBase] = useState("generic-http-v5"), [candidate, setCandidate] = useState("generic-http-v6");
+  const [base, setBase] = useState("generic-http-v6"), [candidate, setCandidate] = useState("generic-http-v7");
   const [kind, setKind] = useState("manual"), [raw, setRaw] = useState(""), [sourceId, setSourceId] = useState("");
   const [sources, setSources] = useState(null), [logs, setLogs] = useState(null), [caseId, setCaseId] = useState("");
   const [logSearch, setLogSearch] = useState("");
@@ -308,8 +308,8 @@ export default function ParserCodeBench({ onReview }) {
           <div className="parser-code-pane-head"><h2>{w("로그 원문", "Raw log")}</h2>
             {result && kind === "manual" && <button type="button" className="text-button" disabled={changing} onClick={() => { clearResult(); requestAnimationFrame(() => rawInput.current?.focus()); }}>{w("입력 수정", "Edit input")}</button>}</div>
           <div className="parser-code-pane-content">
-            {typeof shownRaw === "string" ? <ParserSourceViewer value={shownRaw} label={w("비교한 로그 원문", "Original log")}
-              highlighted={highlights} jumpKey={jump} resetKey={batchCase?.case_id || caseId} searchable /> : kind === "manual" ? <><textarea ref={rawInput} rows={10} value={raw} disabled={changing} spellCheck={false}
+            {typeof shownRaw === "string" ? <ParserRequestSource data={comparison} key={batchCase?.case_id || caseId}
+              highlights={highlights} jump={jump} w={w} /> : kind === "manual" ? <><textarea ref={rawInput} rows={10} value={raw} disabled={changing} spellCheck={false}
               aria-label={w("로그 원문", "Raw log")} aria-describedby="parser-code-size" placeholder={w("HTTP 요청이나 WAF 수집 문자열을 붙여 넣으세요.", "Paste an HTTP request or WAF capture.")}
               onChange={event => { clearResult(); setRaw(event.target.value); }} />
               <small id="parser-code-size" className={bytes > limit ? "error" : "ux-muted"}>{bytes.toLocaleString()} / {limit.toLocaleString()} B</small></>

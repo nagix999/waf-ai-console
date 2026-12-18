@@ -19,6 +19,7 @@ TEST_LOGS = PREFIX + "/code-test-runs/{}/logs"
 V3 = "generic-http-v3"
 V5 = "generic-http-v5"
 V6 = "generic-http-v6"
+V7 = "generic-http-v7"
 
 
 def test_local_comparison_is_admin_only_and_does_not_create_jobs(client, service_headers):
@@ -33,7 +34,7 @@ def test_local_comparison_is_admin_only_and_does_not_create_jobs(client, service
     response = client.get(CATALOG)
     assert response.status_code == 200 and response.headers["cache-control"] == "no-store"
     catalog = response.json()
-    assert [item["engine_version"] for item in catalog["items"]] == [V3, "generic-http-v4", V5, V6]
+    assert [item["engine_version"] for item in catalog["items"]] == [V3, "generic-http-v4", V5, V6, V7]
     assert catalog["items"][-1]["version_id"] is None
     assert catalog["limits"]["source_bytes"] == MAX_SOURCE_BYTES
 
@@ -192,6 +193,32 @@ def test_whole_dataset_comparison_returns_ordered_counts_and_lazy_detail(client,
     detail = response.json()
     assert detail["raw_payload"] == raw_examples[1]
     assert {row["engine_version"]: row["comparison_status"] for row in detail["results"]} == result["items"][-2]["statuses"]
+
+
+def test_v7_mixed_dataset_uses_one_engine_and_returns_original_positions_only_in_detail(client):
+    login(client)
+    plain = "GET /orders HTTP/1.1#015#012Host: example.test"
+    prefix = "category|device😀|기록||"
+    _, version_id, cases = _dataset(client, 2)
+    crypto = client.app.state.crypto
+    with client.app.state.session_factory() as db:
+        for identifier, raw in zip(cases, (plain, prefix + plain), strict=True):
+            db.get(ValidationDatasetItem, identifier).event_ciphertext = crypto.encrypt_text(json.dumps({"payload": raw}))
+        db.commit()
+    response = client.post(DATASET_COMPARE, json={"engine_versions": [V6, V7], "dataset_version_id": version_id})
+    assert response.status_code == 200
+    batch = response.json()
+    assert "category|" not in response.text and "request_partition" not in response.text
+    assert batch["counts"][V6]["success"] == 1 and batch["counts"][V7]["success"] == 2
+    row = next(item for item in batch["items"] if item["statuses"][V6] == "failed")
+    detail = client.post(COMPARE, json={"engine_versions": [V7], "source": {
+        "dataset_version_id": version_id, "case_id": row["case_id"]}})
+    assert detail.status_code == 200 and detail.headers["Cache-Control"] == "no-store"
+    data = detail.json()
+    result = data["results"][0]
+    assert result["valid_source_spans"] and result["comparison_status"] == "success"
+    start, end = result["parsed"]["request_partition"]["request_span"]
+    assert data["raw_payload"][:start] == prefix and data["raw_payload"][start:end] == plain
 
 
 def test_recognized_absence_and_unread_fields_have_consistent_detail_and_batch_status(client):

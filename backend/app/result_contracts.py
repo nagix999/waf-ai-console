@@ -16,7 +16,7 @@ from .services.parser_rule_versions import RuleSnapshotOptions
 
 LEGACY_EXCERPT_LIMIT = 300
 FIELD_ALIGNED_EXCERPT_LIMIT = 500
-FIELD_ALIGNED_RULES_VERSIONS = {"waf-system-v2.45", "waf-system-v2.46", "waf-system-v2.47", "waf-system-v2.48"}
+FIELD_ALIGNED_RULES_VERSIONS = {"waf-system-v2.45", "waf-system-v2.46", "waf-system-v2.47", "waf-system-v2.48", "waf-system-v2.49", "waf-system-v2.50"}
 
 
 class StoredResultInvalid(ValueError):
@@ -189,7 +189,7 @@ class EditorMetadata(StrictContract):
 class ParserMetadata(StrictContract):
     version_id: str = Field(min_length=1, max_length=36)
     engine_version: Literal[
-        "generic-http-v3", "generic-http-v4", "generic-http-v5", "generic-http-v6", "http-capture-v1", "http-capture-v2",
+        "generic-http-v3", "generic-http-v4", "generic-http-v5", "generic-http-v6", "generic-http-v7", "http-capture-v1", "http-capture-v2",
         "vendor-http-v2", "vendor-payload-v3", "vendor-payload-v4", "vendor-payload-v5",
     ]
     content_hash: str = Field(pattern=r"^[0-9a-f]{64}$")

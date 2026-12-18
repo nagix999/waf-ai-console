@@ -29,6 +29,27 @@
 .parser-code-pane-head h2 { margin: 0; font-size: 15px; }
 .parser-code-pane-head small { font-size: 12px; color: var(--muted); font-variant-numeric: tabular-nums; }
 .parser-code-pane-content { display: grid; gap: 12px; padding: 13px; min-width: 0; }
+.parser-request-source { display: flex; flex-direction: column; min-width: 0; min-height: 0; gap: 10px; }
+.parser-request-source > .pw-source-viewer { flex: 1 1 auto; min-width: 0; }
+.parser-request-split { display: grid; gap: 6px; }
+.parser-request-split > div { display: flex; gap: 5px; flex-wrap: wrap; }
+.parser-request-split small { font-size: 11px; color: var(--muted); line-height: 1.5; }
+.parser-request-split button {
+  display: inline-flex; gap: 6px; align-items: center; padding: 5px 9px; min-height: 32px;
+  font-size: 12px; color: var(--text); background: var(--panel); border: 1px solid var(--line); border-radius: 7px;
+}
+.parser-request-split button:hover {
+  color: var(--accent-text); border-color: var(--accent); background: var(--accent-soft);
+}
+.parser-request-split button[aria-pressed="true"] {
+  color: var(--accent-text); background: var(--accent-soft); border-color: var(--accent); font-weight: 700;
+  box-shadow: inset 0 -2px var(--accent);
+}
+.parser-request-split button[aria-pressed="true"] small { color: inherit; }
+.parser-request-source .pw-raw-source mark.pw-excluded-source:not(.pw-source-search-match) {
+  background: color-mix(in srgb, var(--accent) 12%, var(--panel));
+  color: var(--text); border-bottom: 1px dashed var(--accent);
+}
 .parser-code-pane-content textarea, .parser-code-bench .pw-raw-source {
   box-sizing: border-box;
   width: 100%;

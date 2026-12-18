@@ -6,7 +6,7 @@ import { runInNewContext } from 'node:vm';
 import { buildSync } from 'esbuild';
 import { createElement } from 'react';
 import { renderToStaticMarkup } from 'react-dom/server';
-import { validSourceSpans, sourceTargetScrollTop } from './parserSourceViewer.js';
+import { requestSections, validSourceSpans, sourceTargetScrollTop } from './parserSourceViewer.js';
 import { sourcePageSegments, findSourceMatches } from './parserSourcePaging.js';
 
 function loadViewer() {
@@ -68,4 +68,20 @@ test('full viewer safely renders complete source with native keyboard focus and 
   assert.match(html, /<mark[^>]*>😀<\/mark>/);
   const withoutExcerpt = renderToStaticMarkup(createElement(Viewer, { value: '추출값', label: '본문 추출값' }));
   assert.ok(!withoutExcerpt.includes('pw-source-navigation'));
+});
+
+test('v7 isolates device metadata by verified character range and rejects stale boundaries', () => {
+  const metadata = "기기😀|기록||", request = "POST /orders HTTP/1.1";
+  const n = Array.from(metadata).length;
+  const row = { engine_version: 'generic-http-v7', valid_source_spans: true,
+    parsed: { request_partition: { status: "separated", metadata_span: [0, n], request_span: [n, n + request.length] },
+      raw_source_spans: { request_line: [[n, n + request.length]] } } };
+  const data = { raw_payload: metadata + request, results: [row] };
+  assert.equal(requestSections(data).request.text, request);
+  assert.equal(requestSections(data).metadata.text, metadata);
+  assert.equal(requestSections({ ...data, raw_payload: data.raw_payload + "x" }), null);
+  assert.equal(requestSections({ ...data, results: [{ ...row, valid_source_spans: false }] }), null);
+  assert.equal(requestSections({ ...data, results: [{ ...row, engine_version: 'generic-http-v6' }] }), null);
+  row.parsed.request_partition.metadata_span[1]--;
+  assert.equal(requestSections(data), null);
 });

@@ -15,7 +15,7 @@ The comparison workspace keeps the searchable log list, the selected raw log
 and the extracted fields on the same screen. For a saved Test, the administrator
 log inventory lists accepted case names and current analysis IDs in case order.
 Raw content is loaded only when a case is compared. In New Test, the administrator
-candidate catalog reuses or registers bundled parser versions, including HTTP v6,
+candidate catalog reuses or registers bundled parser versions, including HTTP v7,
 so a newly installed parser is selectable before running a comparison.
 
 HTTP v5 recognizes actual line breaks and stored `\r\n`, `\n`, `/@/`,
@@ -41,6 +41,25 @@ The parser's original status and warning remain visible in the details.
 The dataset counts and selected log use the same comparison status. The query
 cell distinguishes missing parameters on a recognized target from a target
 whose query could not be read.
+
+HTTP v7 is one selectable engine for direct requests and requests with a device
+preamble. It reuses the v6 reader for the HTTP part. The selection, hash and
+execution trace stay on v7. Only the first 32,768 characters can precede the
+request. Inputs longer than 262,144 characters retain the direct reader's
+behavior. Detection requires an intact request line and a supported boundary.
+The detector skips ambiguous candidates and does not search a recognized
+request's body for a replacement request. A known flat metadata-only record
+has no request evidence. Unrecognized raw inputs retain the original fallback.
+
+The administrator comparison and encrypted trace can include
+`request_partition` with status `separated`, `metadata_only` or `ambiguous`.
+Only verified partitions carry spans. Offsets refer to Unicode characters in
+the original capture, with an exclusive end. Batch summaries contain no
+source values. v2.49 and v2.50 fit input on the request region and translate
+selected evidence, decoding and integrity positions back to the original
+coordinates. In v2.50 both roles receive an optional HTTP field index that
+references the submitted source IDs. The index cannot displace excerpts or
+change their positions. It is internal to model input, with no API v3 change.
 
 ## Versioned scope
 

@@ -10,12 +10,12 @@ from sqlalchemy import select
 
 from ..time_display import as_kst
 from ..models import ParserConfiguration, ParserVersion
-from .parser_engine import (BODY_AWARE_HTTP_ENGINE, CAPTURE_ENGINE, CAPTURE_ENGINE_V2, DEFAULT_OPTIONS, LEGACY_ENGINE,
+from .parser_engine import (BODY_AWARE_HTTP_ENGINE, CAPTURE_ENGINE, CAPTURE_ENGINE_V2, DEFAULT_OPTIONS, ENVELOPE_HTTP_ENGINE, LEGACY_ENGINE,
                             PROTOCOL_ENGINE, SERIALIZED_HTTP_ENGINE, parse_capture_payload, validate_options)
 from .prompt_policies import _sqlite_write_transaction
 
 BASELINE_ID = LEGACY_ENGINE
-BUNDLED_CANDIDATES = (PROTOCOL_ENGINE, SERIALIZED_HTTP_ENGINE, BODY_AWARE_HTTP_ENGINE)
+BUNDLED_CANDIDATES = (PROTOCOL_ENGINE, SERIALIZED_HTTP_ENGINE, BODY_AWARE_HTTP_ENGINE, ENVELOPE_HTTP_ENGINE)
 VENDOR_RULE_ENGINES = frozenset({"vendor-http-v2", "vendor-payload-v3", "vendor-payload-v4", "vendor-payload-v5"})
 
 
@@ -57,13 +57,15 @@ def engine_artifact_hash(engine):
         return rule_engine_artifact_hash()
     # Only fixed bundled files; never a path supplied by a user or model.
     files = [Path(__file__).with_name("http_parser.py")]
-    if engine in {PROTOCOL_ENGINE, SERIALIZED_HTTP_ENGINE, BODY_AWARE_HTTP_ENGINE}:
+    if engine in BUNDLED_CANDIDATES:
         files.append(Path(__file__).with_name("http_parser_v4.py"))
-    if engine in {SERIALIZED_HTTP_ENGINE, BODY_AWARE_HTTP_ENGINE}:
+    if engine in {SERIALIZED_HTTP_ENGINE, BODY_AWARE_HTTP_ENGINE, ENVELOPE_HTTP_ENGINE}:
         files.append(Path(__file__).with_name("http_parser_v5.py"))
-    if engine == BODY_AWARE_HTTP_ENGINE:
+    if engine in {BODY_AWARE_HTTP_ENGINE, ENVELOPE_HTTP_ENGINE}:
         files.append(Path(__file__).with_name("http_parser_v6.py"))
-    if engine in {CAPTURE_ENGINE, CAPTURE_ENGINE_V2}:
+    if engine == ENVELOPE_HTTP_ENGINE:
+        files.append(Path(__file__).with_name("http_parser_v7.py"))
+    if engine in {CAPTURE_ENGINE, CAPTURE_ENGINE_V2, ENVELOPE_HTTP_ENGINE}:
         files.append(Path(__file__).with_name("parser_engine_v1.py"))
     if engine == CAPTURE_ENGINE_V2:
         files.extend([Path(__file__).with_name("parser_engine_v2.py"),

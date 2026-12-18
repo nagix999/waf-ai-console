@@ -7,12 +7,12 @@ from sqlalchemy import case, func, select
 from ..models import Analysis, ParserConfiguration, ParserVersion, TestRunItem, ValidationDatasetItem
 from . import parser_workbench as workbench
 from .http_parser_v6 import HTTP_PARSER_VERSION as BODY_AWARE_ENGINE, observed_body_status
-from .parser_engine import DEFAULT_OPTIONS, parse_capture_payload, valid_source_spans
+from .parser_engine import DEFAULT_OPTIONS, ENVELOPE_HTTP_ENGINE, parse_capture_payload, valid_source_spans
 from .parser_management import COMPARISON_FIELDS, MAX_SOURCE_BYTES, audit, selected_sources
 from .parser_versions import ParserVersionError, get_version
 from .test_runs import MAX_TEST_ITEMS
 
-CodeEngine = Literal["generic-http-v3", "generic-http-v4", "generic-http-v5", "generic-http-v6"]
+CodeEngine = Literal["generic-http-v3", "generic-http-v4", "generic-http-v5", "generic-http-v6", "generic-http-v7"]
 CODE_ENGINES = get_args(CodeEngine)
 # A JSON string may escape each byte as a six-character Unicode sequence.
 MAX_REQUEST_BYTES = MAX_SOURCE_BYTES * 6 + 4096
@@ -114,7 +114,7 @@ def _source_size(raw):
 
 def _comparison_status(engine, parsed):
     status = parsed["parse_status"]
-    if engine != BODY_AWARE_ENGINE:
+    if engine not in {BODY_AWARE_ENGINE, ENVELOPE_HTTP_ENGINE}:
         return status
     if status == "success" and parsed.get("body_status") == "unrecognized":
         return "partial"

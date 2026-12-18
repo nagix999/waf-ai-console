@@ -9,7 +9,7 @@ from sqlalchemy import select
 from app.models import Analysis, ParserVersion
 from app.result_contracts import validate_new_result
 from app.services import parser_rule_versions_v4, parser_rule_versions_v5
-from app.services.parser_engine import BODY_AWARE_HTTP_ENGINE, PROTOCOL_ENGINE, SERIALIZED_HTTP_ENGINE
+from app.services.parser_engine import BODY_AWARE_HTTP_ENGINE, ENVELOPE_HTTP_ENGINE, PROTOCOL_ENGINE, SERIALIZED_HTTP_ENGINE
 from app.services.parser_management import parse_version_payload
 from app.services.parser_rule_versions_v5 import RULE_ENGINE_VERSION
 from app.services.parser_versions import (
@@ -53,12 +53,12 @@ def test_bundled_parser_catalog_requires_admin_and_reuses_preexisting_versions(c
     assert first.headers["Cache-Control"] == "no-store"
     prepared = first.json()
     versions = {row["engine_version"]: row for row in prepared["bundled_versions"]}
-    assert set(versions) == {PROTOCOL_ENGINE, SERIALIZED_HTTP_ENGINE, BODY_AWARE_HTTP_ENGINE}
+    assert set(versions) == {PROTOCOL_ENGINE, SERIALIZED_HTTP_ENGINE, BODY_AWARE_HTTP_ENGINE, ENVELOPE_HTTP_ENGINE}
     assert versions[BODY_AWARE_HTTP_ENGINE]["id"] == older["id"]
     assert set(row["id"] for row in prepared["bundled_versions"]) <= set(row["id"] for row in prepared["items"])
     assert prepared["active_version_id"] == before["active_version_id"] == BASELINE_ID
     assert prepared["revision"] == before["revision"]
-    assert prepared["total"] == before["total"] + 2
+    assert prepared["total"] == before["total"] + 3
     second = client.post(endpoint).json()
     assert second["total"] == prepared["total"]
     assert [(row["id"], row["content_hash"]) for row in second["bundled_versions"]] == [
@@ -69,9 +69,10 @@ def test_bundled_parser_catalog_requires_admin_and_reuses_preexisting_versions(c
 
 
 @pytest.mark.usefixtures("registered_vllm_target", "legacy_evidence_editor_admissions")
-def test_fresh_bundled_http_v6_can_be_submitted_as_a_test_candidate(client, candidate, event_payload):
+@pytest.mark.parametrize("engine", [BODY_AWARE_HTTP_ENGINE, ENVELOPE_HTTP_ENGINE])
+def test_fresh_bundled_http_can_be_submitted_as_a_test_candidate(client, candidate, event_payload, engine):
     prepared = client.post(f"{PREFIX}/bundled-candidates").json()
-    version = next(row for row in prepared["items"] if row["engine_version"] == BODY_AWARE_HTTP_ENGINE)
+    version = next(row for row in prepared["items"] if row["engine_version"] == engine)
     response = direct(client, {**event_payload, "vendor_score": 2, "payload": RAW},
                       {**candidate, "parser_version_id": version["id"]})
     assert response.status_code == 202, response.text
@@ -81,7 +82,7 @@ def test_fresh_bundled_http_v6_can_be_submitted_as_a_test_candidate(client, cand
     with client.app.state.session_factory() as db:
         saved = db.get(Analysis, run["items"][0]["analysis_id"])
         snapshot = read_parser_snapshot(client.app.state.crypto, saved)
-        assert snapshot["engine_version"] == BODY_AWARE_HTTP_ENGINE
+        assert snapshot["engine_version"] == engine
         assert snapshot["content_hash"] == version["content_hash"]
     assert client.get(PREFIX).json()["active_version_id"] == BASELINE_ID
 
@@ -91,6 +92,7 @@ def test_fresh_bundled_http_v6_can_be_submitted_as_a_test_candidate(client, cand
     (PROTOCOL_ENGINE, "partial", {}, ""),
     (SERIALIZED_HTTP_ENGINE, "success", {"host": ["example.test"]}, "quantity=2"),
     (BODY_AWARE_HTTP_ENGINE, "success", {"host": ["example.test"]}, "quantity=2"),
+    (ENVELOPE_HTTP_ENGINE, "success", {"host": ["example.test"]}, "quantity=2"),
 ])
 def test_protocol_candidate_runs_pinned_and_requires_both_reviews(client, event_payload, candidate, engine, status, headers, body):
     created = save_protocol_candidate(client, engine)
@@ -145,6 +147,14 @@ def test_protocol_candidate_runs_pinned_and_requires_both_reviews(client, event_
     assert client.get(PREFIX).json()["active_version_id"] == created["id"]
     assert read_parser_snapshot(client.app.state.crypto, prior)["version_id"] == BASELINE_ID
     assert apply_parser_snapshot(RAW, read_parser_snapshot(client.app.state.crypto, prior))["protocol"] is None
+    if engine == ENVELOPE_HTTP_ENGINE:
+        # One approved configuration handles both kinds of subsequent requests.
+        with client.app.state.session_factory() as db:
+            for raw in (RAW, "opaque|gateway||" + RAW):
+                selected = pin_parser(db, client.app.state.crypto, SimpleNamespace())
+                assert selected["version_id"] == created["id"]
+                assert selected["engine_version"] == "generic-http-v7"
+                assert apply_parser_snapshot(raw, selected)["request_line"] == "POST /orders?item=1 HTTP/1.1"
 
 
 def test_legacy_workbench_cannot_use_new_fallback(client):
@@ -276,7 +286,7 @@ def test_production_snapshot_uses_its_pinned_fallback_on_unsuitable_vendor_rules
                 assert rejected["reason_code"] == "parser_request_not_qualified"
 
 
-@pytest.mark.parametrize("engine", [PROTOCOL_ENGINE, SERIALIZED_HTTP_ENGINE, BODY_AWARE_HTTP_ENGINE])
+@pytest.mark.parametrize("engine", [PROTOCOL_ENGINE, SERIALIZED_HTTP_ENGINE, BODY_AWARE_HTTP_ENGINE, ENVELOPE_HTTP_ENGINE])
 def test_protocol_candidate_uses_only_fixed_options(client, engine):
     login(client)
     response = client.post(PREFIX, json={"name": "Unexpected capture options",

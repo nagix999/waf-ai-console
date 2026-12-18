@@ -20,7 +20,7 @@ from app.agent import (
     legacy_prompts_v222, legacy_prompts_v222_capture as prompts,
 )
 from app.models import Analysis, ProductionPromotion, TestEvaluation as EvaluationRecord, TestRun as NamedRun, VLLMProfile, utcnow
-from app.services import prompt_snapshots, worker_runtime_v222
+from app.services import worker_runtime_v222
 from app.services.analysis_retries import load_execution_snapshot, make_execution_snapshot
 from app.services.candidate_configurations import configuration_digest, verify_configuration
 from app.services.production_configurations import live_snapshot
@@ -80,12 +80,9 @@ def seed_baseline(client, rules):
 
 @contextmanager
 def archived_admissions(monkeypatch):
-    """Admit saved text without hiding the current module from hash resolution."""
-    build = prompt_snapshots._build_snapshot
-    def archived(version, crypto, *, origin="enqueue", rules=None):
-        return build(version, crypto, origin=origin, rules=rules or legacy_prompts_v222)
+    """Select the historical rules at admission; keep the real snapshot reader."""
     with monkeypatch.context() as scope:
-        scope.setattr(prompt_snapshots, "_build_snapshot", archived)
+        scope.setattr("app.agent.prompts", legacy_prompts_v222)
         yield
 
 
@@ -239,6 +236,7 @@ def test_old_official_evaluation_remains_frozen_and_does_not_authorize_the_new_t
     with archived_admissions(monkeypatch):
         original = qualified(client, event_payload, candidate)
     original_configuration = original["configuration_snapshot"]
+    assert original_configuration["prompt"]["fixed_rules_hash"] == text_hash(legacy_prompts_v222.FIXED_INSTRUCTIONS)
     crypto = client.app.state.crypto
     with client.app.state.session_factory() as db:
         old_run = db.get(NamedRun, original["id"])
@@ -275,7 +273,9 @@ def test_already_promoted_v222_keeps_approved_text_after_candidate_guidance_chan
     candidate = without_editor(candidate)
     with archived_admissions(monkeypatch):
         original = qualified(client, event_payload, candidate)
-        baseline = client.get(BASE).json()
+        baseline_response = client.get(BASE)
+        assert baseline_response.status_code == 200, baseline_response.text
+        baseline = baseline_response.json()
         response = client.post(BASE + "/promote", json={"candidate_test_run_id": original["id"],
             "expected_production_configuration_hash": baseline["configuration_hash"], "acknowledge_schema_change": True})
         assert response.status_code == 200, response.text

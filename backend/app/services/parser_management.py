@@ -11,7 +11,7 @@ from .parser_versions import VENDOR_RULE_ENGINES, ParserVersionError, apply_pars
 
 MAX_SOURCE_BYTES = 64 * 1024
 MAX_TOTAL_BYTES = 512 * 1024
-COMPARISON_FIELDS = ("parse_status", "method", "uri", "protocol", "query", "headers", "body", "warnings", "raw_source_spans")
+COMPARISON_FIELDS = ("parse_status", "method", "uri", "protocol", "query", "headers", "body", "warnings", "raw_source_spans", "request_partition")
 
 
 def audit(db, actor, action, identifier, resource_type="parser_job", *, actor_kind="admin_session"):

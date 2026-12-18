@@ -8,11 +8,11 @@ import pytest
 from app import worker, worker_entrypoint_embeddings
 from app.agent import (
     evidence_pipeline_v244, evidence_pipeline_v245, evidence_pipeline_v246,
-    legacy_prompts_v245, legacy_prompts_v246, legacy_prompts_v247, legacy_prompts_v248, prompts,
+    legacy_prompts_v245, legacy_prompts_v246, legacy_prompts_v247, legacy_prompts_v248, legacy_prompts_v249, legacy_prompts_v250, prompts,
 )
 from app.models import Analysis
 from app.services import worker_coordinator_stable
-from app.services.parser_engine import BODY_AWARE_HTTP_ENGINE
+from app.services.parser_engine import BODY_AWARE_HTTP_ENGINE, ENVELOPE_HTTP_ENGINE
 from test_agent_openai import completion, install_http
 import test_candidate_configurations as candidate_cases
 from test_flat_evidence_v228 import wire
@@ -29,20 +29,24 @@ def test_current_candidate_keeps_the_exact_previous_pipeline():
     assert evidence_pipeline_v245.pipeline_for_rules("waf-system-v2.44") == previous
     assert evidence_pipeline_v245.pipeline_artifact()["input_version"] == "agent-input-v10"
     assert worker_entrypoint_embeddings.serve_analyses is worker_coordinator_stable.serve
-    assert prompts.TEST_CANDIDATE_RULES is legacy_prompts_v248
+    assert prompts.TEST_CANDIDATE_RULES is legacy_prompts_v250
     assert evidence_pipeline_v245.pipeline_artifact()["sha256"] == "d76269e83e5ca33ca1cfeafa67de182157d367dd0c71342b59d5323014de6b32"
     assert evidence_pipeline_v246.pipeline_for_rules("waf-system-v2.45") == evidence_pipeline_v245.pipeline_artifact()
 
 
 @pytest.mark.usefixtures("registered_vllm_target")
 @pytest.mark.parametrize("repair_source", [False, True], ids=["direct", "source-repair"])
-@pytest.mark.parametrize("rules", [legacy_prompts_v245, legacy_prompts_v246, legacy_prompts_v247, legacy_prompts_v248])
+@pytest.mark.parametrize("rules", [legacy_prompts_v245, legacy_prompts_v246, legacy_prompts_v247, legacy_prompts_v248, legacy_prompts_v249, legacy_prompts_v250])
 def test_named_test_returns_a_complete_long_source_in_api_v3(client, candidate, event_payload, monkeypatch, repair_source, rules):
     monkeypatch.setattr(prompts, "TEST_CANDIDATE_RULES", rules)
     raw = syslog_csv() + (" /@/  \r\n" if rules is legacy_prompts_v248 else "")
     prepared = client.post("/api/v1/admin/parsers/bundled-candidates")
     assert prepared.status_code == 200
-    parser = next(row for row in prepared.json()["items"] if row["engine_version"] == BODY_AWARE_HTTP_ENGINE)
+    engine = BODY_AWARE_HTTP_ENGINE
+    if rules in (legacy_prompts_v249, legacy_prompts_v250):
+        engine = ENVELOPE_HTTP_ENGINE
+        raw = "device=excluded-tag\r\nPOST /orders HTTP/1.1\r\nHost: example.test\r\n\r\n" + raw + " /@/"
+    parser = next(row for row in prepared.json()["items"] if row["engine_version"] == engine)
     configuration = {**candidate, "parser_version_id": parser["id"], "evidence_editor_enabled": False,
                      "evidence_editor_profile_id": None}
     queued = candidate_cases.direct(client, {**event_payload, "payload": raw, "vendor_score": 2}, configuration)
@@ -54,7 +58,10 @@ def test_named_test_returns_a_complete_long_source_in_api_v3(client, candidate, 
         current = stage(request)
         document = user_document(request)
         items = document["evidence_candidates"]["items"]
-        if rules is legacy_prompts_v248:
+        if rules in (legacy_prompts_v249, legacy_prompts_v250):
+            assert "excluded-tag" not in json.dumps(document)
+            assert any("POST /orders" in item["excerpt"] for item in items)
+        if rules in (legacy_prompts_v248, legacy_prompts_v249, legacy_prompts_v250):
             assert "/@/" not in json.dumps(document)
             assert any(item["excerpt"].endswith(",recorded") for item in items)
         first = next(item for item in items if FILENAME in item["excerpt"])
@@ -64,6 +71,11 @@ def test_named_test_returns_a_complete_long_source_in_api_v3(client, candidate, 
                           "requires_reanalysis": False}
             return httpx.Response(200, json=completion(json.dumps(correction)))
         assert current == "analysis"
+        if rules is legacy_prompts_v250:
+            structure = document["http_request"]
+            assert structure["method"] == "POST" and structure["path"] == "/orders"
+            assert structure["header_source_ids"]["host"] and structure["body"]["source_ids"]
+            assert document["input_policy_version"] == "agent-input-v13"
         messages = json.loads(request.content)["messages"]
         system = next(message["content"] for message in messages if message["role"] == "system")
         assert rules.FIXED_INSTRUCTIONS in system
@@ -98,6 +110,7 @@ def test_named_test_returns_a_complete_long_source_in_api_v3(client, candidate, 
     assert response.status_code == 200, response.text
     result = response.json()["result"]
     assert result["policy"]["fixed_rules_version"] == rules.FIXED_RULES_VERSION
+    assert result["agent"]["parser"]["engine_version"] == engine
     assert "severity_correction" not in response.text
     if rules in (legacy_prompts_v246, legacy_prompts_v247, legacy_prompts_v248) and not repair_source:
         stats = client.post(f"/api/v1/test-runs/{queued.json()['id']}/performance-summary", json={})

@@ -12,15 +12,18 @@ from . import parser_engine_v2 as current
 from . import http_parser_v4 as protocol_reader
 from . import http_parser_v5 as serialized_reader
 from . import http_parser_v6 as body_reader
+from . import http_parser_v7 as envelope_reader
 
 CAPTURE_ENGINE_V2 = current.CAPTURE_ENGINE_V2
 PROTOCOL_ENGINE = protocol_reader.HTTP_PARSER_VERSION
 SERIALIZED_HTTP_ENGINE = serialized_reader.HTTP_PARSER_VERSION
 BODY_AWARE_HTTP_ENGINE = body_reader.HTTP_PARSER_VERSION
+ENVELOPE_HTTP_ENGINE = envelope_reader.HTTP_PARSER_VERSION
 _HTTP_READERS = {
     PROTOCOL_ENGINE: protocol_reader,
     SERIALIZED_HTTP_ENGINE: serialized_reader,
     BODY_AWARE_HTTP_ENGINE: body_reader,
+    ENVELOPE_HTTP_ENGINE: envelope_reader,
 }
 
 

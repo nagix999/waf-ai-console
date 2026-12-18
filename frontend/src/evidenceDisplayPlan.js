@@ -96,7 +96,7 @@ function validModernSource(result, items) {
     if (output != null && (!record(output) || !validIssues(output.decision_issues ?? [], 2))) return false;
   }
   const decisionIds = result.policy?.decision_evidence_ids ?? [];
-  const excerptLimit = ["waf-system-v2.45", "waf-system-v2.46", "waf-system-v2.47", "waf-system-v2.48"].includes(result.policy?.fixed_rules_version) ? 500 : 300;
+  const excerptLimit = ["waf-system-v2.45", "waf-system-v2.46", "waf-system-v2.47", "waf-system-v2.48", "waf-system-v2.49", "waf-system-v2.50"].includes(result.policy?.fixed_rules_version) ? 500 : 300;
   return Array.isArray(decisionIds) && decisionIds.length <= 5 && decisionIds.every(id => typeof id === "string" && identifiers.has(id))
     && items.every(item => {
       const excerptLength = [...item.excerpt].length, spans = item.source_spans;

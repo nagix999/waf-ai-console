@@ -9,7 +9,7 @@ from pydantic import BaseModel, ConfigDict, Field, StrictBool, field_validator, 
 
 
 BundledParserEngine = Literal[
-    "generic-http-v3", "generic-http-v4", "generic-http-v5", "generic-http-v6", "http-capture-v1", "http-capture-v2",
+    "generic-http-v3", "generic-http-v4", "generic-http-v5", "generic-http-v6", "generic-http-v7", "http-capture-v1", "http-capture-v2",
 ]
 
 
