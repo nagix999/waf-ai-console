@@ -114,19 +114,30 @@ def comparison_path(identifier):
     return f"/api/v1/analyses/{identifier}/evidence-embedding-comparison"
 
 
-def test_comparison_routes_hide_production_and_reject_service_keys(
-        client, completed_test, event_payload, service_headers, embedding_mock):
+def test_only_admin_can_read_production_history_and_no_one_can_recompute_it(
+        client, completed_test, event_payload, service_headers, embedding_mock, monkeypatch):
+    from app.api import evidence_embedding_comparison as comparison_api
+
     identifier, _, _, test_headers = completed_test
-    target = comparison_path(identifier)
     production_id, _, _ = save_completed_analysis(client, {**event_payload, "event_id": "synthetic-prod"}, service_headers)
-    for method in (client.get, client.post):
-        assert method(target).status_code == 401
-        assert method(target, headers=test_headers).status_code == 403
-        assert method(target, headers=service_headers).status_code == 403
+    path = comparison_path(production_id)
+    for target in (comparison_path(identifier), path):
+        for method in (client.get, client.post):
+            assert method(target).status_code == 401
+            assert method(target, headers=test_headers).status_code == 403
+            assert method(target, headers=service_headers).status_code == 403
     login(client)
-    for method in (client.get, client.post):
-        denied = method(comparison_path(production_id))
-        assert denied.status_code == 404 and denied.json() == {"detail": "analysis_not_found"}
+    monkeypatch.setattr(comparison_api, "resolve_active_embedding_profile",
+                        lambda *_: pytest.fail("Production must not resolve the manual Test profile"))
+    history = client.get(path)
+    assert history.status_code == 200 and history.headers["cache-control"] == "no-store"
+    assert history.json() == {"status": "not_recorded", "comparison": None}
+    denied = client.post(path)
+    assert denied.status_code == 404 and denied.json() == {"detail": "analysis_not_found"}
+    with client.app.state.session_factory() as db:
+        actions = list(db.scalars(select(AccessAudit.action).where(AccessAudit.resource_id == production_id)))
+        assert actions.count("view_evidence_embedding_comparison") == 1
+        assert "compare_evidence_embeddings" not in actions
     assert embedding_mock[0] == []
     assert comparison_path("{analysis_id}") not in client.get("/openapi.json").json()["paths"]
 
@@ -252,7 +263,7 @@ def test_related_context_difference_is_shown_only_in_admin_comparison_after_relo
     pair = pairs[0]
     assert (pair["primary_evidence_id"], pair["verifier_evidence_id"], pair["supports"]) == ("e1", "e3", "attack_request")
     assert pair["cosine_similarity"] == 1.0 and pair["linked_context_differs"] is True
-    assert "possible_duplicate" not in pair
+    assert pair["possible_duplicate"] is True
     assert len(requests) == 1
     assert requests[0][2]["input"] == [indexed["e1"]["interpretation_ko"], indexed["e3"]["interpretation_ko"]]
     assert client.get(path).json() == response.json()
@@ -264,7 +275,7 @@ def test_related_context_difference_is_shown_only_in_admin_comparison_after_relo
         saved = db.scalar(select(AgentStep).where(AgentStep.run_id == run_id, AgentStep.step_type == STEP_TYPE))
         stored_comparison = json.loads(client.app.state.crypto.decrypt_text(saved.output_ciphertext))
         stored_pair = stored_comparison["comparisons"][0]
-        assert stored_pair.get("possible_duplicate") is None and "linked_context_differs" not in stored_pair
+        assert stored_pair["possible_duplicate"] is True and "linked_context_differs" not in stored_pair
 
 
 @pytest.mark.parametrize("failure, status, code", [

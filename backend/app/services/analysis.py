@@ -220,7 +220,7 @@ def enqueue_analysis(
     try:
         if prompt_snapshot is None:
             from .candidate_configurations import select_display_for_purpose
-            from .evidence_embedding_display_jobs import pin_job
+            from .evidence_embedding_display_jobs_v2 import pin_job
             try:
                 selected_display = select_display_for_purpose(db, crypto, analysis_purpose)
                 if selected_display is not None:

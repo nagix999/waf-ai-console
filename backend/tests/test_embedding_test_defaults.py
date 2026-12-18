@@ -7,7 +7,7 @@ from fastapi.testclient import TestClient
 from sqlalchemy import select
 
 from app.models import EvidenceDisplayJob
-from app.services.evidence_embedding_display_jobs import load_snapshot
+from app.services.evidence_embedding_display_jobs_v2 import load_snapshot
 from test_candidate_configurations import candidate_settings, direct
 from test_evidence_embedding_comparison_api import PROFILES_PATH, embedding_mock, profile_action, register_profile
 from test_model_test_role import get_profile, named, role

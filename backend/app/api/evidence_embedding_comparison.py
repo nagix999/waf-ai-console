@@ -1,4 +1,4 @@
-"""Audited embedding results for completed administrator tests."""
+"""Audited comparison history for admins. Only tests allow manual comparisons."""
 
 from datetime import datetime
 from threading import BoundedSemaphore
@@ -23,9 +23,8 @@ from ..services.concurrency import call_slot
 from ..services.embedding_profiles import ADMIN_EMBEDDING_SLOT_WAIT_SECONDS, resolve_active_embedding_profile
 from ..services.evidence_display_access import read_evidence_relations
 from ..services.evidence_display_plan_v3 import source_hash
-from ..services.evidence_embedding_comparison import (
-    EvidenceEmbeddingComparisonError, compare_evidence_embeddings, eligible_pairs,
-)
+from ..services.evidence_embedding_comparison import EvidenceEmbeddingComparisonError, eligible_pairs
+from ..services.embedding_union import compare_evidence_embeddings
 from ..services.test_runs import write_lock
 
 
@@ -79,11 +78,12 @@ def _error(status, code):
     return HTTPException(status, code, headers=_NO_STORE)
 
 
-def _find_test(db, analysis_id):
+def _find_analysis(db, analysis_id, *, allow_production=False):
     # Fetch neither the raw request nor its encrypted execution input.
     analysis = db.get(Analysis, analysis_id, options=[load_only(Analysis.id, Analysis.analysis_purpose,
         Analysis.status, Analysis.result_json)], populate_existing=True)
-    if analysis is None or analysis.analysis_purpose != "test":
+    purposes = ("test", "production") if allow_production else ("test",)
+    if analysis is None or analysis.analysis_purpose not in purposes:
         raise _error(404, "analysis_not_found")
     if (analysis.status != "completed" or not isinstance(analysis.result_json, dict)
             or analysis.result_json.get("schema_version") != "waf-analysis-v3"):
@@ -132,7 +132,7 @@ def _comparison_rows(result, comparison_relations, comparisons, groups):
 
 
 def _public_comparison(db, crypto, analysis, relations, comparison_relations, saved):
-    from ..services.evidence_embedding_display_jobs import get_display_view
+    from ..services.evidence_embedding_display_jobs_v2 import get_display_view
     view = get_display_view(db, crypto, analysis, relations=relations)
     plan = view.get("plan")
     groups = ([set(group["member_ids"]) for group in plan["groups"]]
@@ -142,7 +142,7 @@ def _public_comparison(db, crypto, analysis, relations, comparison_relations, sa
 
 
 def _automatic_comparison(db, crypto, analysis):
-    from ..services.evidence_embedding_display_jobs import read_embedding_result
+    from ..services.evidence_embedding_display_jobs_v2 import read_embedding_result
     saved = read_embedding_result(db, crypto, analysis)
     if saved is None:
         return None
@@ -161,14 +161,18 @@ def _automatic_comparison(db, crypto, analysis):
 @router.get(PATH)
 def get_embedding_comparison(analysis_id: str, request: Request, response: Response, db: DbSession, principal: Admin):
     response.headers.update(_NO_STORE)
-    _find_test(db, analysis_id)
+    _find_analysis(db, analysis_id, allow_production=True)
     record_access(db, principal, "view_evidence_embedding_comparison", "analysis", analysis_id)
     crypto = request.app.state.crypto
     try:
-        analysis = _find_test(db, analysis_id)
+        analysis = _find_analysis(db, analysis_id, allow_production=True)
         automatic = _automatic_comparison(db, crypto, analysis)
         if automatic is not None:
             return automatic
+        # Production history must never fall through to today's Test profile or
+        # a manual comparison step from another execution.
+        if analysis.analysis_purpose == "production":
+            return {"status": "not_recorded", "comparison": None}
         try:
             connection = resolve_active_embedding_profile(db, crypto)
         except EmbeddingConnectionError:
@@ -189,13 +193,13 @@ def get_embedding_comparison(analysis_id: str, request: Request, response: Respo
 @router.post(PATH)
 async def run_embedding_comparison(analysis_id: str, request: Request, response: Response, db: DbSession, principal: Admin):
     response.headers.update(_NO_STORE)
-    _find_test(db, analysis_id)
+    _find_analysis(db, analysis_id)
     if not _SLOT.acquire(blocking=False):
         raise _error(409, "embedding_comparison_busy")
     try:
         record_access(db, principal, "compare_evidence_embeddings", "analysis", analysis_id)
         crypto = request.app.state.crypto
-        analysis = _find_test(db, analysis_id)
+        analysis = _find_analysis(db, analysis_id)
         if _automatic_comparison(db, crypto, analysis) is not None:
             raise _error(409, "embedding_comparison_automatic")
         run_id = _current_run(db, analysis_id)
@@ -231,7 +235,7 @@ async def run_embedding_comparison(analysis_id: str, request: Request, response:
                                 source_hash=digest, completed_at=utcnow(),
                                 duration_ms=round((perf_counter() - started) * 1000))
         write_lock(db)
-        analysis = _find_test(db, analysis_id)
+        analysis = _find_analysis(db, analysis_id)
         live_relations, live_comparison_relations, live_digest = _binding(db, crypto, analysis)
         if _current_run(db, analysis_id) != run_id or live_digest != digest:
             raise _error(409, "embedding_result_changed")

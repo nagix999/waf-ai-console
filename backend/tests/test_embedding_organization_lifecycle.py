@@ -46,9 +46,11 @@ def complete_analysis(client, identifier, raw):
 
 
 @pytest.mark.usefixtures("registered_vllm_target")
+@pytest.mark.parametrize("historical", [False, True], ids=["union", "existing-v1"])
 def test_official_embedding_promotion_pins_settings_and_test_defaults_remain_independent(
-        client, candidate, event_payload, embedding_mock):
-    from app.services.evidence_embedding_display_jobs import claim_next, load_snapshot, process_job
+        client, candidate, event_payload, embedding_mock, historical, monkeypatch):
+    from app.services import evidence_embedding_display_jobs_v2 as jobs
+    from app.services.evidence_embedding_display_jobs_v2 import claim_next, load_snapshot, process_job
 
     requests, _ = embedding_mock
     first_profile = verify_embedding(client, "Synthetic official embedding")
@@ -61,9 +63,15 @@ def test_official_embedding_promotion_pins_settings_and_test_defaults_remain_ind
     raw = event_payload["payload"].replace("q=test", "q=sample")
     event = {**event_payload, "payload": raw, "vendor_score": 2}
     approved_item(client, dataset, event, "false_positive")
-    official = execute(client, dataset, candidate)
+    with monkeypatch.context() as patch:
+        if historical:
+            capture = jobs.capture_embedding_profile
+            patch.setattr(jobs, "capture_embedding_profile",
+                          lambda *args, **kwargs: capture(*args, **{**kwargs, "version": jobs.previous.VERSION}))
+        official = execute(client, dataset, candidate)
     identifier = official["items"][0]["analysis_id"]
     snapshot = official["configuration_snapshot"]["evidence_editor"]
+    assert snapshot["version"] == (jobs.previous.VERSION if historical else jobs.VERSION)
     assert snapshot["profile_id"] == first_profile and snapshot["threshold"] == 0.85
 
     defaults = client.get(DEFAULTS).json()

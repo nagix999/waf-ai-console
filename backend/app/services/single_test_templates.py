@@ -67,7 +67,7 @@ def require_internal_copy_profiles(db, crypto, run):
         if run.evidence_editor_snapshot_ciphertext:
             identifiers.add(json.loads(crypto.decrypt_text(run.evidence_editor_snapshot_ciphertext))["profile_id"])
         if run.display_editor_snapshot_ciphertext:
-            from .evidence_embedding_display_jobs import EmbeddingDisplaySnapshot, load_snapshot
+            from .evidence_embedding_display_jobs_v2 import EmbeddingDisplaySnapshot, load_snapshot
             snapshot = load_snapshot(crypto, run.display_editor_snapshot_ciphertext)
             if not isinstance(snapshot, EmbeddingDisplaySnapshot):
                 identifiers.add(snapshot.profile_id)  # Legacy display uses a language model profile.

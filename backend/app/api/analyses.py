@@ -511,7 +511,10 @@ def get_evidence_display(
     record_access(db, principal, "view_evidence_display", "analysis", analysis_id)
     try:
         from ..services.evidence_display_access import read_display_view
-        return read_display_view(db, request.app.state.crypto, analysis)
+        view = read_display_view(db, request.app.state.crypto, analysis)
+        # Scores are internal projection inputs. Only the separately audited
+        # comparison route exposes them to an administrator.
+        return {key: value for key, value in view.items() if key != "comparison"}
     except (ValueError, TypeError, KeyError, UnicodeError):
         raise HTTPException(503, "evidence_display_unavailable", headers={"Cache-Control": "no-store"}) from None
 

@@ -91,7 +91,8 @@ def _live_snapshot(db, crypto, settings, *, roles=None, prompt_id=None, schema_i
         editor = select_display_for_purpose(db, crypto, "production") if roles["evidence_editor_enabled"] else None
     elif not production and roles.get("evidence_embedding_profile_id") is not None:
         editor = capture_candidate_embedding(db, crypto, roles["evidence_embedding_profile_id"],
-                                            roles.get("evidence_embedding_threshold"))
+                                            roles.get("evidence_embedding_threshold"),
+                                            version=roles.get("evidence_embedding_version"))
     elif editor_profile and not production:
         editor = capture_display_profile(editor_profile)
     else:
@@ -255,6 +256,7 @@ def preflight(db, crypto, settings, identifier):
                 "evidence_editor_enabled": selected_editor["enabled"] and not embedding,
                 "evidence_editor_profile_id": None if embedding else selected_editor["profile_id"],
                 "evidence_embedding_profile_id": selected_editor["profile_id"] if embedding else None,
+                "evidence_embedding_version": selected_editor["version"] if embedding else None,
                 "evidence_embedding_threshold": selected_editor["threshold"] if embedding else None},
                 prompt_id=snapshot["prompt"]["policy_version_id"], schema_id=snapshot["input_schema"]["version_id"],
                 parser_id=parser["version_id"] if parser else BASELINE_ID,
@@ -270,7 +272,7 @@ def preflight(db, crypto, settings, identifier):
     check("tested_profiles_still_valid", valid_profiles)
     check("tested_instructions_still_current", same_instructions)
     if run.display_editor_snapshot_ciphertext:
-        from .evidence_embedding_display_jobs import qualification
+        from .evidence_embedding_display_jobs_v2 import qualification
         try:
             ready_display = qualification(db, run, crypto)["ready"]
         except (ValueError, TypeError):

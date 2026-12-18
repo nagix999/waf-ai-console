@@ -33,12 +33,15 @@ const comparison = (overrides = {}) => ({ status: "completed", model, threshold:
 const detail = (overrides = {}) => ({ id: "synthetic-test", status: "completed", analysis_purpose: "test", model_profile: "verified-model",
   result: { schema_version: "waf-analysis-v3", verdict: "false_positive", summary_ko: "테스트 응답", evidence: [] }, ...overrides });
 
-test("shows evidence pairs only for completed Test details with saved v3 results", () => {
+test("shows comparison history on active, completed Test and Production v3 details only", () => {
   const present = /근거 유사도 비교/;
-  assert.match(render(AnalysisWorkspace, { detail: detail() }), present);
-  assert.doesNotMatch(render(AnalysisWorkspace, { detail: detail(), active: false }), present);
-  for (const overrides of [{ analysis_purpose: "production" }, { model_profile: "stub" }, { status: "processing" }, { result: {} }]) {
-    assert.doesNotMatch(render(AnalysisWorkspace, { detail: detail(overrides) }), present);
+  for (const analysis_purpose of ["test", "production"]) {
+    const current = detail({ analysis_purpose });
+    assert.match(render(AnalysisWorkspace, { detail: current }), present);
+    assert.doesNotMatch(render(AnalysisWorkspace, { detail: current, active: false }), present);
+    for (const overrides of [{ analysis_purpose: "legacy" }, { model_profile: "stub" }, { status: "processing" }, { result: {} }]) {
+      assert.doesNotMatch(render(AnalysisWorkspace, { detail: { ...current, ...overrides } }), present);
+    }
   }
 });
 
@@ -75,18 +78,36 @@ test("an automatic comparison shows the pair the worker grouped", () => {
   assert.doesNotMatch(korean, /근거 정리에서 묶음/);
 });
 
-test("different linked evidence shows a similarity score without a duplicate decision in either language", () => {
+test("historical unclassified pairs keep their saved score without an invented decision", () => {
   const value = comparison({ threshold: 0.9 });
   Object.assign(value.comparisons[0], { linked_context_differs: true, cosine_similarity: 0.9999 });
   const korean = render(EvidenceSimilarityResult, { comparison: value });
   const english = render(EvidenceSimilarityResult, { comparison: value }, true);
   assert.match(korean, /연결 근거 다름/);
   assert.match(korean, /0\.9999/);
-  assert.match(korean, /중복 후보 기준은 연결 근거가 같은 쌍에 적용합니다/);
+  assert.doesNotMatch(korean, /양쪽 연결 근거 유지|자동으로 묶음/);
   assert.doesNotMatch(korean, /<b>중복 후보 기준|>중복 후보<|>기준 미달</);
   assert.match(english, /Different linked evidence/);
   assert.match(english, /0\.9999/);
   assert.doesNotMatch(english, /<b>Duplicate candidate threshold|>Possible duplicate<|>Below threshold</);
+});
+
+test("automatic grouping reports the saved outcome even when the linked evidence differs", () => {
+  const value = comparison({ threshold: 0.85 });
+  const row = value.comparisons[0];
+  Object.assign(row, { linked_context_differs: true, possible_duplicate: true, editor_grouped: true });
+  const renderAuto = (en = false) => render(EvidenceSimilarityResult, { comparison: value, automatic: true }, en);
+  assert.match(renderAuto(), /자동으로 묶음/);
+  assert.match(renderAuto(), /양쪽 연결 근거 유지/);
+  assert.match(renderAuto(true), /Both sets of links kept/);
+  row.editor_grouped = false;
+  assert.match(renderAuto(), /다른 쌍을 먼저 묶음/);
+  assert.doesNotMatch(renderAuto(), /양쪽 연결 근거 유지/);
+  row.possible_duplicate = false;
+  row.cosine_similarity = 0.83;
+  assert.match(renderAuto(), /기준 미달/);
+  delete row.possible_duplicate;
+  assert.match(renderAuto(), /연결 근거 다름/);
 });
 
 test("a skipped comparison explains the missing pairs instead of showing a zero score", () => {

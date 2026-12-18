@@ -239,7 +239,7 @@ def add_run_items(db, crypto, settings, run, rows, *, ai_visible=None, source_re
                     copy_explanations(run, analysis, crypto=crypto)
                     analysis.internal_only = bool(trusted.get("internal_only", False))
                     if run.display_editor_snapshot_ciphertext and not run.model_test_run_id:
-                        from .evidence_embedding_display_jobs import load_snapshot, pin_job
+                        from .evidence_embedding_display_jobs_v2 import load_snapshot, pin_job
                         pin_job(db, crypto, analysis, load_snapshot(crypto, run.display_editor_snapshot_ciphertext))
                 if run.model_test_run_id:
                     analysis.model_test_run_id = run.model_test_run_id

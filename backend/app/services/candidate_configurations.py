@@ -38,12 +38,12 @@ def require_legacy_editor_admission():
     raise AnalysisIngestError("candidate_llm_editor_retired", 422)
 
 
-def capture_candidate_embedding(db, crypto, profile_id, threshold):
-    from .evidence_embedding_display_jobs import capture_embedding_profile
+def capture_candidate_embedding(db, crypto, profile_id, threshold, *, version=None):
+    from .evidence_embedding_display_jobs_v2 import capture_embedding_profile
 
     try:
         return capture_embedding_profile(db, crypto, profile_id,
-            DEFAULT_EMBEDDING_THRESHOLD if threshold is None else threshold)
+            DEFAULT_EMBEDDING_THRESHOLD if threshold is None else threshold, version=version)
     except EmbeddingConnectionError as exc:
         raise AnalysisIngestError(exc.code, getattr(exc, "status_code", 422)) from None
 
@@ -57,7 +57,7 @@ def select_display_for_purpose(db, crypto, purpose):
         return None
 
     from .evidence_display_jobs_v4 import capture_for_purpose as capture_legacy
-    from .evidence_embedding_display_jobs import EmbeddingDisplaySnapshot, editor_metadata, load_snapshot
+    from .evidence_embedding_display_jobs_v2 import EmbeddingDisplaySnapshot, editor_metadata, load_snapshot
     from .prompt_snapshots import approved_production_record
 
     record = approved_production_record(db)
@@ -85,7 +85,7 @@ def snapshot_from_run(run, crypto, *, include_parser=None):
     prompt = load_analysis_prompt(run, crypto)
     schema = read_schema_snapshot(crypto, run)
     editor = EditorSnapshot.model_validate_json(crypto.decrypt_text(run.evidence_editor_snapshot_ciphertext)) if run.evidence_editor_snapshot_ciphertext else None
-    from .evidence_embedding_display_jobs import load_snapshot, editor_metadata
+    from .evidence_embedding_display_jobs_v2 import load_snapshot, editor_metadata
     display_ciphertext = getattr(run, "display_editor_snapshot_ciphertext", None)
     display = load_snapshot(crypto, display_ciphertext) if display_ciphertext else None
     if editor and display:
@@ -170,7 +170,7 @@ def verify_configuration(run, crypto, analysis=None):
             elif queued_explanations["version_id"] is not None:
                 raise ValueError()
             if run.display_editor_snapshot_ciphertext:
-                from .evidence_embedding_display_jobs import load_snapshot
+                from .evidence_embedding_display_jobs_v2 import load_snapshot
                 from ..models import EvidenceDisplayJob
                 display_job = analysis.__dict__.get("_display_admission_job")
                 if display_job is None:

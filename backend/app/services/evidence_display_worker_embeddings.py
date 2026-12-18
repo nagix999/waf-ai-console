@@ -11,7 +11,7 @@ from sqlalchemy import select
 from ..models import Analysis, EvidenceDisplayJob
 from .concurrency import model_call_purpose
 from .evidence_display_worker_v238 import CAPACITY_REFRESH_SECONDS, MAX_DISPLAY_JOBS, configured_capacity
-from .evidence_embedding_display_jobs import claim_next, process_job
+from .evidence_embedding_display_jobs_v2 import claim_next, process_job
 from .worker_db_checks import worker_db_check_scope
 
 

@@ -317,7 +317,7 @@ def configuration_check(review, name):
 def test_official_promotion_recovers_isolated_legacy_display_drift(
         client, event_payload, candidate, monkeypatch, embedding_mock, grouping):
     from app.models import Analysis, TestEvaluation as SavedEvaluation, TestRun as SavedRun
-    from app.services.evidence_embedding_display_jobs import claim_next, process_job
+    from app.services.evidence_embedding_display_jobs_v2 import claim_next, process_job
 
     selected = {**candidate, "evidence_editor_enabled": False, "evidence_editor_profile_id": None}
     if grouping == "embedding":
