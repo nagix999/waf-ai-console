@@ -3,6 +3,20 @@
 This is a result contract and candidate-instruction change, not an automatic
 Production configuration upgrade. The implementation starts from `eea2527`.
 
+## Conditional finalization in v2.51
+
+For `waf-system-v2.51`, the existing boolean
+`policy.disagreement_or_failure_becomes_inconclusive` is false and
+`policy.verifier_policy_version` is `security-analysis-policy-v3`. Earlier
+policies continue to require true. Read the final `verdict` independently of
+`verifier.agreement`. Opposite decisive verdicts still lead to a hold.
+A single decisive role can supply the result when the other abstains and
+the grounded evidence, confidence, outstanding conditions and integrity
+checks permit it. A technical Verifier failure can qualify only for checks
+triggered solely by signature or WAF action differences. The stored roles,
+evidence origins and actual failure information remain available. The
+selection reason is recorded in the final step, outside the public result.
+
 ## Cross-role core response revision (2026-11-25)
 
 The stored `AnalysisResultV3` contract below remains strict and unchanged.

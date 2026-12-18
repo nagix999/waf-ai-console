@@ -4,7 +4,7 @@ import json
 
 import pytest
 
-from app.agent import evidence_pipeline_v249, evidence_pipeline_v250
+from app.agent import evidence_pipeline_v249, evidence_pipeline_v250, evidence_pipeline_v251
 from app.agent import input_builder_v249 as baseline, input_builder_v250 as candidate
 from app.agent import legacy_prompts_v249 as previous, legacy_prompts_v250 as rules, prompts
 from app.agent.input_builder import ESTIMATED_CHARS_PER_TOKEN, _serialize
@@ -202,7 +202,7 @@ def test_mismatched_parser_links_are_not_presented_as_verified_fields():
 
 
 def test_candidate_is_pinned_with_unchanged_older_snapshots_and_output_contract():
-    assert prompts.TEST_CANDIDATE_RULES is rules
+    assert evidence_pipeline_v251.pipeline_for_rules(rules.FIXED_RULES_VERSION) == evidence_pipeline_v250.pipeline_artifact()
     assert prompts.FIXED_RULES_VERSION == "waf-system-v2.39"
     old = evidence_pipeline_v249.pipeline_artifact()
     assert evidence_pipeline_v250.pipeline_for_rules(previous.FIXED_RULES_VERSION) == old

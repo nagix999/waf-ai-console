@@ -25,7 +25,7 @@ def _canonical(value):
 
 
 def _current_document(artifacts, rules_version):
-    from ..agent.evidence_pipeline_v250 import pipeline_for_rules
+    from ..agent.evidence_pipeline_v251 import pipeline_for_rules
 
     if rules_version not in artifacts:
         current = pipeline_for_rules(rules_version)
@@ -34,7 +34,7 @@ def _current_document(artifacts, rules_version):
 
 
 def current_pipeline_artifact(rules_version):
-    from ..agent.evidence_pipeline_v250 import pipeline_for_rules
+    from ..agent.evidence_pipeline_v251 import pipeline_for_rules
 
     artifacts = _artifacts.get()
     if artifacts is None:
@@ -45,7 +45,7 @@ def current_pipeline_artifact(rules_version):
 
 def verify_pipeline_artifact(snapshot, rules_version):
     from ..agent.evidence_pipeline_v248 import archived_display_manifest
-    from ..agent.evidence_pipeline_v250 import validate_pipeline_snapshot
+    from ..agent.evidence_pipeline_v251 import validate_pipeline_snapshot
 
     artifacts = _artifacts.get()
     if artifacts is None:

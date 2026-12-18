@@ -296,11 +296,13 @@ curl --silent --show-error --fail-with-body \
 
 - 자동 연동은 최종 `verdict`와 `result.threat_analysis.severity`를 사용한다. 목록의 `severity`는 최종값의 조회용 복사본이다.
 - `confidence_score`는 0~1 모델 자기평가에 최종 결합 정책을 적용한 참고값이며 보정된 정탐 확률이 아니다.
-- 근거 최대 5개, 발췌 최대 300자, 한국어 해석 최대 2,000자. `evidence.field`가 지정한 원문 구간에서만 일치 여부를 검증하며 다른 필드에만 있는 발췌나 디코딩한 문자열은 인정하지 않는다. 확정 판정의 유효 근거가 모두 제거되면 inconclusive/UNKNOWN으로 강등한다. 출처 검증은 해석의 의미적 정확성을 보장하지 않는다.
+- v2 호환 응답은 근거 최대 5개, 발췌 최대 300자, 한국어 해석 최대 2,000자다. `evidence.field`가 지정한 원문 구간에서만 일치 여부를 검증하며 다른 필드에만 있는 발췌나 디코딩한 문자열은 인정하지 않는다. 확정 판정의 유효 근거가 모두 제거되면 inconclusive/UNKNOWN으로 강등한다. 출처 검증은 해석의 의미적 정확성을 보장하지 않는다.
 - `signature_assessment.relation`: exact / partial / mismatch / unknown.
-- Verifier 실패 또는 판정 불일치는 최종 inconclusive/UNKNOWN이다. Primary 출력 검증은 교정 1회 후에도 실패하면 분석 failed로 종료한다.
+- 최종 판정은 `result.verdict`에서 확인한다. 1차 분석이 실패하면 분석은 failed다. 정탐과 오탐이 엇갈리면 inconclusive/UNKNOWN이다.
+- v2.50까지는 검증 실패나 판정 불일치 시 보류한다. v2.51은 `policy.verifier_policy_version=security-analysis-policy-v3`이며 `policy.disagreement_or_failure_becomes_inconclusive=false`다. 한쪽만 보류하고 반대 근거나 미해결 조건이 없으면 실제 요청 근거와 확신 기준을 충족한 쪽을 채택할 수 있다.
+- 검증 사유가 시그니처나 WAF 조치와의 차이뿐이고 기술적 오류로 검증하지 못하면 같은 기준으로 1차 판정을 채택할 수 있다. `verifier.agreement=false`는 두 역할이 합의하지 않았다는 의미다. 검증 실패 기록은 유지되므로 최종 판정과 별도로 확인한다.
 - v2에는 `uncertainties`가 없다. 추가 확인 작업은 `recommended_checks`에 있다.
-- ModuAgent 모드의 현재 프롬프트 코드 기준은 `waf-judgment-v2.12`이며 새 접수의 `prompt_version`은 `waf-judgment-v2.12/policy-N` 형식이다. Production과 Test는 같은 활성 공통 프롬프트를 사용한다. 모델은 원문 후보 번호와 해석을 선택하고 서버가 원문 위치·제출 범위를 재검증해 기존 `field`/`excerpt`로 연결한다. 디코딩 결과는 원문이 아닌 해석으로 구분한다. 공통 지침은 입력 위치·구문·업무 의미, 공격 시도와 성공, 시그니처 일치와 요청 전체의 공격성을 구분하도록 요구한다. 미해결 후보 선택은 1회 교정 후 보류하며 시그니처·IP·WAF action만으로 확정하지 않는다. 과거 스냅샷은 이전 계약을 유지한다. 결과 계약은 `waf-analysis-v2`를 유지한다. stub 모드는 별도 프롬프트 식별값을 사용한다. v2.12는 입력 검사 버전을 고정하기 위한 변경이며 지침 문구는 v2.11과 같다.
+- ModuAgent의 `prompt_version`에는 접수 당시 고정한 분석 버전과 관리자 지침 번호가 함께 표시된다. 예를 들어 `waf-judgment-v2.12/policy-N`은 이전에 승인한 v2.12 구성이다. 운영은 승인 구성, 테스트는 선택한 후보 구성에 따라 달라질 수 있다. 모델은 원문 후보 번호와 해석을 선택하고 서버가 원문 위치·제출 범위를 재검증해 기존 `field`/`excerpt`로 연결한다. 디코딩 결과는 원문이 아닌 해석으로 구분한다. 공통 지침은 입력 위치·구문·업무 의미, 공격 시도와 성공, 시그니처 일치와 요청 전체의 공격성을 구분하도록 요구한다. 미해결 후보 선택은 1회 교정 후 보류하며 시그니처·IP·WAF action만으로 확정하지 않는다. 과거 스냅샷은 이전 계약을 유지한다. v2.12의 결과 계약은 `waf-analysis-v2`다. stub 모드는 별도 프롬프트 식별값을 사용한다. v2.12는 입력 검사 버전을 고정하기 위한 변경이며 지침 문구는 v2.11과 같다.
 - 공통 지침 v2.12로 고정된 새 실행에는 `request-integrity-v2`를 적용한다. HTTP 버전만 빠지고 요청·헤더 경계가 분명한 부분 로그는 명시된 본문 길이와 수집본을 제한적으로 대조한다. 본문이 없을 때 Content-Type만으로 정상 판단한 경우도 해당 구간 제한에 포함한다. 그 외 부분 로그, 전송 인코딩, 비교할 수 없는 바이트 길이는 추정하지 않는다. v2.9~v2.11 스냅샷은 v1 검사 계약을 유지한다. 상세·보고서에서는 실제 보류 원인과 연결된 근거·확인 조건을 표시하되 저장된 결과와 판정은 재작성하지 않는다. [부분 로그·보류 안내 보완](Partial_Input_and_Hold_Review_2026-09-14.md)을 참고한다.
 - v2.10의 새 실행은 선택적 확장 `result.analyst_assessment`에 근거 방향(`supports`: true_positive/false_positive/context), 원문 대조된 근거 최대 10개, 근거에 연결한 판단 쟁점과 실제 미확인 조건을 기록한다. 버전은 `analyst-assessment-v1`이다. 정탐·오탐·참고 구분은 근거별 해석이며 최종 판정이 아니다. 기존 `evidence` 최대 5개와 판정 정책은 유지한다. 이전 결과에는 새 필드가 없고 임의 분류하지 않는다. 상세 필드·교정·호환 계약은 [분석가 설명 계약](Analyst_Evidence_and_Hold_Explanation_2026-09-14.md)을 따른다.
 - 공통 지침 v2.9의 새 실행은 `request-integrity-v1`으로 수집본의 누락·길이/전송 경계·JSON 구조를 제한적으로 검사한다. 확인된 문제 구간을 근거로 정상 판정한 경우에만 독립 검증과 최종 보류 제한을 적용한다. 공격 판정·관찰만 있는 중복 키·미지원 형식을 일괄 보류하지 않는다. `diagnostics.request_integrity`는 고정 코드·생략·제한 여부만 기록하며, `input_signals`의 `input_integrity_observed`와 실제 보류 원인 `input_integrity_limited`를 구분한다. 검사를 통과하거나 생략했다는 사실은 입력 완전성·정상 여부의 증명이 아니다. 기존 스냅샷·결과는 바꾸지 않는다.
@@ -344,9 +346,9 @@ X-API-Key: YOUR_SERVICE_API_KEY
 ```
 
 - `supports`는 `attack_request`(공격 요청 근거), `normal_request`(정상 요청 근거), `context`(참고 내용) 중 필수 값이다. 최종 정오탐·침해 성공과는 별개이며 근거 개수나 WAF 조치로 판정하지 않는다.
-- `waf-system-v2.45`, `waf-system-v2.46`, `waf-system-v2.47`, `waf-system-v2.48`, `waf-system-v2.49`, `waf-system-v2.50`에서 생성한 v3 결과의 `excerpt`는 최대 500자다. 기존 버전으로 분석한 결과는 당시 발췌 길이를 유지한다. `source_spans`는 원문에서 발췌가 시작하는 위치와 끝나는 위치를 나타낸다. v2 호환 응답은 같은 근거를 최대 300자로 전달하고 위치가 포함된 경우 짧아진 발췌에 맞춘다.
-- `generic-http-v7`과 `waf-system-v2.49` 또는 `waf-system-v2.50`을 함께 사용하는 경우 HTTP 요청 앞에 붙은 장비 정보로 확인된 구간은 근거에 포함되지 않는다. `source_spans`는 분리하기 전 전체 입력을 기준으로 계산한다.
-- `waf-system-v2.48`, `waf-system-v2.49`, `waf-system-v2.50`은 페이로드 끝에 공백으로 구분된 `/@/`를 근거 발췌에서 제외한다. `/server-info/@/`처럼 경로에 붙은 문자열은 유지한다. 위치는 저장된 원문 기준이다.
+- `waf-system-v2.45`, `waf-system-v2.46`, `waf-system-v2.47`, `waf-system-v2.48`, `waf-system-v2.49`, `waf-system-v2.50`, `waf-system-v2.51`에서 생성한 v3 결과의 `excerpt`는 최대 500자다. 기존 버전으로 분석한 결과는 당시 발췌 길이를 유지한다. `source_spans`는 원문에서 발췌가 시작하는 위치와 끝나는 위치를 나타낸다. v2 호환 응답은 같은 근거를 최대 300자로 전달하고 위치가 포함된 경우 짧아진 발췌에 맞춘다.
+- `generic-http-v7`과 `waf-system-v2.49`, `waf-system-v2.50` 또는 `waf-system-v2.51`을 함께 사용하는 경우 HTTP 요청 앞에 붙은 장비 정보로 확인된 구간은 근거에 포함되지 않는다. `source_spans`는 분리하기 전 전체 입력을 기준으로 계산한다.
+- `waf-system-v2.48`, `waf-system-v2.49`, `waf-system-v2.50`, `waf-system-v2.51`은 페이로드 끝에 공백으로 구분된 `/@/`를 근거 발췌에서 제외한다. `/server-info/@/`처럼 경로에 붙은 문자열은 유지한다. 위치는 저장된 원문 기준이다.
 - 저장 원본은 역할별 최대 5개, 양 역할 합계 최대 10개다. 단건 API와 보고서의 `evidence`는 그중 핵심 근거이며 보통 2~3개다. 실제 판정을 지지한 정책 근거, 중요한 반대 해석, 판단 조건과 연결된 필수 원문은 이 목표보다 우선하므로 3개를 넘을 수 있다. 원문, 설명, `supports`, ID와 역할 출처를 새로 작성하거나 다른 역할로 옮기지 않는다.
 - 역할의 `evidence_ids`는 원본 ID와 응답에 선택된 ID의 교집합이다. 역할 목록이 비어도 원래 근거가 없었다는 뜻은 아니다. 대표 근거의 ID, 원문, 설명, 분류 및 실제 작성 출처는 그대로 유지한다. 원본 전체는 관리자 감사 이력에서 별도로 확인한다.
 - `core-v1`은 기존 참조 규칙을 유지한다. 새 `core-v2`에서는 검증된 동일 원문과 같은 논점의 묶음에 한해 Primary와 Verifier가 같은 대표 근거 하나를 참조할 수 있다. 이때 최상위/역할별 `decision_issues[].evidence_ids`와 정책 참조가 대표 ID로 정리될 수 있으며, 판단 조건의 문장과 작성 역할, 미확인 조건 및 최종 판정은 바뀌지 않는다. 역할이 다르거나 별도의 확실성 수준이라는 이유만으로 묶음을 금지하지는 않지만 다른 의미나 성립 조건, 반대 해석과 필수 관련 원문은 보존한다. 저장된 원본의 역할별 참조 검증은 완화하지 않는다.

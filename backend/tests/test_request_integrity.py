@@ -8,7 +8,7 @@ import pytest
 from app.agent.input_builder import build_agent_input
 from app.agent.input_integrity import apply_integrity_guard
 from app.agent.contracts import WAFAnalysisOutput
-from app.agent.prompts import FIXED_INSTRUCTIONS
+from app.agent.prompts import FIXED_INSTRUCTIONS, TEST_CANDIDATE_RULES
 from app.services.http_parser import parse_http_payload
 from app.services.request_integrity import (
     MAX_CHUNKS, MAX_JSON_DEPTH, MAX_PAYLOAD_CHARS, assess_request_integrity, submitted_integrity,
@@ -200,7 +200,9 @@ def test_small_budget_omits_whole_issues_instead_of_clipping_codes():
     hints = submitted_integrity(inspect(raw), [(0, len(raw))], 200)
     assert hints["omitted_issues"] and hints["issues"] == []
     assert "request_integrity" in FIXED_INSTRUCTIONS
-    assert "문제 구간을 정상 근거로 쓰지 않되 다른 온전한 구간의 명확한 공격 근거는 유지한다." in FIXED_INSTRUCTIONS
+    assert "문제 구간으로 정상성을 주장하지 않되 온전한 구간의 명확한 공격 근거는 유지한다." in FIXED_INSTRUCTIONS
+    assert "request_integrity" in TEST_CANDIDATE_RULES.FIXED_INSTRUCTIONS
+    assert "뒷부분 미관찰만으로 보류하거나 정상으로 보지 않는다." in TEST_CANDIDATE_RULES.FIXED_INSTRUCTIONS
 
 
 def test_all_150_frozen_synthetic_inputs_remain_bounded_and_source_grounded():

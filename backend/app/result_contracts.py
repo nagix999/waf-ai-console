@@ -16,7 +16,7 @@ from .services.parser_rule_versions import RuleSnapshotOptions
 
 LEGACY_EXCERPT_LIMIT = 300
 FIELD_ALIGNED_EXCERPT_LIMIT = 500
-FIELD_ALIGNED_RULES_VERSIONS = {"waf-system-v2.45", "waf-system-v2.46", "waf-system-v2.47", "waf-system-v2.48", "waf-system-v2.49", "waf-system-v2.50"}
+FIELD_ALIGNED_RULES_VERSIONS = {"waf-system-v2.45", "waf-system-v2.46", "waf-system-v2.47", "waf-system-v2.48", "waf-system-v2.49", "waf-system-v2.50", "waf-system-v2.51"}
 
 
 class StoredResultInvalid(ValueError):
@@ -148,10 +148,18 @@ class ResultPolicy(StrictContract):
     reserved_tokens: int = Field(ge=0)
     selection_origin: Literal["enqueue", "legacy_execution"]
     verifier_confidence_threshold: float = Field(ge=0, le=1)
-    disagreement_or_failure_becomes_inconclusive: Literal[True]
+    disagreement_or_failure_becomes_inconclusive: bool = Field(strict=True)
     decision_evidence_ids: list[str] = Field(max_length=5)
     verifier_policy_version: str
     retired_verifier_triggers: list[Literal["tuning_recommended", "parser_incomplete"]]
+
+    @model_validator(mode="after")
+    def matches_verdict_policy(self):
+        conditional = self.fixed_rules_version == "waf-system-v2.51"
+        if (self.disagreement_or_failure_becomes_inconclusive == conditional
+                or (self.verifier_policy_version == "security-analysis-policy-v3") != conditional):
+            raise ValueError("result_verifier_policy_mismatch")
+        return self
 
 
 class ProfileMetadata(StrictContract):
