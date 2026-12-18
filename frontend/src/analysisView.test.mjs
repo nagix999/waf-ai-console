@@ -52,6 +52,7 @@ test("dashboard drilldown preserves Production purpose, time boundaries and WAF 
 const dashboardState = dashboardListState({ verdict: "false_positive", status: "completed", waf_action: "D", created_from: "2026-09-05T00:00:00.123Z", created_to: "2026-09-06T00:00:00.456Z" });
 assert.equal(dashboardState.applied.analysis_purpose, "production");
 assert.equal(dashboardState.advanced, true);
+assert.equal(dashboardState.draft.created_from, "2026-09-05T09:00:00.123");
 assert.equal(dashboardState.offset, 0);
 assert.equal(analysisQuery(dashboardState.draft, 25, 0).created_from, dashboardState.applied.created_from);
 assert.equal(analysisQuery(dashboardState.draft, 25, 0).created_to, dashboardState.applied.created_to);

@@ -1,6 +1,7 @@
 from datetime import UTC, datetime
 from typing import Literal
 from pydantic import BaseModel, ConfigDict, Field, field_validator
+from .time_display import ResponseTime
 
 ReferenceVerdict = Literal["true_positive", "false_positive", "inconclusive"]
 LabelSourceKind = Literal["synthetic_expected", "reference"]
@@ -27,7 +28,7 @@ class ReferenceLabel(BaseModel):
     source_kind: LabelSourceKind
     source_ref: str
     ai_visible: bool | None
-    created_at: datetime
+    created_at: ResponseTime
 
     @field_validator("created_at")
     @classmethod
@@ -147,7 +148,7 @@ class LabelPreviewIssue(BaseModel):
 
 class LabelPreviewResponse(BaseModel):
     preview_token: str | None
-    expires_at: datetime | None
+    expires_at: ResponseTime | None
     can_confirm: bool
     total_rows: int
     matched_count: int

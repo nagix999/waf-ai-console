@@ -1,8 +1,8 @@
-from datetime import datetime
 from typing import Annotated, Literal
 
 from pydantic import BaseModel, ConfigDict, Field, SecretStr, StringConstraints, field_validator, model_validator
 
+from .time_display import ResponseTime
 from .schemas import UTCResponse
 
 
@@ -67,9 +67,9 @@ class EmbeddingProfileResponse(UTCResponse):
     revision: int
     verification_status: VerificationStatus
     verification_error: str | None
-    last_verified_at: datetime | None
-    created_at: datetime
-    updated_at: datetime
+    last_verified_at: ResponseTime | None
+    created_at: ResponseTime
+    updated_at: ResponseTime
 
 
 class EmbeddingProfileListResponse(UTCResponse):

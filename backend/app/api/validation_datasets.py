@@ -3,6 +3,7 @@ from typing import Annotated
 from fastapi import APIRouter, Depends, HTTPException, Query, Request
 from sqlalchemy import func, select
 from sqlalchemy.orm import Session
+from ..time_display import as_kst
 from ..database import get_db
 from ..models import ValidationDataset, ValidationDatasetVersion, utcnow
 from ..security import Principal, require_scope
@@ -13,7 +14,7 @@ from ..services.ground_truth_queries import catalog
 from ..services import validation_datasets as service
 from ..services.analysis import AnalysisIngestError
 from ..services.input_schemas import InputSchemaError
-from ..services.manual_references import audit, utc_datetime
+from ..services.manual_references import audit
 from ..services.prompt_policies import PromptPolicyError
 from ..services.prompt_snapshots import PromptSnapshotError
 from ..services.signature_explanations import SignatureExplanationError
@@ -92,7 +93,7 @@ def detail(identifier: str, db: DbSession, _principal: Admin,
         return {**service.dataset_summary(db, row, version), "current_revision": row.revision,
             "filtered_total": len(items),
             "items": [service.item_summary(item) for item in items[offset:offset + limit]], "limit": limit, "offset": offset,
-            "versions": [{"id": v.id, "revision": v.revision, "created_at": utc_datetime(v.created_at), "total": len(v.item_version_ids)}
+            "versions": [{"id": v.id, "revision": v.revision, "created_at": as_kst(v.created_at), "total": len(v.item_version_ids)}
                 for v in db.scalars(select(ValidationDatasetVersion).where(ValidationDatasetVersion.dataset_id == row.id)
                     .order_by(ValidationDatasetVersion.revision.desc()))]}
 

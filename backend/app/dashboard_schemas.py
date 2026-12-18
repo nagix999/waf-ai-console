@@ -1,16 +1,16 @@
-from datetime import datetime
 from typing import Literal
 
 from pydantic import BaseModel, Field
 
+from .time_display import ResponseTime
 from .schemas import UTCResponse
 from .evaluation_schemas import EvaluationSummary
 
 
 class DashboardWindow(UTCResponse):
     days: int = Field(ge=1, le=90)
-    created_from: datetime
-    created_to: datetime
+    created_from: ResponseTime
+    created_to: ResponseTime
 
 
 class DashboardCounts(BaseModel):

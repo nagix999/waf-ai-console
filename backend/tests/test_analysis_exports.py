@@ -229,6 +229,8 @@ def test_download_is_audited_no_store_and_does_not_decrypt_or_run_models(client,
         assert records[0].actor_id == "admin"
     if format == "xlsx":
         values = "\n".join(cell.find("s:is/s:t", NS).text or "" for cell in xlsx_cells(response.content))
+        assert "접수 시각 (KST)" in values and "2026-09-08 12:00:00" in values
+        assert "완료 시각 (KST)" in values and "2026-09-08 12:00:03" in values
         assert "Cookie: session=fixture" not in values
         assert "PRIMARY-MUST-NOT-EXPORT" not in values
 

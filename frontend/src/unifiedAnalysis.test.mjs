@@ -118,16 +118,16 @@ test("applied chips reflect all active filters including false, zero and hidden 
   assert.deepEqual(appliedFilterTags({ ...emptyFilters, q: "   " }), []);
 });
 
-test("Asia/Seoul local date filters and zoned dashboard filters show the same instants as their API queries", { concurrency: false }, () => {
+test("KST date filters on an overseas browser and zoned dashboard filters show the same instants as their API queries", { concurrency: false }, () => {
   const previousTimezone = process.env.TZ;
-  process.env.TZ = "Asia/Seoul";
+  process.env.TZ = "America/Los_Angeles";
   try {
     const local = { ...emptyFilters, created_from: "2026-09-07T09:00:00.123", created_to: "2026-09-07T10:30:00.456" };
     const zoned = { ...emptyFilters, created_from: "2026-09-07T00:00:00.123Z", created_to: "2026-09-07T01:30:00.456Z" };
     const output = {
       localQuery: analysisQuery(local, 25, 0), zonedQuery: analysisQuery(zoned, 25, 0),
       localTags: appliedFilterTags(local), zonedTags: appliedFilterTags(zoned),
-      expected: [new Date("2026-09-07T00:00:00.123Z").toLocaleString("ko-KR"), new Date("2026-09-07T01:30:00.456Z").toLocaleString("ko-KR")],
+      expected: [new Date("2026-09-07T00:00:00.123Z").toLocaleString("ko-KR", { timeZone: "Asia/Seoul" }), new Date("2026-09-07T01:30:00.456Z").toLocaleString("ko-KR", { timeZone: "Asia/Seoul" })],
     };
     assert.deepEqual(output.localQuery, output.zonedQuery);
     assert.equal(output.localQuery.created_from, "2026-09-07T00:00:00.123Z");

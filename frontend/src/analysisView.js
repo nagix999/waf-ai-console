@@ -1,3 +1,5 @@
+import { dateValue, filterInstant, formatKst, kstInput, KST_ZONE } from "./timeDisplay.js";
+export { dateValue } from "./timeDisplay.js";
 export const searchFields = [
   ["all", "전체"], ["event_id", "이벤트 ID"], ["company_name", "회사명"],
   ["source_system", "연동 시스템"], ["src_ip", "출발지 IP"],
@@ -37,8 +39,8 @@ export function analysisRowState(status) {
 export function analysisReceivedAt(value) {
   const date = dateValue(value);
   return date ? {
-    dateTime: date.toISOString(), date: date.toLocaleDateString("ko-KR"),
-    time: date.toLocaleTimeString("ko-KR", { hour: "2-digit", minute: "2-digit", second: "2-digit", hour12: false }),
+    dateTime: date.toISOString(), date: date.toLocaleDateString("ko-KR", { timeZone: KST_ZONE }),
+    time: date.toLocaleTimeString("ko-KR", { timeZone: KST_ZONE, hour: "2-digit", minute: "2-digit", second: "2-digit", hourCycle: "h23" }),
   } : { dateTime: undefined, date: "—", time: "시각 미기록" };
 }
 
@@ -72,12 +74,9 @@ export function appliedFilterTags(filters, valueLabels = {}) {
     const value = typeof raw === "string" ? raw.trim() : String(raw);
     if (!value) continue;
     const named = valueLabels[key];
-    // Filter values come from datetime-local or an explicitly zoned dashboard
-    // query. Match analysisQuery's Date parsing; DB timestamps use a different
-    // UTC fallback in dateValue and must not be reused for these input values.
-    const filterDate = ["created_from", "created_to"].includes(key) ? new Date(value) : null;
+    const filterDate = ["created_from", "created_to"].includes(key) ? filterInstant(value) : null;
     const display = key === "service_api_key_id" ? "대시보드에서 선택" : named && Object.hasOwn(named, value) ? named[value]
-      : filterDate ? (Number.isNaN(filterDate.getTime()) ? "시각 확인 필요" : filterDate.toLocaleString("ko-KR")) : value;
+      : filterDate ? (Number.isNaN(filterDate.getTime()) ? "시각 확인 필요" : filterDate.toLocaleString("ko-KR", { timeZone: KST_ZONE })) : value;
     const label = key === "q" ? searchFields.find(([field]) => field === filters.search_field)?.[1] || filterLabels.q : filterLabels[key];
     tags.push({ key, label, value: display });
   }
@@ -96,9 +95,7 @@ export function dashboardListState(filters) {
   state.draft = { ...state.applied };
   for (const key of ["created_from", "created_to"]) {
     if (!filters[key]) continue;
-    const value = new Date(filters[key]);
-    const local = new Date(value.getTime() - value.getTimezoneOffset() * 60000);
-    state.draft[key] = local.toISOString().slice(0, 23);
+    state.draft[key] = kstInput(filters[key]);
   }
   state.advanced = Boolean(filters.waf_action);
   return state;
@@ -116,7 +113,7 @@ export function validateFilters(filters) {
   if (filters.confidence_min !== "" && filters.confidence_max !== "" && Number(filters.confidence_min) > Number(filters.confidence_max)) {
     return "신뢰도 최솟값은 최댓값보다 클 수 없습니다.";
   }
-  if (filters.created_from && filters.created_to && new Date(filters.created_from) >= new Date(filters.created_to)) {
+  if (filters.created_from && filters.created_to && filterInstant(filters.created_from) >= filterInstant(filters.created_to)) {
     return "접수 종료 시각은 시작 시각보다 뒤여야 합니다.";
   }
   return "";
@@ -128,7 +125,7 @@ export function analysisQuery(filters, limit, offset) {
     if (value === "" || value === undefined || value === null) continue;
     if (key === "search_field" && !filters.q.trim()) continue;
     query[key] = key === "created_from" || key === "created_to"
-      ? new Date(value).toISOString()
+      ? filterInstant(value).toISOString()
       : typeof value === "string" ? value.trim() : value;
     if (query[key] === "") delete query[key];
   }
@@ -144,16 +141,8 @@ export function formatDuration(value, fallback = "측정 전 데이터") {
   return `${Math.floor(seconds / 3600)}시간 ${Math.floor((seconds % 3600) / 60)}분 ${seconds % 60}초`;
 }
 
-export function dateValue(value) {
-  if (!value) return null;
-  // Historical SQLite timestamps can lack a timezone; stored timestamps are UTC.
-  const normalized = /(?:Z|[+-]\d{2}:?\d{2})$/i.test(value) ? value : `${value}Z`;
-  const time = new Date(normalized);
-  return Number.isNaN(time.getTime()) ? null : time;
-}
-
 export function formatDate(value) {
-  return dateValue(value)?.toLocaleString("ko-KR") || "-";
+  return formatKst(value, "-");
 }
 
 export function executionDuration(item, now = Date.now()) {

@@ -1,3 +1,4 @@
+import { formatKst } from "./timeDisplay.js";
 import { useEffect, useId, useRef, useState } from "react";
 import { api } from "./api.js";
 import { dateValue } from "./analysisView.js";
@@ -87,7 +88,7 @@ export function EvidenceSimilarityResult({ comparison, automatic = false }) {
       {comparison.model && <span><b>{w("비교 모델", "Comparison model")}</b> {comparison.profile_name ? `${comparison.profile_name} (${comparison.model})` : comparison.model}</span>}
       {showThreshold && <span><b>{automatic ? w("묶기 기준", "Grouping threshold") : w("중복 후보 기준", "Duplicate candidate threshold")}</b> {score(comparison.threshold)}</span>}
       {comparison.status === "completed" && duration && <span><b>{w("비교 소요", "Comparison time")}</b> {w(`${duration}초`, `${duration} s`)}</span>}
-      {completed && <time dateTime={completed.toISOString()}>{completed.toLocaleString(w("ko-KR", "en-US"))}</time>}
+      {completed && <time dateTime={completed.toISOString()}>{formatKst(completed)}</time>}
     </p>
     {comparison.status === "skipped" ? <p role="status" className="muted">{w("비교 조건을 충족한 근거 쌍이 없습니다. 두 역할의 근거가 각각 있고 발췌 위치와 분류가 같으며 설명이 다를 때 비교합니다.", "No evidence pairs met the comparison criteria. The two roles must provide different explanations for the same source location and classification.")}</p> : <>
       <p className="evidence-similarity-count" role="status">{w(`${items.length}쌍 비교 완료`, `${items.length} evidence pairs compared`)}</p>

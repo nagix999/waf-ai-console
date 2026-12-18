@@ -8,7 +8,8 @@ RUN npm run build:report
 
 FROM python:3.12-slim-bookworm
 
-ENV PYTHONDONTWRITEBYTECODE=1 \
+ENV TZ=KST-9 \
+    PYTHONDONTWRITEBYTECODE=1 \
     PYTHONUNBUFFERED=1
 
 # A local text formatter, not a Node server. Both stages use Debian/glibc.

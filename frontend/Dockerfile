@@ -9,6 +9,7 @@ COPY backend/app/data/production_api.md /backend/app/data/production_api.md
 RUN npm run build
 
 FROM nginx:1.27-alpine
+ENV TZ=KST-9
 COPY --chmod=0644 frontend/nginx.runtime.conf /etc/nginx/nginx.conf
 COPY --chmod=0644 frontend/nginx.conf /etc/nginx/conf.d/default.conf
 COPY --from=build /app/dist /usr/share/nginx/html

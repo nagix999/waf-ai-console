@@ -14,6 +14,7 @@ from types import SimpleNamespace
 from sqlalchemy import case as sql_case, func, select
 from sqlalchemy.orm import load_only, object_session
 
+from ..time_display import as_kst
 from ..models import (AgentRun, AgentStep, Analysis, ParserVersion, ParserWorkbench, ParserWorkbenchJob,
                       TestRun, TestRunItem, ValidationDataset, ValidationDatasetItem,
                       ValidationDatasetVersion, VLLMProfile, utcnow)
@@ -424,7 +425,7 @@ def create_session(db, crypto, payload, actor):
     split = split_cases(cases)
     document = {"schema_version": SCHEMA, "cases": cases, "source_summary": summary,
         "split_summary": split, "baseline_content_hash": baseline.content_hash}
-    row = ParserWorkbench(name=payload.name or f"Parser {utcnow().strftime('%Y-%m-%d %H:%M')}", status="draft", revision=1,
+    row = ParserWorkbench(name=payload.name or f"Parser {as_kst(utcnow()).strftime('%Y-%m-%d %H:%M')}", status="draft", revision=1,
         source_kind=kind, dataset_version_id=source.get("dataset_version_id"), baseline_version_id=baseline.id,
         input_ciphertext=crypto.encrypt_text(canonical(document)), state_ciphertext=crypto.encrypt_text(canonical({
             "groups": [], "groups_confirmed": False, "expectations": [], "validation": None})),
@@ -449,8 +450,8 @@ def job_summary(row, *, crypto=None, current_revision=None, authoring_case_ids=N
             summary["progress"] = progress
             summary["progress_revision"] = current_revision
     return {"id": row.id, "workbench_id": row.workbench_id, "kind": row.kind, "status": row.status, "session_revision": row.session_revision,
-        "profile_id": row.profile_id, "error_code": row.error_code, "created_at": row.created_at,
-        "started_at": row.started_at, "completed_at": row.completed_at, "summary": summary}
+        "profile_id": row.profile_id, "error_code": row.error_code, "created_at": as_kst(row.created_at),
+        "started_at": as_kst(row.started_at), "completed_at": as_kst(row.completed_at), "summary": summary}
 
 
 def session_detail(db, crypto, identifier, actor):
@@ -483,7 +484,7 @@ def session_detail(db, crypto, identifier, actor):
         "expectations": state.get("expectations", []), "validation_summary": validation.get("summary"),
         "cases": cases, "jobs": [job_summary(job) for job in db.scalars(select(ParserWorkbenchJob)
             .where(ParserWorkbenchJob.workbench_id == row.id).order_by(ParserWorkbenchJob.created_at, ParserWorkbenchJob.id))],
-        "created_at": row.created_at, "updated_at": row.updated_at}
+        "created_at": as_kst(row.created_at), "updated_at": as_kst(row.updated_at)}
 
 
 def validate_groups(groups, cases):
@@ -815,6 +816,6 @@ def catalog(db, crypto, actor, *, include_protocol_baseline=False):
         "parser_versions": [version_summary(version) for version in versions], "model_profiles": profiles, "rules": rules,
         "active_version_id": configuration.active_version_id,
         "sessions": [{"id": row.id, "name": row.name, "status": row.status, "revision": row.revision,
-                      "created_at": row.created_at, "updated_at": row.updated_at} for row in sessions],
+                      "created_at": as_kst(row.created_at), "updated_at": as_kst(row.updated_at)} for row in sessions],
         "limits": {"max_cases": MAX_CASES, "max_groups": MAX_GROUPS, "source_bytes": MAX_SOURCE_BYTES,
                    "total_source_bytes": MAX_TOTAL_BYTES}}

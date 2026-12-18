@@ -100,6 +100,8 @@ def test_production_cascade_dataset_protection_retries_statistics_and_replay(cli
             metadata_json={"output_validation_retry":{"attempt_count":2,"attempts":[{},{}]}}))
         db.commit()
     preview = enable(client, monkeypatch)
+    assert preview["scheduled_at"] == "2026-10-13T03:00:00+09:00"
+    assert preview["cutoff"] == "2026-09-13T03:00:00+09:00"
     assert (preview["analyses"], preview["blocked"], preview["copies"], preview["outside_stats"]) == (4, 4, 2, 1)
     run_due(client, SLOT - timedelta(seconds=1))
     assert client.get(PATH).json()["stored"] == 10

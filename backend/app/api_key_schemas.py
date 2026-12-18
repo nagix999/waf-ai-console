@@ -4,6 +4,7 @@ import re
 import unicodedata
 
 from pydantic import BaseModel, ConfigDict, Field, field_validator
+from .time_display import ResponseTime
 
 
 ServiceScope = Literal["ingest", "review"]
@@ -55,9 +56,9 @@ class ServiceApiKeyItem(BaseModel):
     key_prefix: str
     source_system: str
     scopes: list[ServiceScope]
-    created_at: datetime
-    last_used_at: datetime | None
-    revoked_at: datetime | None
+    created_at: ResponseTime
+    last_used_at: ResponseTime | None
+    revoked_at: ResponseTime | None
 
     @field_validator("created_at", "last_used_at", "revoked_at")
     @classmethod

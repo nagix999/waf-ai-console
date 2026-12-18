@@ -1,3 +1,4 @@
+import { formatKst } from "./timeDisplay.js";
 import { useCallback, useEffect, useRef, useState } from "react";
 import { api } from "./api.js";
 import { dateValue } from "./analysisView.js";
@@ -37,7 +38,7 @@ function Verification({ profile, targetAvailable, alertShown }) {
     <span className={`status ${verified ? "status-verified" : failed ? "status-failed" : "status-draft"}`}>
       {verified ? w("검증 완료", "Validated") : failed ? w("검증 실패", "Validation failed") : w("미검증", "Unvalidated")}
     </span>
-    {at && targetAvailable && <small><time dateTime={at.toISOString()}>{at.toLocaleString(w("ko-KR", "en-US"))}</time></small>}
+    {at && targetAvailable && <small><time dateTime={at.toISOString()}>{formatKst(at)}</time></small>}
     {!alertShown && (failed || (profile.is_active && !verified && profile.verification_error)) &&
       <ProfileProblem issue={safeEmbeddingIssue(profile.verification_error)} operation="verify" compact />}
   </>;

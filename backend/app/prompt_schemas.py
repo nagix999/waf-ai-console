@@ -3,6 +3,7 @@ from typing import Literal
 import unicodedata
 
 from pydantic import BaseModel, ConfigDict, Field, field_validator
+from .time_display import ResponseTime
 
 
 MAX_POLICY_CHARS = 4000
@@ -60,7 +61,7 @@ class PromptPolicySummary(BaseModel):
     parent_version_id: str | None
     content_hash: str
     created_by: str
-    created_at: datetime
+    created_at: ResponseTime
     quality_status: Literal["not_evaluated"] = "not_evaluated"
 
     @field_validator("created_at")

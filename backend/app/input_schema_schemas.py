@@ -1,5 +1,5 @@
 """Bounded, declarative input definitions; never executable JSON Schema."""
-from datetime import UTC, datetime
+from datetime import UTC
 from typing import Any, Literal
 import json
 import math
@@ -7,6 +7,7 @@ import re
 
 from pydantic import BaseModel, ConfigDict, Field, field_validator, model_validator
 
+from .time_display import ResponseTime
 from .prompt_schemas import clean_prompt_text
 
 MAX_DEFINITION_BYTES = 65536
@@ -183,7 +184,7 @@ class InputSchemaSummary(BaseModel):
     parent_id: str | None
     content_hash: str
     created_by: str
-    created_at: datetime
+    created_at: ResponseTime
 
     @field_validator("created_at")
     @classmethod
@@ -212,7 +213,7 @@ class InputSchemaActivationSummary(BaseModel):
     active_version_id: str
     revision: int
     actor_id: str
-    created_at: datetime
+    created_at: ResponseTime
 
     @field_validator("created_at")
     @classmethod

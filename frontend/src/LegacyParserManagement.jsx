@@ -1,3 +1,4 @@
+import { formatKst } from "./timeDisplay.js";
 import { useEffect, useRef, useState } from "react";
 import { api } from "./api.js";
 import { useConsolePreferences } from "./consolePreferences.jsx";
@@ -12,7 +13,7 @@ import "./parserManagement.css";
 
 const useWords = () => { const { locale } = useConsolePreferences(); return (ko, en) => locale === "en" ? en : ko; };
 const stateNames = { pending: ["대기", "Pending"], running: ["실행 중", "Running"], processing: ["실행 중", "Processing"], completed: ["완료", "Completed"], failed: ["실패", "Failed"], canceled: ["중지", "Canceled"] };
-const date = value => value ? new Date(value).toLocaleString() : "—";
+const date = value => value ? formatKst(value) : "—";
 export function ParserRetentionNotice() {
   const w = useWords();
   return <p className="ux-muted parser-retention">{w("비교·개선 이력에는 원문 사본이 암호화되어 남으며, 원본 분석을 삭제해도 별도로 보존됩니다.", "Comparison and improvement history retains encrypted source copies independently of deleting the original analysis.")}</p>;

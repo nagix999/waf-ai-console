@@ -1,4 +1,5 @@
 """Visible, complete Test defaults. Never mutate live roles or saved runs."""
+from ..time_display import as_kst
 from ..candidate_schemas import CandidateConfiguration
 from ..models import TestConfigurationDefaults, TestRun, ValidationDatasetVersion, utcnow
 from sqlalchemy import select
@@ -40,7 +41,7 @@ def document(db, crypto):
         except ValueError as exc:
             reason = getattr(exc, "code", "test_defaults_resources_unavailable")
     return {"candidate_configuration": value, "revision": row.revision if row else 0,
-            "updated_at": row.updated_at if row else None, "valid": valid, "reason": reason}
+            "updated_at": as_kst(row.updated_at) if row else None, "valid": valid, "reason": reason}
 
 
 def update(db, crypto, payload, actor):

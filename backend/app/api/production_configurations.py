@@ -3,6 +3,7 @@ from fastapi import APIRouter, Depends, HTTPException, Request, Response
 from pydantic import BaseModel, ConfigDict, Field
 from sqlalchemy import select
 from sqlalchemy.orm import Session
+from ..time_display import as_kst
 from ..database import get_db
 from ..models import ProductionPromotion, TestEvaluation, TestRun, ValidationDatasetVersion
 from ..security import Principal, require_scope
@@ -41,7 +42,7 @@ def history(request: Request, db: Db, response: Response, _admin: Admin):
     prepare(request, db, response)
     rows = db.scalars(select(ProductionPromotion).order_by(ProductionPromotion.created_at.desc()).limit(100))
     result = {"items": [{"id": r.id, "kind": r.kind, "source_test_run_id": r.source_test_run_id,
-        "configuration_hash": r.configuration_hash, "created_at": r.created_at, "actor": r.actor_id} for r in rows]}
+        "configuration_hash": r.configuration_hash, "created_at": as_kst(r.created_at), "actor": r.actor_id} for r in rows]}
     db.commit()
     return result
 

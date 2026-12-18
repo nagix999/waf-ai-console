@@ -1,9 +1,10 @@
 """Only artificial inputs and isolated databases; no model or external calls."""
+from datetime import UTC, datetime
 import json
 import uuid
 import pytest
 from sqlalchemy import func, select
-from app.models import Analysis, AnalysisLabel, TestRun as Run, TestRunItem as RunItem, ValidationDatasetItem, ValidationDatasetVersion, VLLMProfile
+from app.models import Analysis, TestRun as Run, TestRunItem as RunItem, ValidationDatasetItem, VLLMProfile
 from app.api_key_schemas import ServiceApiKeyCreate
 from app.services.service_api_keys import issue_key
 from app.services.agent_configuration import role_request_check
@@ -60,6 +61,24 @@ def save_reference(client, ids, verdict="inconclusive", comment="fixture-private
     response = client.post("/api/v1/evaluation-labels/bulk", json=payload)
     assert response.status_code == 200, response.text
     return payload
+
+
+def test_dataset_generated_name_uses_kst_and_replay_keeps_original(client, event_payload, monkeypatch):
+    login(client)
+    dataset = create_dataset(client)
+    add_item(client, dataset, event_payload)
+    clock = datetime(2026, 12, 18, 4, 23, tzinfo=UTC)
+    monkeypatch.setattr("app.services.validation_datasets.utcnow", lambda: clock)
+    first = dataset_run(client, dataset, "kst-replay")
+    assert first["name"] == "Test 2026-12-18 13:23"
+    assert first["created_at"].endswith("+09:00")
+    clock = datetime(2026, 12, 31, 15, 0, tzinfo=UTC)
+    replay = dataset_run(client, dataset, "kst-replay")
+    assert replay["id"] == first["id"] and replay["name"] == first["name"]
+    assert dataset_run(client, dataset)["name"] == "Test 2027-01-01 00:00"
+    named = client.post(f"/api/v1/validation-datasets/{dataset['id']}/runs", json={
+        "expected_revision": dataset["revision"], "idempotency_key": "kst-manual", "name": "Test 04:23"})
+    assert named.json()["name"] == "Test 04:23"
 
 
 def test_dataset_versions_dedup_edit_delete_and_original_run(client, event_payload):

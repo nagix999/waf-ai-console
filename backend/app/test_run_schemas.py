@@ -1,7 +1,7 @@
 """Administrator test metadata, never part of an AnalysisInput."""
-from datetime import datetime
 from typing import Any, Literal
 from pydantic import BaseModel, ConfigDict, Field, field_validator
+from .time_display import ResponseTime
 from .evaluation_schemas import EvaluationMetadata, EvaluationSummary
 from .schemas import UTCResponse
 from .candidate_schemas import CandidateConfiguration
@@ -60,7 +60,7 @@ class TestRunSummary(UTCResponse):
     name: str
     kind: str
     source_system: str
-    created_at: datetime
+    created_at: ResponseTime
     status: str
     total: int
     accepted: int
@@ -71,7 +71,7 @@ class TestRunSummary(UTCResponse):
     completed: int
     failed: int
     canceled: int = 0
-    stopped_at: datetime | None = None
+    stopped_at: ResponseTime | None = None
     stopped_by: str | None = None
     can_stop: bool = False
     execution_mode: str
@@ -90,8 +90,8 @@ class TestRunSummary(UTCResponse):
     reference_basis: Literal["initial", "latest", "saved", "ground_truth"] = "initial"
     dataset_version_id: str | None = None
     accepting_items: bool = False
-    started_at: datetime | None
-    completed_at: datetime | None
+    started_at: ResponseTime | None
+    completed_at: ResponseTime | None
     total_elapsed_ms: int
 
 

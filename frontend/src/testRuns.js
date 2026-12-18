@@ -1,5 +1,7 @@
 import { matrixDrilldown } from "./evaluationMetrics.js";
 import { initialAssessmentError } from "./initialAssessmentInput.js";
+import { kstTimestamp } from "./timeDisplay.js";
+export { formatKst as formatTestTime } from "./timeDisplay.js";
 
 export const runKinds = { direct: "단건 분석", upload: "배치 파일 분석", dataset: "평가 데이터셋 분석", api: "API 테스트", model_validation: "150건 모델 검증" };
 export const runStatuses = { pending: "대기", processing: "진행 중", completed: "처리 완료", failed: "실행 실패" };
@@ -49,11 +51,10 @@ export function newTestRequestKey() {
 }
 
 const generatedNames = new Map();
-export function autoTestName(name, requestId) {
+export function autoTestName(name, requestId, now = new Date()) {
   if (typeof name === "string" && name.trim()) return name.trim();
   if (generatedNames.has(requestId)) return generatedNames.get(requestId);
-  const date = new Date(); const pad = n => String(n).padStart(2, "0");
-  const generated = `Test ${date.getFullYear()}-${pad(date.getMonth() + 1)}-${pad(date.getDate())} ${pad(date.getHours())}:${pad(date.getMinutes())}`;
+  const generated = `Test ${kstTimestamp(now, false)}`;
   generatedNames.set(requestId, generated);
   if (generatedNames.size > 512) generatedNames.delete(generatedNames.keys().next().value);
   return generated;

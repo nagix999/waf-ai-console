@@ -11,6 +11,7 @@ import uuid
 from pydantic import TypeAdapter
 from sqlalchemy import select
 
+from ..time_display import as_kst
 from ..models import ParserVersion, ParserWorkbenchJob, utcnow
 from ..parser_rule_schemas_v2 import RuleProposalV2
 from ..parser_rule_schemas_v3 import FramingV3, RuleProposalV3
@@ -144,7 +145,7 @@ def create_session(db, crypto, payload, actor):
         frozen["improvement_context"] = improvement
     state = {"groups": [], "groups_confirmed": False, "expectations": [], "validation": None,
              "unclassified_case_ids": [], "group_attempts": [], "preview": None}
-    row = ParserWorkbench(name=payload.name or f"Parser {utcnow().strftime('%Y-%m-%d %H:%M')}",
+    row = ParserWorkbench(name=payload.name or f"Parser {as_kst(utcnow()).strftime('%Y-%m-%d %H:%M')}",
         status="draft", revision=1, source_kind=kind, dataset_version_id=dataset_version_id,
         baseline_version_id=baseline.id, input_ciphertext=crypto.encrypt_text(canonical(frozen)),
         state_ciphertext=crypto.encrypt_text(canonical(state)), encryption_key_version=crypto.key_version,

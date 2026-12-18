@@ -11,6 +11,7 @@ from sqlalchemy import func, select
 from sqlalchemy.exc import SQLAlchemyError
 from sqlalchemy.orm import Session, load_only
 
+from ..time_display import as_kst
 from .analyses import DbSession, record_access
 from ..agent.evidence_relations import VERSION as LEGACY_RELATIONS_VERSION
 from ..agent.evidence_relations_v238 import VERSION as RELATIONS_VERSION
@@ -138,6 +139,7 @@ def _public_comparison(db, crypto, analysis, relations, comparison_relations, sa
     groups = ([set(group["member_ids"]) for group in plan["groups"]]
               if view["status"] == "completed" and plan is not None else None)
     return {**saved.model_dump(mode="json", exclude={"source_hash", "profile_id", "profile_revision", "comparisons"}),
+            "completed_at": as_kst(saved.completed_at),
             "comparisons": _comparison_rows(analysis.result_json, comparison_relations, saved.comparisons, groups)}
 
 
@@ -153,6 +155,7 @@ def _automatic_comparison(db, crypto, analysis):
         pairs = [Pair.model_validate(pair) for pair in saved["comparisons"]]
         comparison = {name: saved[name] for name in ("version", "status", "threshold", "model", "profile_name",
                                                       "completed_at", "duration_ms")}
+        comparison["completed_at"] = as_kst(saved["completed_at"])
         comparison["comparisons"] = _comparison_rows(analysis.result_json, relations, pairs, groups)
     return {"mode": "automatic", "status": saved["status"], "configured": True, "model": saved["model"],
             "comparison": comparison}

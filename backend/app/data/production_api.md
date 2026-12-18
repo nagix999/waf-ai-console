@@ -1,11 +1,12 @@
 # Production WAF Analysis API v0.2.0
 
-기준일: 2026-11-02. 내부 WAF 수집기와 분석가 시스템을 위한 REST 계약이다.
+기준일: 2026-12-18. 내부 WAF 수집기와 분석가 시스템을 위한 REST 계약이다.
 이 문서는 실제 구현을 기준으로 한다. 상위 설계서의 미구현 재분석·범용 배치·모델 비교 API와 구분한다. 별도 참고 Label 연결과 테스트 파일 답안 비교는 아래 계약을 사용한다. 설정의 선택형 150건 후보 검증은 [별도 정의서](Model_Validation_Dataset_v0.1.md)를 따른다.
 
 ## 연결과 인증
 
 - 서버 Origin (`WAF_API_BASE_URL`): `https://<internal-host>` (끝에 `/api/v1`을 붙이지 않음)
+- 서버가 응답하는 접수, 처리, 리뷰 등의 시각은 ISO 8601 한국 시간(KST, `+09:00`)으로 표시한다. 시간대가 포함된 값으로 해석하며 수집 원문과 추가 필드의 값은 변환하지 않는다.
 - API prefix: `/api/v1`
 - 현재 로컬 연결: `http://localhost:18000/api/v1`
 - Swagger: `/docs`, OpenAPI JSON: `/openapi.json` (API 호스트 기준)
@@ -431,14 +432,14 @@ GET /api/v1/dashboard/summary?days=7
 
 관리자 세션 전용이다. 미인증은 401, 일반 서비스 API Key는 403이다. `days`는 정수 1~90이며 기본 7이다. 서버 조회 시각을 기준으로 최근 N일에 접수된 Production 분석 전체를 집계하며 목록 페이지 크기의 영향을 받지 않는다. 테스트와 기존 미분류 분석은 제외한다.
 
-`service_api_key_id=<UUID>`를 추가하면 최초 접수 키별로 제한한다. 삭제·미존재 키의 전용 대시보드는 404이며 해당 분석은 전체 집계에 보존한다. 재실행 자식은 중복 집계하지 않는다. 응답은 아래 기본 필드와 함께 `service_api_key`, `attribution_unknown_count`, `evaluation_summary` 및 UTC 접수일별 `trend`를 제공한다. 지표는 참고 답안이 연결된 평가 가능 표본 기준이지 운영 트래픽 전체의 정확도가 아니다.
+`service_api_key_id=<UUID>`를 추가하면 최초 접수 키별로 제한한다. 삭제·미존재 키의 전용 대시보드는 404이며 해당 분석은 전체 집계에 보존한다. 재실행 자식은 중복 집계하지 않는다. 응답은 아래 기본 필드와 함께 `service_api_key`, `attribution_unknown_count`, `evaluation_summary` 및 매일 09:00 KST부터 다음 날 09:00 직전까지의 접수일별 `trend`를 제공한다. 지표는 참고 답안이 연결된 평가 가능 표본 기준이지 운영 트래픽 전체의 정확도가 아니다.
 
 ```json
 {
   "window": {
     "days": 7,
-    "created_from": "2026-08-29T12:00:00Z",
-    "created_to": "2026-09-05T12:00:00Z"
+    "created_from": "2026-08-29T21:00:00+09:00",
+    "created_to": "2026-09-05T21:00:00+09:00"
   },
   "counts": {
     "total": 0,
@@ -466,7 +467,7 @@ GET /api/v1/dashboard/summary?days=7
 }
 ```
 
-기간은 UTC `created_at >= created_from AND created_at < created_to`이다. 브라우저 날짜 정밀도와 맞추기 위해 조회 시각의 밀리초 미만을 내린 값을 종료 경계로 사용하며 시작·종료 모두 밀리초 정밀도다. 목록으로 이동할 때 이 응답의 정확한 시작·종료 값을 기존 검색 API에 전달하면 동일 접수 범위를 조회할 수 있다.
+조회 범위는 `created_at >= created_from AND created_at < created_to`이다. 브라우저 날짜 정밀도와 맞추기 위해 조회 시각의 밀리초 미만을 내린 값을 종료 경계로 사용하며 시작·종료 모두 밀리초 정밀도다. 목록으로 이동할 때 이 응답의 정확한 시작·종료 값을 기존 검색 API에 전달하면 동일 접수 범위를 조회할 수 있다.
 
 `total`과 상태별 건수는 해당 기간 내 전체 상태를 포함한다. `pending`, `processing`도 **기간 내 접수된 작업**의 대기·진행 건수이며 전체 기간의 큐 크기가 아니다. 판정별 건수와 `severity_counts`는 완료된 분석만 집계한다. 심각도가 없는 완료 결과는 `unrated`이며 `UNKNOWN`으로 추정하지 않는다.
 
@@ -548,7 +549,7 @@ Test에서 같은 이벤트가 여러 테스트에 있으면 `POST /api/v1/revie
   "feedback_categories": ["insufficient_evidence", "exaggerated_impact"],
   "analyst_id": "analyst-7",
   "comment": "공격 시도는 확인되지만 침해 성공으로 단정할 근거는 부족합니다.",
-  "created_at": "2026-11-02T04:00:00Z"
+  "created_at": "2026-11-02T13:00:00+09:00"
 }
 ```
 
@@ -610,7 +611,7 @@ POST /api/v1/analyses/{id}/reviews
   "analyst_id": "analyst-7",
   "comment": "공격 시도는 확인되지만 침해 성공으로 단정할 근거는 부족합니다.",
   "ai_visible": false,
-  "created_at": "2026-10-27T00:00:00Z"
+  "created_at": "2026-10-27T09:00:00+09:00"
 }
 ```
 

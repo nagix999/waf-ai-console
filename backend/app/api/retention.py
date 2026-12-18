@@ -1,5 +1,5 @@
 """Admin-only settings. There is deliberately no delete-now endpoint."""
-from datetime import date
+from datetime import date, datetime
 import hmac
 import json
 from typing import Annotated
@@ -9,6 +9,7 @@ from pydantic import BaseModel, ConfigDict, Field, model_validator
 from sqlalchemy import func, select
 from sqlalchemy.orm import Session
 
+from ..time_display import as_kst
 from ..database import get_db
 from ..models import AccessAudit, Analysis, ProductionPromotion, RetentionDaily, RetentionRun, ServiceApiKey, utcnow
 from ..security import Principal, require_scope
@@ -49,7 +50,7 @@ class Change(BaseModel):
 
 
 def _iso(value):
-    return retention.as_utc(value).isoformat() if value else None
+    return as_kst(value).isoformat() if value else None
 
 
 def _document(db):
@@ -88,7 +89,10 @@ def preview_policy(policy: Policy, request: Request, db: Db, admin: Admin):
     preview = _preview(db, policy, now)
     token = request.app.state.crypto.encrypt_text(json.dumps(
         [now.timestamp(), _signature(policy, preview, admin.username)]))
-    return {**{k: v for k, v in preview.items() if k != "scope"}, "confirmation": token}
+    public = {k: v for k, v in preview.items() if k != "scope"}
+    for key in ("scheduled_at", "cutoff"):
+        public[key] = _iso(datetime.fromisoformat(public[key]))
+    return {**public, "confirmation": token}
 
 
 @router.put("")

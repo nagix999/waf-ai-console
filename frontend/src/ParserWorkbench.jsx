@@ -1,3 +1,4 @@
+import { KST_ZONE, dateValue } from "./timeDisplay.js";
 import { useEffect, useRef, useState } from "react";
 import { useConsolePreferences } from "./consolePreferences.jsx";
 import DataTable from "./DataTable.jsx";
@@ -98,7 +99,7 @@ export function ParserRecentWork({ sessions = [], onOpen, loading }) {
     <div className="pws-section-title"><Icon name="clock" size={19} /><h2>{w("최근 작업", "Recent work")}</h2></div>
     {sessions.length ? <ul className="pws-session-list">{sessions.slice(page, page + limit).map(row => <li key={row.id}>
       <button type="button" onClick={() => onOpen(row)}><span className="pws-row-title"><strong>{row.name}</strong>
-        <small>{row.workflow_summary ? parserWorkflowText(row.workflow_summary, locale === "en").title : statuses[row.status] || w("상세에서 확인", "See details")}{row.updated_at && <> / <time dateTime={row.updated_at}>{new Date(row.updated_at).toLocaleDateString(locale === "en" ? "en-US" : "ko-KR")}</time></>}</small></span><Icon name="arrow" size={16} /></button>
+        <small>{row.workflow_summary ? parserWorkflowText(row.workflow_summary, locale === "en").title : statuses[row.status] || w("상세에서 확인", "See details")}{row.updated_at && <> / <time dateTime={row.updated_at}>{dateValue(row.updated_at)?.toLocaleDateString(locale === "en" ? "en-US" : "ko-KR", { timeZone: KST_ZONE })}</time></>}</small></span><Icon name="arrow" size={16} /></button>
       </li>)}</ul> : <p className="pws-empty">{loading ? w("작업을 불러오는 중…", "Loading work…") : w("아직 만든 작업이 없습니다.", "No parser work yet.")}</p>}
     {sessions.length > limit && <Pagination total={sessions.length} limit={limit} offset={page} onOffsetChange={setOffset} label={w("규칙 작업 페이지", "Parser work pages")} />}
   </section>;

@@ -1,3 +1,4 @@
+import { formatKst } from "./timeDisplay.js";
 import NavigationAction from "./NavigationAction.jsx";
 import DataTable, { Table } from "./DataTable.jsx";
 import { useEffect, useRef, useState } from "react";
@@ -9,7 +10,7 @@ import "./inputSchemaSettings.css";
 import { SettingsSectionHeader, SettingsWorkflow } from "./SettingsWorkspace.jsx";
 import { useConsolePreferences } from "./consolePreferences.jsx";
 
-const timestamp = value => value ? new Date(value).toLocaleString("ko-KR") : "미기록";
+const timestamp = value => value ? formatKst(value) : "미기록";
 const fieldTypeNames = { string: "문자열", integer: "정수", number: "숫자", boolean: "참/거짓", object: "객체", array: "배열" };
 const constraintNames = { min_length: "최소 글자 수", max_length: "최대 글자 수", minimum: "최솟값", maximum: "최댓값", min_items: "최소 항목 수", max_items: "최대 항목 수" };
 export function SchemaFields({ fields = [] }) {

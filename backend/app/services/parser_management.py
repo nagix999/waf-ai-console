@@ -4,6 +4,7 @@ from collections import Counter
 
 from sqlalchemy import func, select
 
+from ..time_display import as_kst
 from ..models import AccessAudit, Analysis, ParserJob, TestRun, TestRunItem, utcnow
 from .parser_engine import parse_capture_payload, valid_source_spans
 from .parser_versions import VENDOR_RULE_ENGINES, ParserVersionError, apply_parser_snapshot, get_version, read_parser_snapshot
@@ -123,8 +124,8 @@ def job_summary(row):
     return {"id": row.id, "kind": row.kind, "status": row.status,
             "baseline_version_id": row.baseline_version_id, "candidate_version_id": row.candidate_version_id,
             "profile_id": row.profile_id, "summary": row.summary_json, "error_code": row.error_code,
-            "created_by": row.created_by, "created_at": row.created_at,
-            "started_at": row.started_at, "completed_at": row.completed_at}
+            "created_by": row.created_by, "created_at": as_kst(row.created_at),
+            "started_at": as_kst(row.started_at), "completed_at": as_kst(row.completed_at)}
 
 
 def job_detail(db, crypto, identifier, actor):

@@ -52,7 +52,7 @@ test("R5 Test starts with purpose and explicit configuration; developer forms re
   const nameFields = [...html.matchAll(/<label class="test-name-field">테스트명 <input([^>]*)>/g)];
   assert.equal(nameFields.length, 2);
   for (const [, attributes] of nameFields) {
-    assert.match(attributes, /placeholder="비워두면 ID 자동 생성"/);
+    assert.match(attributes, /placeholder="비워두면 한국 시각으로 자동 생성"/);
     assert.match(attributes, /value=""/);
   }
   assert.match(html, /<textarea[^>]*placeholder="GET \/search\?q=example HTTP\/1.1[^>]*><\/textarea>/);

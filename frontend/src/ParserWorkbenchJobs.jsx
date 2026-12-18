@@ -1,3 +1,4 @@
+import { formatKst } from "./timeDisplay.js";
 import { useState } from "react";
 import { useConsolePreferences } from "./consolePreferences.jsx";
 import DataTable from "./DataTable.jsx";
@@ -78,10 +79,7 @@ export default function ParserWorkbenchJobs({ jobs = [], compact = false }) {
   const { latest, history } = parserJobTimeline(jobs), limit = 10;
   const selectedJob = selected?.id ? jobs.find(job => job.id === selected.id) || selected : selected;
   const currentOffset = Math.min(offset, Math.max(0, Math.ceil(history.length / limit) - 1) * limit);
-  const time = job => {
-    const parsed = Date.parse(job?.created_at);
-    return Number.isFinite(parsed) ? new Date(parsed).toLocaleString(english ? "en" : "ko") : "—";
-  };
+  const time = job => formatKst(job?.created_at);
   if (!latest.length && !history.length) return null;
   if (compact) {
     const all = [...latest, ...history], page = Math.min(offset, Math.max(0, Math.ceil(all.length / 5) - 1) * 5);

@@ -688,7 +688,7 @@ POST /api/v1/analyses/{analysis_id}/reviews
 ### 14.1 저장 규칙
 
 - UUID 및 enum: TEXT
-- 시각: UTC 기준 문자열
+- 시각은 DB와 내부 계산에서 UTC를 사용한다. API의 시스템 시각은 ISO 8601 한국 시간(+09:00)으로 응답한다. 화면, 보고서, 운영 로그도 한국 시간으로 표시한다. 대시보드와 보관 통계의 일별 구간은 한국 시간 오전 9시부터 다음 날 오전 9시 직전까지다.
 - JSON: TEXT와 `json_valid()` 검사
 - 큰 payload 및 모델 입출력: 압축·암호화 BLOB
 - SQLite foreign key, WAL, busy timeout 활성화

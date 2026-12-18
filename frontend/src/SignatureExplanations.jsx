@@ -1,3 +1,4 @@
+import { formatKst } from "./timeDisplay.js";
 import { useEffect, useRef, useState } from "react";
 import { api } from "./api.js";
 import { useConsolePreferences } from "./consolePreferences.jsx";
@@ -12,7 +13,7 @@ import "./signatureExplanations.css";
 import { SettingsSectionHeader } from "./SettingsWorkspace.jsx";
 
 const useWords = () => { const { locale } = useConsolePreferences(); return (ko, en) => locale === "en" ? en : ko; };
-const date = value => value ? new Date(value).toLocaleString() : "—";
+const date = value => value ? formatKst(value) : "—";
 const versionLabel = version => `v${version.version_no} · ${version.name}`;
 const issueWords = {
   required: ["벤더, 시그니처, 설명을 모두 입력하세요.", "Enter the vendor, signature and explanation."],

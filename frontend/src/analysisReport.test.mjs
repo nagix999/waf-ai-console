@@ -368,7 +368,7 @@ test("long text and many backtick runs remain complete and deterministic without
   assert.equal(JSON.stringify(detail), before);
   assert.equal(cell(parseApiDocument(first), "회사명"), detail.company_name);
   assert.equal(blocks(parseApiDocument(first)).find((block) => block.type === "code").text.slice(0, -1), detail.result.evidence[0].excerpt);
-  assert.ok(first.includes("2026\\-09\\-05T00\\:00\\:00\\.000Z"));
+  assert.ok(first.includes("2026\\-09\\-05 09\\:00\\:00 KST"));
 });
 
 test("analyst guidance replaces internal diagnostics without changing the saved final verdict or data", () => {

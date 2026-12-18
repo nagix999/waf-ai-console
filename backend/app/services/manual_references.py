@@ -4,6 +4,7 @@ import json
 import uuid
 from datetime import UTC
 from sqlalchemy import func, select
+from ..time_display import as_kst
 from ..models import AccessAudit, Analysis, AnalysisLabel, TestEvaluation, TestRun, TestRunItem
 from .analysis import AnalysisIngestError
 from .test_runs import write_lock
@@ -62,7 +63,7 @@ def save_references(db, crypto, payload, actor):
 
 
 def evaluation_record(row):
-    return {"id": row.id, "revision": row.revision, "created_by": row.created_by, "created_at": utc_datetime(row.created_at),
+    return {"id": row.id, "revision": row.revision, "created_by": row.created_by, "created_at": as_kst(row.created_at),
             "evaluation_kind": row.evaluation_kind, "metrics_version": row.metrics_version}
 
 

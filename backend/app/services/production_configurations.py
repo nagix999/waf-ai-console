@@ -1,6 +1,7 @@
 """One transactional Production mutation path, qualified by frozen evidence."""
 from sqlalchemy import select
 
+from ..time_display import as_kst
 from ..agent import (
     legacy_prompts_v240, legacy_prompts_v241, legacy_prompts_v242,
     legacy_prompts_v243, legacy_prompts_v244, legacy_prompts_v245, legacy_prompts_v246, legacy_prompts_v247,
@@ -144,7 +145,7 @@ def current_configuration(db, crypto, settings, *, allow_unavailable_editor=Fals
     return {"configuration_id": latest.id if latest else None, "configuration_hash": digest,
         "snapshot": snapshot, "profile_names": profile_names, "version_names": version_names,
         "source_test_run_id": latest.source_test_run_id if latest else None,
-        "applied_at": latest.created_at if latest else None,
+        "applied_at": as_kst(latest.created_at) if latest else None,
         "drifted": bool(warning or (latest and latest.configuration_hash != digest)),
         **({"configuration_warning": warning} if warning else {})}
 
@@ -152,7 +153,7 @@ def current_configuration(db, crypto, settings, *, allow_unavailable_editor=Fals
 def official_document(record):
     if not record:
         return None
-    return {"id": record.id, "test_run_id": record.test_run_id, "created_at": record.created_at,
+    return {"id": record.id, "test_run_id": record.test_run_id, "created_at": as_kst(record.created_at),
         "configuration_hash": record.configuration_hash, "summary": record.summary_json,
         "metrics_version": record.metrics_version}
 

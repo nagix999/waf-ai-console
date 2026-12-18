@@ -1,3 +1,4 @@
+import { formatKst } from "./timeDisplay.js";
 import NavigationAction from "./NavigationAction.jsx";
 import { useEffect, useMemo, useRef, useState } from "react";
 import { api } from "./api.js";
@@ -14,8 +15,7 @@ import { useConsolePreferences } from "./consolePreferences.jsx";
 const versionName = (version) => version ? `v${version.version_number} · ${version.name}` : "미지정";
 const timestamp = (value) => {
   if (!value) return "등록 시각 미기록";
-  const date = new Date(value);
-  return Number.isNaN(date.getTime()) ? "등록 시각 확인 필요" : date.toLocaleString("ko-KR");
+  return formatKst(value, "등록 시각 확인 필요");
 };
 
 function PolicyDiff({ before, after, beforeLabel, afterLabel }) {

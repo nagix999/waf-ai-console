@@ -4,11 +4,12 @@ import json
 import uuid
 from pydantic import ValidationError
 from sqlalchemy import select
+from ..time_display import as_kst
 from ..models import Analysis, AnalysisLabel, TestRun, TestRunItem, ValidationDataset, ValidationDatasetItem, ValidationDatasetVersion, VLLMProfile, utcnow
 from ..schemas import AnalysisInput
 from .analysis import AnalysisIngestError
 from .input_schemas import pin_schema, validate_event
-from .manual_references import audit, latest_reference, utc_datetime
+from .manual_references import audit, latest_reference
 from .pipeline_artifacts import pipeline_artifact_scope
 from .test_runs import MAX_TEST_ITEMS, add_run_items, create_run_record, write_lock
 
@@ -69,7 +70,7 @@ def dataset_summary(db, row, version=None):
         "version_id": version.id, "total": len(items), "labeled": sum(item.reference_verdict is not None for item in items),
         "review_counts": {status: sum(item.review_status == status for item in items)
                           for status in ("draft", "reviewed", "approved")},
-        "internal_only": any(item.internal_only for item in items), "created_at": utc_datetime(row.created_at)}
+        "internal_only": any(item.internal_only for item in items), "created_at": as_kst(row.created_at)}
 
 
 def create_dataset(db, payload, actor):
@@ -86,7 +87,7 @@ def item_summary(item):
     return {**{key: getattr(item, key) for key in ("id", "item_id", "revision", "reference_verdict", "difficulty",
         "test_category", "case_name", "internal_only", "original_analysis_id", "original_analysis_deleted",
         "review_status", "created_by", "source_kind", "source_ref", "source_label_id", "source_created_by",
-        "ai_visible")}, "created_at": utc_datetime(item.created_at)}
+        "ai_visible")}, "created_at": as_kst(item.created_at)}
 
 
 def read_item(db, crypto, dataset_id, item_id, actor, version_id=None):
@@ -309,7 +310,9 @@ def execute_dataset(db, crypto, settings, identifier, payload, actor):
             raise AnalysisIngestError("ground_truth_membership_invalid", 409)
     if not entries:
         raise AnalysisIngestError("dataset_empty", 422)
-    run, _ = create_run_record(db, crypto, settings, name=(payload.name or "").strip() or utcnow().strftime("Test %Y-%m-%d %H:%M"),
+    # A generated name is a permanent display string, unlike the UTC timestamps in the API.
+    name = (payload.name or "").strip() or as_kst(utcnow()).strftime("Test %Y-%m-%d %H:%M")
+    run, _ = create_run_record(db, crypto, settings, name=name,
         idempotency_key=key, request_hash=request_hash, kind="dataset", actor=actor, dataset_hash=digest([entry.id for entry in entries]),
         candidate_configuration=payload.candidate_configuration)
     run.dataset_version_id = version.id

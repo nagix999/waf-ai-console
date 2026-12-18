@@ -58,7 +58,7 @@ test("home request volume uses the dashboard admission-day cohorts without filli
   const html = render("HomeRequestVolume", { summary });
   assert.match(html, /Production requests by admission day/);
   assert.match(html, /2026-11-24: 0/); assert.match(html, /2026-11-25: 7/);
-  assert.match(html, /retries excluded/); assert.match(html, /admission dates in UTC/);
+  assert.match(html, /retries excluded/); assert.match(html, /days start at 09:00 KST/);
   assert.match(html, /height:100%/); assert.doesNotMatch(html, /hourly|NaN|Infinity/);
   assert.match(render("HomeVerdictDistribution", { counts: null }), /<strong>—<\/strong>/);
 });

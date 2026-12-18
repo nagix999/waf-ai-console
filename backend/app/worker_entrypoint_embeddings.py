@@ -6,6 +6,7 @@ import socket
 from threading import Event, Thread
 
 from .config import get_settings
+from .operational_logging import configure_worker_logging
 from .database import build_engine, build_session_factory
 from .services.concurrency import retry_deferred_slot_releases
 from .services.crypto import CryptoService
@@ -17,6 +18,7 @@ from .services.retention import serve as serve_retention
 
 
 def main():
+    configure_worker_logging()
     settings = get_settings()
     engine = build_engine(settings.database_url)
     sessions = build_session_factory(engine)

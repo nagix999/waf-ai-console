@@ -89,7 +89,7 @@ def test_multiple_targets_crud_and_safe_audit(client):
     first, second = first.json(), second.json()
     assert first["revision"] == 1
     assert first["in_use_profiles"] == []
-    assert first["created_at"].endswith("Z")
+    assert first["created_at"].endswith("+09:00")
     assert second["ip_address"] == "fd00::1"
     assert second["description"] == "합성 IPv6"
     with client.app.state.session_factory() as db:

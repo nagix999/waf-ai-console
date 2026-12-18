@@ -1,5 +1,5 @@
 """Opt-in retention for terminal Production rows. Replay digests expire independently."""
-from datetime import UTC, datetime, timedelta, timezone
+from datetime import UTC, datetime, timedelta
 import hashlib
 import logging
 from time import monotonic
@@ -8,6 +8,7 @@ from sqlalchemy import delete, exists, func, or_, select, update
 from sqlalchemy.dialects.sqlite import insert
 from sqlalchemy.exc import OperationalError
 
+from ..time_display import KST
 from ..database import build_engine, build_session_factory, is_sqlite_lock_error
 from ..models import (AccessAudit, AgentRun, Analysis, AnalysisLabel, EvidenceDisplayJob, ExpiredProductionEvent,
                       RetentionDaily, RetentionPolicy, RetentionRun, TestRunItem, ValidationDatasetItem,
@@ -15,7 +16,6 @@ from ..models import (AccessAudit, AgentRun, Analysis, AnalysisLabel, EvidenceDi
 from .retention_stats import archive_batch
 from .test_runs import write_lock
 
-KST = timezone(timedelta(hours=9))
 BATCH = 20
 PAUSE = 0.050
 COPIES = (ValidationDatasetItem, ValidationDatasetWorkingItem)

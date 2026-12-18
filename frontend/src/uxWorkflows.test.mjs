@@ -1,9 +1,22 @@
 import assert from "node:assert/strict";
 import test from "node:test";
 import { api } from "./api.js";
-import { autoTestName, emptySingleTest, singleTestEvent } from "./testRuns.js";
+import { autoTestName, emptySingleTest, formatTestTime, singleTestEvent } from "./testRuns.js";
 import { dashboardAnalysisQuery, metricSegments } from "./dashboardView.js";
 import { retryError, retryPayload } from "./analysisRetry.js";
+
+test("Test names and timestamps use KST across zones, midnight and repeated submissions", () => {
+  const utc = new Date("2026-12-18T04:23:19Z");
+  const midnight = new Date("2026-12-31T15:00:00Z");
+  assert.equal(autoTestName("", "kst-first", utc), "Test 2026-12-18 13:23");
+  assert.equal(autoTestName("", "kst-first", midnight), "Test 2026-12-18 13:23");
+  assert.equal(autoTestName("", "kst-next", midnight), "Test 2027-01-01 00:00");
+  assert.equal(autoTestName("Test 04:23", "kst-manual", utc), "Test 04:23");
+  for (const value of [utc.toISOString(), "2026-12-18T04:23:19", "2026-12-18T13:23:19+09:00"]) {
+    assert.equal(formatTestTime(value), "2026-12-18 13:23:19 KST");
+  }
+  assert.equal(formatTestTime(null), "—");
+});
 
 test("optional test names use a stable readable timestamp and all sample inputs remain empty", () => {
   const id = "11111111-1111-4111-8111-111111111111";

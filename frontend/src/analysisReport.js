@@ -1,3 +1,4 @@
+import { formatKst } from "./timeDisplay.js";
 // Deterministic presentation of saved fields and explicitly loaded decoding.
 // Do not stringify whole result objects: raw payloads, Agent outputs and unknown
 // extension fields are intentionally outside this report's allowlist.
@@ -279,7 +280,7 @@ export function buildAnalysisReport(input, { decoding = null, includeAppendix = 
   }
 
   report.push("## 소요 시간", table([
-    ["접수 시각", detail.created_at], ["최초 처리 시작", detail.started_at], ["종료 시각", detail.completed_at],
+    ["접수 시각", formatKst(detail.created_at, "해당 없음")], ["최초 처리 시작", formatKst(detail.started_at, "해당 없음")], ["종료 시각", formatKst(detail.completed_at, "해당 없음")],
     ["전체 경과 시간", duration(detail.total_elapsed_ms)], ["큐 대기 시간", duration(detail.queue_wait_ms)],
     ["처리 경과 시간", duration(detail.processing_duration_ms)],
   ]), "시간은 API가 제공한 조회 시점의 값입니다. 진행 중인 분석은 그 시점까지의 경과이며, 처리 시간에는 재시도와 작업 복구 대기가 포함될 수 있습니다. 단계 시간의 합계나 CPU 사용시간이 아닙니다.");
@@ -295,7 +296,7 @@ export function buildAnalysisReport(input, { decoding = null, includeAppendix = 
     ["기대 판정 출처 / 버전", reference?.source_ref ?? "해당 없음"],
     ["기대 판정 작성 시 AI 결과 열람", reference ? referenceVisibilityText(reference.ai_visible) : "해당 없음"],
     ["기대 판정 버전", reference?.revision ?? "해당 없음"],
-    ["기대 판정 연결 시각 (UTC)", reference?.created_at ?? "해당 없음"],
+    ["기대 판정 연결 시각", formatKst(reference?.created_at, "해당 없음")],
   ]), evaluationExplanation(evaluation), "이 기능에서 연결한 기대 판정은 AI 입력이나 학습에 사용하지 않습니다. 기대 판정·AI 지원 판정은 검증된 운영 정답이 아니며, 리뷰 등록 상태는 기대 판정 일치 여부와 별개입니다.");
 
   report.push("## 부록 · 독립 검증");

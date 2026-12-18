@@ -7,18 +7,18 @@ Production provenance identifies the approved configuration at admission, not
 a guarantee that every runtime setting matched that complete snapshot.
 """
 
-from datetime import UTC, datetime, time, timedelta, timezone
+from datetime import UTC, datetime, time, timedelta
 from typing import get_args
 
 from sqlalchemy import and_, case, func, or_, select
 
+from ..time_display import KST
 from ..feedback_schemas import FeedbackFilters, FeedbackItem, FeedbackList, FeedbackSummary, FeedbackVersions
 from ..models import Analysis, ProductionPromotion, Review, TestRunItem
 from ..schemas import FeedbackCategory
 
 CATEGORIES = get_args(FeedbackCategory)
 UNRECORDED = "__unrecorded__"
-KST = timezone(timedelta(hours=9))
 
 
 def category_selected(category):

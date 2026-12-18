@@ -89,7 +89,7 @@ def test_combined_filters_pagination_and_timing(client, service_headers, query_r
     row = combo["items"][0]
     assert combo["total"] == 1
     assert (row["total_elapsed_ms"], row["queue_wait_ms"], row["processing_duration_ms"]) == (10000, 2000, 8000)
-    assert row["created_at"].endswith("Z") and row["started_at"].endswith("Z")
+    assert row["created_at"].endswith("+09:00") and row["started_at"].endswith("+09:00")
     assert row["review_state"] == "confirmed"
     empty = client.get("/api/v1/analyses?analysis_purpose=test&severity=HIGH", headers=service_headers).json()
     assert empty["total"] == 0 and empty["items"] == []

@@ -15,6 +15,7 @@ from xml.etree.ElementTree import Element, SubElement, tostring
 from xml.sax.saxutils import escape
 from zipfile import ZIP_DEFLATED, ZipFile
 
+from ..time_display import as_kst
 from ..agent.analyst_guidance import EVIDENCE_SOURCE_CHECK, EVIDENCE_SOURCE_NOTICE
 from .hold_review import hold_review
 from .decision_explanation import (
@@ -92,8 +93,13 @@ def _list(value):
 
 
 def _date(value):
+    if isinstance(value, str):
+        try:
+            value = datetime.fromisoformat(value)
+        except ValueError:
+            return _text(value)
     if isinstance(value, datetime):
-        return (value.replace(tzinfo=UTC) if value.tzinfo is None else value.astimezone(UTC)).isoformat()
+        return as_kst(value).strftime("%Y-%m-%d %H:%M:%S")
     return _text(value)
 
 
@@ -275,7 +281,7 @@ def build_report(detail: dict, *, generated_at: datetime | None = None, evidence
         ("참고 답안", VERDICTS.get(_text(reference.get("verdict")), "답안 없음")),
         ("답안 출처", {"synthetic_expected": "기대 답안", "reference": "참고 정답"}.get(_text(reference.get("source_kind")), "해당 없음")),
         ("출처·버전", reference.get("source_ref", "해당 없음")),
-        ("답안 연결 시각 (UTC)", _date(reference.get("created_at"))),
+        ("답안 연결 시각 (KST)", _date(reference.get("created_at"))),
         ("답안 연결 버전", reference.get("revision", "해당 없음")),
         ("답안 작성 시 AI 결과 열람", "미확인" if reference.get("ai_visible") is None else _text(reference["ai_visible"])),
         ("비교 기준", "다운로드 시점에 연결된 최신 답안입니다. 테스트 실행의 접수 당시 고정 답안과 다를 수 있습니다."),
@@ -288,8 +294,8 @@ def build_report(detail: dict, *, generated_at: datetime | None = None, evidence
     else:
         evaluation_rows.append(("안내", "답안의 출처·버전 정보가 없습니다. 답안 없음이나 독립적인 품질 평가로 추정하지 않습니다."))
     section("참고 답안 비교", evaluation_rows)
-    section("소요 시간", [("접수 시각 (UTC)", _date(detail.get("created_at"))),
-        ("처리 시작 (UTC)", _date(detail.get("started_at"))), ("완료 시각 (UTC)", _date(detail.get("completed_at"))),
+    section("소요 시간", [("접수 시각 (KST)", _date(detail.get("created_at"))),
+        ("처리 시작 (KST)", _date(detail.get("started_at"))), ("완료 시각 (KST)", _date(detail.get("completed_at"))),
         ("전체 경과 시간", _duration(detail.get("total_elapsed_ms"))), ("큐 대기 시간", _duration(detail.get("queue_wait_ms"))),
         ("처리 경과 시간", _duration(detail.get("processing_duration_ms"))),
         ("시간 기준", "처리 경과에는 재시도·작업 복구 대기가 포함될 수 있으며 단계별 시간 합계나 CPU 사용시간이 아닙니다.")])
@@ -299,7 +305,7 @@ def build_report(detail: dict, *, generated_at: datetime | None = None, evidence
         ("WAF 탐지", detail.get("signature")), ("WAF 조치", detail.get("waf_action")), ("이벤트 식별자", detail.get("event_id")),
         ("구분", {"test": "테스트", "production": "프로덕션"}.get(_text(detail.get("analysis_purpose")), "기존 미분류"))])
     section("보고서 정보", [("분석 식별자", detail.get("id")),
-        ("작성 시각 (UTC)", _date(generated_at or datetime.now(UTC))),
+        ("작성 시각 (KST)", _date(generated_at or datetime.now(UTC))),
         ("문서 범위", "분석 상세 1건의 최종 결과·근거·답안 비교·시간입니다. HTTP 전체 원문, 디코딩 원문, Agent 입출력, 프롬프트, 임의 추가 필드는 제외합니다. 새 LLM 호출은 없습니다."),
         ("보관 주의", "판정 근거의 원문 발췌와 내부 정보가 포함될 수 있습니다. 사내 반출·보관 정책에 따라 취급하세요."),
         ("표시 안내", "PDF에서 제어 문자와 글꼴이 지원하지 않는 문자는 [U+코드]로 표시합니다. Excel의 긴 내용은 순서대로 계속 행에 나눕니다."),

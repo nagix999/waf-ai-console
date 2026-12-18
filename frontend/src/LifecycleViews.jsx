@@ -1,3 +1,4 @@
+import { KST_ZONE, dateValue } from "./timeDisplay.js";
 import NavigationAction from "./NavigationAction.jsx";
 import { useEffect, useRef, useState } from "react";
 import { api } from "./api.js";
@@ -159,7 +160,7 @@ export function TrafficChart({ series = [] }) {
   return <Section title={w("접수·처리 현황", "Request volume & outcomes")} context={w("접수 시간대별 현재 처리 상태입니다. 모델 재시도는 포함하지 않습니다.", "Current outcome grouped by admission time. Excludes model repair attempts.")}>
     {!series.length ? <p className="v5-empty">{w("표시할 관측값이 없습니다.", "No observations available.")}</p> : <><svg className="v5-volume-chart" role="img" aria-label={w("접수 시간대별 요청 수", "Requests by admission time")} viewBox="0 0 720 150">{series.map((row, index) => {
       const x = index * 720 / series.length + 8, width = 720 / series.length - 16; let y = 126;
-      return <g key={row.from}><title>{formatDate(row.from)} · {total(row)}</title>{["completed", "failed", "pending", "processing"].map(key => { const height = (row[key] || 0) / max * 110; y -= height; return <rect key={key} className={`v5-volume-${key}`} x={x} y={y} width={width} height={height} rx="2" />; })}<text x={x + width / 2} y="146" textAnchor="middle">{index === 0 || index === series.length - 1 ? new Date(row.from).toLocaleTimeString([], { hour: "2-digit", minute: "2-digit" }) : ""}</text></g>;
+      return <g key={row.from}><title>{formatDate(row.from)} · {total(row)}</title>{["completed", "failed", "pending", "processing"].map(key => { const height = (row[key] || 0) / max * 110; y -= height; return <rect key={key} className={`v5-volume-${key}`} x={x} y={y} width={width} height={height} rx="2" />; })}<text x={x + width / 2} y="146" textAnchor="middle">{index === 0 || index === series.length - 1 ? dateValue(row.from)?.toLocaleTimeString([], { timeZone: KST_ZONE, hour: "2-digit", minute: "2-digit" }) : ""}</text></g>;
     })}<line x1="0" y1="127" x2="720" y2="127" /></svg><div className="v5-chart-legend">{[["completed", w("완료", "Completed")], ["failed", w("실패", "Failed")], ["pending", w("대기", "Pending")], ["processing", w("처리 중", "Processing")]].map(([key, label]) => <span key={key}><i className={`v5-volume-${key}`} />{label} {series.reduce((sum, row) => sum + (row[key] || 0), 0)}</span>)}</div></>}
   </Section>;
 }

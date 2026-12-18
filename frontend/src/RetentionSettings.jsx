@@ -50,7 +50,7 @@ function Archive({ days, locale }) {
   }, [filters, invalid]);
   return <section className="panel">
     <h2>{w("삭제 후 남은 운영 통계", "Archived Production statistics")}</h2>
-    <p className="muted">{w("자동 삭제한 분석의 접수일(UTC) 기준입니다. 재실행은 접수 건수에서 제외합니다. 피드백은 재실행에 등록된 항목도 포함합니다.", "Only automatically deleted analyses, by UTC admission date. Admissions exclude retries. Feedback includes retries.")}</p>
+    <p className="muted">{w("자동 삭제된 분석을 접수 시각 기준으로 매일 오전 9시부터 다음 날 오전 9시 전까지 집계합니다(KST). 재실행은 접수 건수에서 제외합니다. 피드백은 재실행에 등록된 항목도 포함합니다.", "Only automatically deleted analyses, grouped by admission time from 09:00 KST to 09:00 the next day. Admissions exclude retries. Feedback includes retries.")}</p>
     <div className="retention-fields">
       <label>{w("접수 시작일", "From")}<input type="date" required value={filters.date_from} onChange={e => patch("date_from", e.target.value)} /></label>
       <label>{w("접수 종료일", "To")}<input type="date" required value={filters.date_to} onChange={e => patch("date_to", e.target.value)} /></label>

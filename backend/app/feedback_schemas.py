@@ -1,11 +1,12 @@
 """Administrator feedback reads, separate from append-only service writes."""
 
-from datetime import date, datetime
+from datetime import date
 from typing import Literal
 import unicodedata
 
 from pydantic import BaseModel, ConfigDict, Field, field_validator, model_validator
 
+from .time_display import ResponseTime
 from .schemas import FeedbackCategory, UTCResponse
 
 
@@ -58,7 +59,7 @@ class FeedbackItem(UTCResponse):
     feedback_categories: list[FeedbackCategory]
     analyst_id: str | None
     comment: str | None
-    created_at: datetime | None
+    created_at: ResponseTime | None
 
 
 class FeedbackList(BaseModel):
@@ -90,7 +91,7 @@ class FeedbackVersion(UTCResponse):
     count: int
     analysis_count: int
     configuration_hash: str | None
-    applied_at: datetime | None
+    applied_at: ResponseTime | None
 
 
 class FeedbackVersions(BaseModel):

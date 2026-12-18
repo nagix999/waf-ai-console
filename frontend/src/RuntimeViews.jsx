@@ -1,3 +1,4 @@
+import { KST_ZONE } from "./timeDisplay.js";
 import { useEffect, useState } from "react";
 import { api } from "./api.js";
 import { Icon } from "./Icon.jsx";
@@ -20,7 +21,7 @@ export function RuntimeFilters({ days, onDaysChange, serviceApiKeyId, onKeyChang
     if (!signal.aborted) { setKeys(value.items.filter(item => (item.purpose || "production") === "production")); setFailed(false); }
   }, { onError: error => { setFailed(true); if (error.status === 401) onUnauthorized(); } }), [onUnauthorized]);
   return <div className="runtime-filter-row"><div className="ux-toolbar"><label>{t("keys")}<select aria-label={t("keys")} value={serviceApiKeyId} onChange={event => onKeyChange(event.target.value)}><option value="">{t("allKeys")}</option>{serviceApiKeyId && !keys.some(key => key.id === serviceApiKeyId) && <option value={serviceApiKeyId}>{t("unavailable")}</option>}{keys.map(key => <option key={key.id} value={key.id}>{key.name}</option>)}</select></label><label>{t("period")}<select aria-label={t("period")} value={days} onChange={event => onDaysChange(Number(event.target.value))}>{[7, 30, 90].map(value => <option key={value} value={value}>{t("days", { days: value })}</option>)}</select></label></div>
-    <span className="ux-muted">{failed ? t("readError") : updatedAt ? t("updated", { time: new Date(updatedAt).toLocaleTimeString(locale === "ko" ? "ko-KR" : "en-GB") }) : t("loading")}</span>
+    <span className="ux-muted">{failed ? t("readError") : updatedAt ? t("updated", { time: new Date(updatedAt).toLocaleTimeString(locale === "ko" ? "ko-KR" : "en-GB", { timeZone: KST_ZONE }) }) : t("loading")}</span>
   </div>;
 }
 
@@ -54,8 +55,8 @@ function RequestTrend({ trend, available, failed }) {
       {[0, .5, 1].map(ratio => <g key={ratio}><line x1="42" x2="546" y1={170 - ratio * 150} y2={170 - ratio * 150} /><text x="2" y={175 - ratio * 150}>{Math.round(maximum * ratio)}</text></g>)}
       {trend.map((day, index) => <rect key={day.date} x={44 + index * width} y={170 - day.total / maximum * 150} width={Math.max(1, width - 3)} height={day.total / maximum * 150} rx="2"><title>{day.date}: {t("count", { count: day.total })}</title></rect>)}
       <text x="44" y="198">{trend[0]?.date}</text><text x="545" y="198" textAnchor="end">{trend.at(-1)?.date}</text>
-    </svg> : <p className="runtime-empty-chart">{t(failed ? "unavailable" : available ? "noRequests" : "loading")}</p>}<small className="ux-muted">UTC · {t("periodOnly")}</small></div>
-    <Dialog open={open} title={t("dailyValues")} onClose={() => setOpen(false)}><div className="table-wrap"><Table><thead><tr><th>UTC</th><th>{t("requests")}</th></tr></thead><tbody>{trend.map(day => <tr key={day.date}><td>{day.date}</td><td>{day.total.toLocaleString()}</td></tr>)}</tbody></Table></div></Dialog>
+    </svg> : <p className="runtime-empty-chart">{t(failed ? "unavailable" : available ? "noRequests" : "loading")}</p>}<small className="ux-muted">09:00 KST / {t("periodOnly")}</small></div>
+    <Dialog open={open} title={t("dailyValues")} onClose={() => setOpen(false)}><div className="table-wrap"><Table><thead><tr><th>09:00 KST</th><th>{t("requests")}</th></tr></thead><tbody>{trend.map(day => <tr key={day.date}><td>{day.date}</td><td>{day.total.toLocaleString()}</td></tr>)}</tbody></Table></div></Dialog>
   </section>;
 }
 

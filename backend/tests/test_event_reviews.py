@@ -48,7 +48,7 @@ def test_optional_event_feedback_returns_only_public_fields_and_is_idempotent(
     assert first.status_code == 201, first.text
     assert first.headers["Cache-Control"] == "no-store"
     assert set(first.json()) == PUBLIC_FIELDS
-    assert first.json()["created_at"].endswith("Z")
+    assert first.json()["created_at"].endswith("+09:00")
     assert first.json()["feedback_categories"] == fields.get("feedback_categories", [])
     duplicate = client.post("/api/v1/reviews", headers=service_headers, json=body)
     assert duplicate.status_code == 200, duplicate.text

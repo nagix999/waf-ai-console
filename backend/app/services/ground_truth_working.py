@@ -8,6 +8,7 @@ import uuid
 
 from sqlalchemy import func, select
 
+from ..time_display import as_kst
 from ..models import (Analysis, TestRunItem, ValidationDatasetItem, ValidationDatasetVersion,
                       ValidationDatasetWorkingItem as Item, ValidationDatasetWorkingState as State, utcnow)
 from ..schemas import AnalysisInput
@@ -15,7 +16,7 @@ from . import validation_datasets as legacy
 from .analysis import AnalysisIngestError
 from .change_events import record_change
 from .input_schemas import pin_schema, validate_event
-from .manual_references import audit, latest_reference, utc_datetime
+from .manual_references import audit, latest_reference
 from .test_runs import MAX_TEST_ITEMS, write_lock
 from collections import Counter
 
@@ -114,7 +115,7 @@ def update_metadata(db, identifier, payload, crypto, actor):
 def item_summary(item, change):
     return {"id": item.item_id, "item_id": item.item_id, "change": change,
         "state": "excluded" if item.excluded else item.validation_state,
-        "issues": item.validation_issues_json, "updated_at": utc_datetime(item.updated_at),
+        "issues": item.validation_issues_json, "updated_at": as_kst(item.updated_at),
         **{key: getattr(item, key) for key in (*EDIT_FIELDS, "source_kind", "internal_only", "original_analysis_id", "reference_origin", "reference_origin_ref_id")},
         "provenance": item.provenance_json or {},
         "original_analysis_deleted": bool(item.original_analysis_deleted or

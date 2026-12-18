@@ -91,7 +91,7 @@ def test_full_scope_registration_denominator_deduplicates_each_review(client, fe
     assert page["total"] == 6 and [item["id"] for item in page["items"]] == ["r4", "r3"]
     assert page["page"] == 2 and page["page_size"] == 2
     assert page["items"][0]["comment"] == "comment-only"
-    assert page["items"][0]["created_at"].endswith("Z")
+    assert page["items"][0]["created_at"].endswith("+09:00")
     assert "SYNTHETIC_PAYLOAD_MUST_NOT_READ" not in str(page)
     assert "SYNTHETIC_RESULT_MUST_NOT_READ" not in str(page)
 

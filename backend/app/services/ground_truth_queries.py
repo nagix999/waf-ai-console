@@ -10,11 +10,11 @@ from types import SimpleNamespace
 
 from sqlalchemy import JSON, case, func, literal, select, true, type_coerce, union_all
 
+from ..time_display import as_kst
 from ..models import (ValidationDataset as Dataset, ValidationDatasetVersion as Version,
     ValidationDatasetItem as Snapshot, ValidationDatasetWorkingItem as Item,
     ValidationDatasetWorkingState as State)
 from .analysis import AnalysisIngestError
-from .manual_references import utc_datetime
 
 STATES = ("ready", "needs_attention", "excluded")
 CHANGES = ("added", "changed", "removed", "unchanged")
@@ -157,7 +157,7 @@ def published_metadata(db, dataset_ids):
     result = {identifier: [] for identifier in dataset_ids}
     for row in values:
         result[row["dataset_id"]].append({"id": row["id"], "revision": row["revision"], "total": row["total"],
-            "created_at": utc_datetime(row["created_at"]), "metadata": json.loads(row["metadata"] or "{}")})
+            "created_at": as_kst(row["created_at"]), "metadata": json.loads(row["metadata"] or "{}")})
     return result
 
 
@@ -165,7 +165,7 @@ def serialize_item(row):
     return {"id": row["item_id"], **{key: row[key] for key in (
         "item_id", "reference_verdict", "difficulty", "test_category", "case_name", "source_kind",
         "internal_only", "original_analysis_id", "excluded", "state", "issues", "tags", "reference_origin",
-        "reference_origin_ref_id", "provenance", "change")}, "updated_at": utc_datetime(row["updated_at"]),
+        "reference_origin_ref_id", "provenance", "change")}, "updated_at": as_kst(row["updated_at"]),
         "original_analysis_deleted": bool(row["original_analysis_deleted"] or (row["source_label_id"] and not row["original_analysis_id"]))}
 
 
@@ -242,7 +242,7 @@ def catalog(db, datasets, crypto):
         result.append({"id": row.id, "name": row.name, "description": row.description, "revision": row.revision,
             "version_id": version["version_id"], "total": version["total"], "labeled": version["labeled"],
             "review_counts": {state: version[state] or 0 for state in ("draft", "reviewed", "approved")},
-            "internal_only": bool(version["internal_only"]), "created_at": utc_datetime(row.created_at),
+            "internal_only": bool(version["internal_only"]), "created_at": as_kst(row.created_at),
             "latest_published_revision": latest, "published_case_count": latest["total"] if latest else 0,
             "working_revision": data["working_revision"], "working_change_count": data["working_changes_count"],
             **{f"{key}_count": value for key, value in data["counts"].items()}})

@@ -9,6 +9,7 @@ from pydantic import BaseModel
 from starlette.middleware.sessions import SessionMiddleware
 
 from . import __version__
+from .operational_logging import configure_api_logging
 from .api.analyses import router as analyses_router
 from .api.evidence_embedding_comparison import router as evidence_embedding_router
 from .api.embedding_profiles import router as embedding_profiles_router
@@ -219,4 +220,5 @@ def create_app(settings: Settings | None = None, create_schema: bool = False) ->
     return app
 
 
+configure_api_logging()
 app = create_app()

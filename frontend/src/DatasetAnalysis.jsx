@@ -32,7 +32,7 @@ export default function DatasetAnalysis({ onCreated, disabledReason, candidateCo
     <p className="v5-context">{official ? w("선택한 공식 버전의 모든 문항을 평가합니다. 초안의 변경은 영향을 주지 않습니다.", "Evaluates all published cases. Draft changes do not affect this run.") : w("선택한 공식 버전 또는 이전 저장본을 실행합니다. 공식 평가나 운영 반영 근거로 사용하지 않습니다.", "Runs the selected Published Version, or legacy saved version. Not eligible for Production Review.")}</p>
     {revision && <p className="v5-context">{w("평가 문항", "Evaluation cases")}: {revision.total} · {w("발행 당시 포함 비율", "Inclusion rate at publication")}: {(revision.metadata.inclusion_rate * 100).toFixed(1)}% · {w("확인 필요 / 제외", "Needs attention / excluded")}: {revision.metadata.needs_attention_count} / {revision.metadata.excluded_count}</p>}
     {dataset?.internal_only && <p className="notice">{w("내부 전용 문항은 모든 역할에 내부 vLLM을 사용해야 합니다.", "Internal cases require vLLM for every agent role.")}</p>}
-    <label>{w("테스트명", "Test name")}<input disabled={busy} value={name} maxLength={120} onChange={e => setName(e.target.value)} placeholder={w("비워두면 날짜와 시간으로 생성", "Defaults to the test date and time")} /></label>
+    <label>{w("테스트명", "Test name")}<input disabled={busy} value={name} maxLength={120} onChange={e => setName(e.target.value)} placeholder={w("비워두면 한국 시각으로 자동 생성", "Defaults to the test date and time in KST")} /></label>
     <p className="v5-context">{w("선택한 구성으로 모델을 호출합니다. 외부 모델은 API 비용이 발생할 수 있습니다.", "Calls models with the selected configuration. External models may incur API charges.")}</p>
     {error && <p className="error" role="alert">{error}</p>}<button type="submit" className="primary" disabled={unavailable}>{busy ? w("접수 중…", "Submitting…") : w("테스트 시작", "Start test")}</button>
   </form></section>;

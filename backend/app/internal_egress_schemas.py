@@ -2,6 +2,7 @@ from datetime import UTC, datetime
 import unicodedata
 
 from pydantic import BaseModel, ConfigDict, Field, field_validator
+from .time_display import ResponseTime
 
 
 class InternalEgressCreate(BaseModel):
@@ -37,8 +38,8 @@ class InternalEgressResponse(BaseModel):
     port: int
     description: str
     revision: int
-    created_at: datetime
-    updated_at: datetime
+    created_at: ResponseTime
+    updated_at: ResponseTime
     in_use_profiles: list[InternalEgressProfile]
 
     @field_validator("created_at", "updated_at")

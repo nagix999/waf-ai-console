@@ -3,6 +3,7 @@ from typing import Any, Literal, get_args
 
 from pydantic import BaseModel, ConfigDict, Field, field_validator, model_validator
 
+from .time_display import ResponseTime
 from .agent.contracts import ThreatSeverity, WAFAnalysisOutput
 from .evaluation_schemas import EvaluationMetadata, EvaluationSummary
 from .services.label_fields import LABEL_FIELDS
@@ -103,9 +104,9 @@ class AnalysisSummary(UTCResponse):
     confidence_score: float | None
     summary_ko: str | None
     input_truncated: bool
-    created_at: datetime
-    started_at: datetime | None
-    completed_at: datetime | None
+    created_at: ResponseTime
+    started_at: ResponseTime | None
+    completed_at: ResponseTime | None
     total_elapsed_ms: int | None
     queue_wait_ms: int | None
     processing_duration_ms: int | None
@@ -245,7 +246,7 @@ class ReviewResponse(UTCResponse):
     analyst_id: str | None
     comment: str | None
     ai_visible: bool
-    created_at: datetime
+    created_at: ResponseTime
 
 
 class AgentStepResponse(UTCResponse):
@@ -258,8 +259,8 @@ class AgentStepResponse(UTCResponse):
     output: str | None
     metadata: dict[str, Any]
     tool_calls: list[dict[str, Any]]
-    started_at: datetime
-    completed_at: datetime | None
+    started_at: ResponseTime
+    completed_at: ResponseTime | None
     duration_ms: int | None
 
 
@@ -270,8 +271,8 @@ class AgentRunResponse(UTCResponse):
     fingerprint: str | None
     status: str
     failure_id: str | None
-    started_at: datetime
-    completed_at: datetime | None
+    started_at: ResponseTime
+    completed_at: ResponseTime | None
     duration_ms: int | None
     steps: list[AgentStepResponse]
 
@@ -307,7 +308,7 @@ class AccessAuditResponse(BaseModel):
     action: str
     resource_type: str
     resource_id: str
-    created_at: datetime
+    created_at: ResponseTime
 
 
 class VLLMProfileCreate(BaseModel):
@@ -386,9 +387,9 @@ class VLLMProfileResponse(BaseModel):
     is_test: bool = False
     can_assign: bool = False
     assignment_block_reason: Literal["profile_not_verified", "matching_full_test_required"] | None = None
-    last_verified_at: datetime | None
-    created_at: datetime
-    updated_at: datetime
+    last_verified_at: ResponseTime | None
+    created_at: ResponseTime
+    updated_at: ResponseTime
 
 
 class ModelProfileAssignment(BaseModel):
@@ -447,6 +448,6 @@ class VLLMTestRunResponse(BaseModel):
     metrics: dict[str, Any]
     error_code: str | None
     error_message: str | None
-    started_at: datetime | None
-    completed_at: datetime | None
-    created_at: datetime
+    started_at: ResponseTime | None
+    completed_at: ResponseTime | None
+    created_at: ResponseTime

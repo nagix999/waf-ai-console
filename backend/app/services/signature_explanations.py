@@ -11,6 +11,7 @@ import uuid
 from pydantic import ValidationError
 from sqlalchemy import func, select
 
+from ..time_display import as_kst
 from ..models import SignatureExplanationConfiguration, SignatureExplanationVersion
 from ..signature_explanation_schemas import (
     MAX_CATALOG_BYTES, MAX_ENTRIES, SignatureExplanationCreate, SignatureExplanationEntry,
@@ -166,7 +167,7 @@ def create_version(db, crypto, *, name, change_reason, entries, parent_id=None, 
 
 def version_summary(row):
     return {key: getattr(row, key) for key in ("id", "version_no", "name", "change_reason", "parent_id",
-        "fingerprint", "entry_count", "created_by", "created_at")} | {"content_hash": row.fingerprint}
+        "fingerprint", "entry_count", "created_by")} | {"created_at": as_kst(row.created_at), "content_hash": row.fingerprint}
 
 
 def version_detail(row, crypto):

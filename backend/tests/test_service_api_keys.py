@@ -48,7 +48,7 @@ def test_one_time_response_and_hashed_storage(client, caplog):
     assert item["name"] == "한글 Parser / Production"
     assert item["scopes"] == ["ingest", "review"]
     assert item["last_used_at"] is None and item["revoked_at"] is None
-    assert item["created_at"].endswith("Z")
+    assert item["created_at"].endswith("+09:00")
     row = db_key(client, item["id"])
     assert row.key_hash == hashlib.sha256(raw.encode("ascii")).hexdigest()
     assert row.key_prefix == "wafsvc_" + item["id"].replace("-", "")
@@ -146,7 +146,7 @@ def test_rename_conflicts_and_idempotent_revocation_preserve_history(client, eve
     created = client.post("/api/v1/analyses?wait_seconds=0", headers=headers(issued), json=event_payload).json()
     login(client)
     revoked = client.post(f"{BASE}/{key_id}/revoke")
-    assert revoked.status_code == 200 and revoked.json()["revoked_at"].endswith("Z")
+    assert revoked.status_code == 200 and revoked.json()["revoked_at"].endswith("+09:00")
     assert revoked.headers["cache-control"] == "no-store" and revoked.headers["pragma"] == "no-cache"
     repeated = client.post(f"{BASE}/{key_id}/revoke")
     assert repeated.status_code == 200 and repeated.json() == revoked.json()
@@ -255,7 +255,7 @@ def test_last_authentication_is_utc_throttled_and_counts_scope_denials(client):
     updated = db_key(client, key_id).last_used_at
     assert updated.replace(tzinfo=UTC) > old
     login(client)
-    assert client.get(BASE).json()["items"][0]["last_used_at"].endswith("Z")
+    assert client.get(BASE).json()["items"][0]["last_used_at"].endswith("+09:00")
 
 
 @pytest.mark.parametrize("enabled", ["true", "false", "invalid-legacy-value"])

@@ -81,10 +81,10 @@ def test_preview_is_read_only_confirm_is_append_only_and_exactly_idempotent(clie
     detail = client.get(f"/api/v1/analyses/{analysis_id}").json()
     assert detail["evaluation"]["outcome"] == "match"
     assert detail["review_state"] == "unreviewed"
-    assert detail["evaluation"]["reference_label"]["created_at"].endswith("Z")
+    assert detail["evaluation"]["reference_label"]["created_at"].endswith("+09:00")
     history = client.get(f"/api/v1/analyses/{analysis_id}/evaluation-labels").json()["items"]
     assert history[0]["revision"] == 1 and history[0]["created_by"] == "admin"
-    assert history[0]["created_at"].endswith("Z")
+    assert history[0]["created_at"].endswith("+09:00")
 
 
 def test_noop_is_not_another_label_or_audit(client, event_payload, service_headers):

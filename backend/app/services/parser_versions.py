@@ -8,6 +8,7 @@ from pathlib import Path
 
 from sqlalchemy import select
 
+from ..time_display import as_kst
 from ..models import ParserConfiguration, ParserVersion
 from .parser_engine import (BODY_AWARE_HTTP_ENGINE, CAPTURE_ENGINE, CAPTURE_ENGINE_V2, DEFAULT_OPTIONS, LEGACY_ENGINE,
                             PROTOCOL_ENGINE, SERIALIZED_HTTP_ENGINE, parse_capture_payload, validate_options)
@@ -169,7 +170,7 @@ def version_summary(row):
         options = {key: value for key, value in options.items() if key != "definition_ciphertext"}
     return {"id": row.id, "name": row.name, "engine_version": row.engine_version,
             "options": options, "content_hash": row.content_hash, "parent_id": row.parent_id,
-            "created_by": row.created_by, "created_at": row.created_at}
+            "created_by": row.created_by, "created_at": as_kst(row.created_at)}
 
 
 def version_detail(row, crypto):

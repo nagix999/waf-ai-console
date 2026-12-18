@@ -37,7 +37,7 @@ def test_empty_dashboard_zero_counts_and_explicit_configuration_only(client, mon
     assert response.status_code == 200
     body = response.json()
     assert body["window"] == {
-        "days": 7, "created_from": "2026-08-29T12:00:00Z", "created_to": "2026-09-05T12:00:00Z",
+        "days": 7, "created_from": "2026-08-29T21:00:00+09:00", "created_to": "2026-09-05T21:00:00+09:00",
     }
     assert all(count == 0 for count in body["counts"].values())
     assert body["severity_counts"] == dict.fromkeys(("CRITICAL", "HIGH", "MEDIUM", "LOW", "NONE", "UNKNOWN", "unrated"), 0)

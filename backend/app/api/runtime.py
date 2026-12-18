@@ -2,6 +2,7 @@ from typing import Annotated, Literal
 from fastapi import APIRouter, Depends, HTTPException, Query, Request, Response
 from sqlalchemy import func, select
 from sqlalchemy.orm import Session
+from ..time_display import as_kst, display_times
 from ..database import get_db
 from ..models import ChangeEvent, TestEvaluation, ValidationDatasetWorkingState
 from ..security import Principal, require_scope
@@ -27,7 +28,7 @@ def runtime_status(request: Request, response: Response, db: Db, _admin: Admin,
         db.rollback()
         raise HTTPException(exc.status_code, exc.code) from None
     db.commit()
-    return result
+    return display_times(result)
 
 
 @router.get("/runtime/deployment")
@@ -47,7 +48,7 @@ def activity(response: Response, db: Db, _admin: Admin,
     result = {"total": db.scalar(select(func.count()).select_from(ChangeEvent).where(*condition)), "limit": limit, "offset": offset,
         "items": [{"id": r.id, "category": r.category, "actor": r.actor, "action": r.action,
             "resource_type": r.resource_type, "resource_id": r.resource_id, "before": r.before_json,
-            "after": r.after_json, "created_at": r.created_at} for r in rows]}
+            "after": r.after_json, "created_at": as_kst(r.created_at)} for r in rows]}
     if include_home_revision:
         # Detect background official-evaluation completion and draft edits with
         # metadata aggregates, not another overview/full evaluation read.

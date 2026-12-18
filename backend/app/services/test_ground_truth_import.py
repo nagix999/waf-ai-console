@@ -4,6 +4,7 @@ import uuid
 from collections import Counter
 from datetime import timedelta
 from sqlalchemy import select
+from ..time_display import as_kst
 from ..models import (Analysis, AnalysisLabel, GroundTruthImportPreview, TestRun, TestRunItem,
     ValidationDataset, ValidationDatasetItem, ValidationDatasetVersion, ValidationDatasetWorkingItem as Item,
     ValidationDatasetWorkingState as State, utcnow)
@@ -98,7 +99,7 @@ def preview(db, crypto, payload, run_id, actor):
     db.add(row)
     db.flush()
     # No raw observation/answer/comment in the preview response or audit.
-    result = {"preview_token": row.id, "expires_at": utc_datetime(row.expires_at), "source_test_run_id": run_id,
+    result = {"preview_token": row.id, "expires_at": as_kst(row.expires_at), "source_test_run_id": run_id,
         "source_total": len(entries), "importable": len(entries) - counts["unavailable"],
         "new_count": counts["new"] + counts["missing_reference"], "duplicate_count": counts["duplicate"],
         "reference_conflict_count": counts["reference_conflict"], "missing_reference_count": counts["missing_reference"],

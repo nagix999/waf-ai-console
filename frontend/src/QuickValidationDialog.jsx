@@ -26,7 +26,7 @@ export default function QuickValidationDialog({ profile, open, onClose, onSubmit
   }
   return <Dialog open={open} title="빠른 연결 테스트" onClose={() => { if (!busy) onClose(); }}><form onSubmit={submit} className="page-stack">
     <p><strong>{profile?.name}</strong>의 연결·기본 응답·출력 형식을 확인합니다. 이 테스트만으로 운영 모델을 지정할 수는 없습니다.</p>
-    <label>테스트명 · 선택<input value={name} maxLength={120} disabled={busy} placeholder="비워두면 ID 자동 생성" onChange={event => setName(event.target.value)} /></label>
+    <label>테스트명 · 선택<input value={name} maxLength={120} disabled={busy} placeholder="비워두면 한국 시각으로 자동 생성" onChange={event => setName(event.target.value)} /></label>
     {providerOf(profile) === "openai" && <><p className="warning">예시 입력을 OpenAI로 전송하며 API 비용이 발생할 수 있습니다.</p><label className="checkbox-line"><input type="checkbox" checked={approved} disabled={busy} onChange={event => setApproved(event.target.checked)} />외부 전송과 비용을 확인했습니다.</label></>}
     {error && <p className="error" role="alert">{error}</p>}
     <div className="ux-toolbar"><button type="submit" className="primary" disabled={busy || !profile || (providerOf(profile) === "openai" && !approved)}>{busy ? "접수 중…" : "테스트 시작"}</button><button type="button" className="secondary" disabled={busy} onClick={onClose}>취소</button></div>

@@ -1,10 +1,10 @@
 """Event-keyed service contracts; internal review identity stays server-side."""
 
-from datetime import datetime
 from typing import get_args
 
 from pydantic import BaseModel, ConfigDict, Field, field_validator
 
+from .time_display import ResponseTime
 from .schemas import FeedbackCategory, UTCResponse
 
 
@@ -44,4 +44,4 @@ class EventReviewResponse(UTCResponse):
     feedback_categories: list[FeedbackCategory]
     analyst_id: str | None
     comment: str | None
-    created_at: datetime
+    created_at: ResponseTime
