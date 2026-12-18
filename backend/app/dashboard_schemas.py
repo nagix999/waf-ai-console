@@ -64,6 +64,8 @@ class DashboardTrendPoint(BaseModel):
 
 class DashboardSummary(BaseModel):
     window: DashboardWindow
+    archived_count: int = 0
+    archive_day_aligned: bool = False
     counts: DashboardCounts
     severity_counts: DashboardSeverityCounts
     runtime: DashboardRuntime

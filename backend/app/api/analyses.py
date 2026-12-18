@@ -158,7 +158,8 @@ def core_detail_response(db, crypto, row, response, principal, *, result_version
 @router.post(
     "/analyses",
     response_model=CoreAnalysisDetail,
-    responses={202: {"model": CoreAnalysisDetail, "description": "Queued or still processing"}},
+    responses={202: {"model": CoreAnalysisDetail, "description": "Queued or still processing"},
+               409: {"description": "기존 이벤트와 충돌하거나 운영 분석 자동 삭제 후 30일 이내에 같은 연동에서 같은 이벤트를 재접수함 (event_retention_expired)"}},
 )
 async def create_analysis(
     payload: AnalysisRequest,

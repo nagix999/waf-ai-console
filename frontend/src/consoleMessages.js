@@ -38,6 +38,8 @@ export const messages = {
   concurrency: ["동시 처리", "Concurrency"], api: ["Production API", "Production API"], keys: ["API 키", "API Keys"],
   schema: ["입력 스키마", "Input Schema"], targets: ["vLLM 연결", "vLLM Targets"], detail: ["분석 상세", "Analysis Detail"],
   parsers: ["파서 관리", "Parser Management"],
+  retention: ["데이터 보관", "Data retention"],
+  "retention.description": ["운영 분석을 얼마나 보관할지 설정하고 삭제 기록과 통계를 확인합니다.", "Set how long to keep Production analyses and review deletion history and statistics."],
   signatureExplanations: ["시그니처 설명", "Signature Explanations"],
   "signatureExplanations.description": ["벤더와 시그니처별 탐지 설명을 관리하고 테스트에 사용합니다.", "Manage detection context by vendor and signature for use in Tests."],
   "parsers.description": ["같은 로그에서 HTTP 파서 버전별 추출 결과를 비교합니다.", "Compare what each HTTP parser version extracts from the same log."],

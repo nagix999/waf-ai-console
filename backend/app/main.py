@@ -31,6 +31,7 @@ from .api.input_schemas import router as input_schemas_router
 from .api.production_api import router as production_api_router
 from .api.production_configurations import router as production_configurations_router
 from .api.runtime import router as runtime_router
+from .api.retention import router as retention_router
 from .api.test_defaults import router as test_defaults_router
 from .api.parsers import router as parsers_router
 from .api.parser_workbench import router as parser_workbench_router
@@ -134,6 +135,7 @@ def create_app(settings: Settings | None = None, create_schema: bool = False) ->
     app.include_router(production_api_router, prefix="/api/v1")
     app.include_router(production_configurations_router, prefix="/api/v1")
     app.include_router(runtime_router, prefix="/api/v1")
+    app.include_router(retention_router, prefix="/api/v1")
     app.include_router(test_defaults_router, prefix="/api/v1")
     app.include_router(parsers_router, prefix="/api/v1")
     app.include_router(parser_workbench_router, prefix="/api/v1")

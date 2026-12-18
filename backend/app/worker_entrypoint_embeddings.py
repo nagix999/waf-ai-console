@@ -13,6 +13,7 @@ from .services.evidence_display_worker_embeddings import serve as serve_display
 from .services.worker_coordinator_stable import serve as serve_analyses
 from .services.worker_db_checks import build_worker_slot_engine, is_file_sqlite
 from .services.worker_stability import COORDINATION_BUSY_TIMEOUT_MS
+from .services.retention import serve as serve_retention
 
 
 def main():
@@ -31,10 +32,14 @@ def main():
     stop = Event()
     previous = {value: signal.signal(value, lambda *_: stop.set()) for value in (signal.SIGINT, signal.SIGTERM)}
     lane = None
+    maintenance = None
     if settings.worker_role in {"analysis", "both"}:
         lane = Thread(target=serve_display, args=(sessions, crypto, settings, worker_id, stop),
                       kwargs={"slot_engine": slot_engine}, name="waf-evidence-display")
         lane.start()
+        if is_file_sqlite(engine):
+            maintenance = Thread(target=serve_retention, args=(settings, crypto, stop), name="waf-retention")
+            maintenance.start()
     try:
         serve_analyses(sessions, crypto, settings, worker_id, stop=stop, install_signals=False,
                        coordination_sessions=queue_sessions, slot_engine=slot_engine)
@@ -42,6 +47,8 @@ def main():
         stop.set()
         if lane:
             lane.join()
+        if maintenance:
+            maintenance.join()
         for value, handler in previous.items():
             signal.signal(value, handler)
         if queue_engine is not None:

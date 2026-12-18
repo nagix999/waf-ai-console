@@ -55,6 +55,7 @@ import InternalEgressSettings from "./InternalEgressSettings.jsx";
 import EmbeddingProfiles from "./EmbeddingProfiles.jsx";
 import ParserManagement from "./ParserManagement.jsx";
 import SignatureExplanations from "./SignatureExplanations.jsx";
+import RetentionSettings from "./RetentionSettings.jsx";
 import ServiceApiKeys from "./ServiceApiKeys.jsx";
 import { SettingsPageActions, SettingsSummary } from "./SettingsWorkspace.jsx";
 import FullValidationDialog, { DatasetEvaluation } from "./FullValidationDialog.jsx";
@@ -588,10 +589,11 @@ export function Settings({ onProductionChange, onViewDataset, tab: controlledTab
     <button type="button" role="tab" aria-selected={tab === "agents"} onClick={() => setTab("agents")}>Agent 설정</button>
     <button type="button" role="tab" aria-selected={tab === "schema"} onClick={() => setTab("schema")}>입력 스키마</button>
     <button type="button" role="tab" aria-selected={tab === "egress"} onClick={() => setTab("egress")}>내부 연결 허용</button>
+    <button type="button" role="tab" aria-selected={tab === "retention"} onClick={() => setTab("retention")}>{w("데이터 보관", "Data retention")}</button>
     <button type="button" role="tab" aria-selected={tab === "keys"} onClick={() => setTab("keys")}>서비스 API Key</button>
   </div>}{modelTab ? <DetailTabs label={w("모델 종류", "Model type")} items={[["models", w("분석 모델", "Analysis models")], ["embeddings", w("임베딩 모델", "Embedding models")]]} value={tab} onChange={setTab}>
     {key => key === tab && (key === "embeddings" ? <EmbeddingProfiles /> : <ModelSettings onProductionChange={onProductionChange} onConfigureAgents={() => setTab("agents")} onInternalEgress={() => setTab("egress")} onViewDataset={onViewDataset} />)}
-  </DetailTabs> : ["agents", "prompts"].includes(tab) ? <ReadOnlyAgentRoles /> : tab === "instructions" ? <PromptSettings /> : tab === "concurrency" ? <ConcurrencySettings /> : tab === "schema" ? <InputSchemaSettings /> : tab === "parsers" ? <ParserManagement route={parserRoute} onNavigate={onParserRoute} onInlineEditingChange={onParserEditingChange} /> : tab === "signature-explanations" ? <SignatureExplanations /> : tab === "egress" ? <InternalEgressSettings /> : <ServiceApiKeys />}</div>;
+  </DetailTabs> : ["agents", "prompts"].includes(tab) ? <ReadOnlyAgentRoles /> : tab === "instructions" ? <PromptSettings /> : tab === "concurrency" ? <ConcurrencySettings /> : tab === "schema" ? <InputSchemaSettings /> : tab === "parsers" ? <ParserManagement route={parserRoute} onNavigate={onParserRoute} onInlineEditingChange={onParserEditingChange} /> : tab === "signature-explanations" ? <SignatureExplanations /> : tab === "egress" ? <InternalEgressSettings /> : tab === "retention" ? <RetentionSettings /> : <ServiceApiKeys />}</div>;
 }
 
 export function ModelSettings({ onProductionChange, onInternalEgress, onViewDataset, onConfigureAgents }) {

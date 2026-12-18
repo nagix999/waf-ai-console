@@ -7,7 +7,7 @@ from sqlalchemy.exc import IntegrityError
 from sqlalchemy.orm import Session, selectinload
 from pydantic import ValidationError
 
-from ..models import Analysis, Review
+from ..models import Analysis, ExpiredProductionEvent, Review, utcnow
 from ..schemas import AnalysisDetail, AnalysisInput, AnalysisSummary
 from .crypto import CryptoService
 from .timing import analysis_timings
@@ -146,6 +146,12 @@ def enqueue_analysis(
         check_initial(existing, initial_assessment)
         attach_evaluations(db, [existing])
         return existing, True
+
+    if analysis_purpose == "production":
+        digest = crypto.expired_event_digest(source_system, payload.event_id)
+        if db.scalar(select(ExpiredProductionEvent.digest).where(
+                ExpiredProductionEvent.digest == digest, ExpiredProductionEvent.expires_at > utcnow())):
+            raise AnalysisIngestError("event_retention_expired", 409)
 
     row = Analysis(
         source_system=source_system,

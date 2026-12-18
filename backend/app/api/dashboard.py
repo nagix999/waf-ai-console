@@ -10,6 +10,7 @@ from ..database import get_db
 from ..models import Analysis, ServiceApiKey, VLLMProfile, utcnow
 from ..security import Principal, require_scope
 from ..services.evaluation import evaluation_relation, summarize_evaluation_rows
+from ..services.retention_stats import dashboard_archive
 
 
 router = APIRouter(tags=["dashboard"])
@@ -41,6 +42,9 @@ def dashboard_summary(
         selected_key = db.get(ServiceApiKey, service_api_key_id)
         if selected_key is None or selected_key.deleted_at is not None or selected_key.purpose != "production":
             raise HTTPException(404, "service_api_key_not_found")
+    original_from = created_from
+    created_from, archive, archived_rows, missing_keys = dashboard_archive(
+        db, created_from, created_to, service_api_key_id)
     scope = [Analysis.analysis_purpose == "production", Analysis.retry_of_analysis_id.is_(None),
              Analysis.created_at >= created_from, Analysis.created_at < created_to]
     if service_api_key_id is not None:
@@ -69,7 +73,8 @@ def dashboard_summary(
         *(count_where(condition).label(name) for name, condition in conditions.items()),
         *(count_where(condition).label(f"severity_{name}") for name, condition in severity_conditions.items()),
     ).where(*scope)
-    aggregated = db.execute(query).mappings().one()
+    live = db.execute(query).mappings().one()
+    aggregated = {name: value + archive[name] for name, value in live.items()}
     relation = evaluation_relation()
     # One grouped query for every date, never 90 full-table queries or averages
     # of percentages. The same source groups/denominators drive every card.
@@ -80,6 +85,7 @@ def dashboard_summary(
     ).select_from(Analysis).join(relation, relation.c.analysis_id == Analysis.id).where(*scope)
         .group_by(date_column, relation.c.outcome, relation.c.source_kind,
                   relation.c.ai_visible, relation.c.reference_verdict, relation.c.prediction_verdict)).mappings())
+    grouped.extend(archived_rows)
     evaluation_summary = summarize_evaluation_rows(grouped)
     by_day = {}
     for row in grouped:
@@ -96,6 +102,7 @@ def dashboard_summary(
         .where(VLLMProfile.status == "production").limit(1)
     ).mappings().first()
     return DashboardSummary(
+        archived_count=archive["total"], archive_day_aligned=created_from != original_from,
         window=DashboardWindow(days=days, created_from=created_from, created_to=created_to),
         counts=DashboardCounts(total=aggregated["total"], **{name: aggregated[name] for name in conditions}),
         severity_counts=DashboardSeverityCounts(**{name: aggregated[f"severity_{name}"] for name in severity_conditions}),
@@ -104,7 +111,7 @@ def dashboard_summary(
             production_profile=dict(profile) if profile is not None else None,
         ),
         service_api_key=DashboardServiceKey(id=selected_key.id, name=selected_key.name, source_system=selected_key.source_system) if selected_key else None,
-        attribution_unknown_count=int(db.scalar(select(func.count()).select_from(Analysis).where(*scope, Analysis.service_api_key_id.is_(None))) or 0),
+        attribution_unknown_count=missing_keys + int(db.scalar(select(func.count()).select_from(Analysis).where(*scope, Analysis.service_api_key_id.is_(None))) or 0),
         evaluation_summary=evaluation_summary,
         trend=trend,
     )

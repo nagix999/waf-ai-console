@@ -12,7 +12,7 @@ from app.models import WorkerHeartbeat
 from migration_test_helpers import run_isolated_migration
 
 
-HEAD = "0039_worker_queue_dispatch"
+HEAD = "0040_production_retention"
 PREVIOUS = "0038_production_model_reserve"
 COLUMN = "queue_dispatch_json"
 
@@ -41,7 +41,7 @@ def test_queue_dispatch_column_upgrade_and_downgrade_preserve_other_data(tmp_pat
             with engine.begin() as connection:
                 # 0001 uses today's metadata. Rehearse an actual 0038 table
                 # without changing the stored previous Alembic revision.
-                run_isolated_migration(connection, HEAD, "downgrade")
+                run_isolated_migration(connection, "0039_worker_queue_dispatch", "downgrade")
                 assert COLUMN not in {item["name"] for item in inspect(connection).get_columns("worker_heartbeats")}
                 connection.execute(text("INSERT INTO worker_heartbeats(worker_id,worker_kind,observed_at) VALUES "
                     "('synthetic-analysis','analysis','2026-12-14 12:00:00.123456'),"

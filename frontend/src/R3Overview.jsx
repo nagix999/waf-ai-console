@@ -126,6 +126,10 @@ export default function R3Overview({ onNavigate, onOpenRun, onPromotion, onGroun
     {invalidProductionInstructions && <ProductionConfigurationWarning code={overview.errorCode}><button type="button" className="text-button" onClick={() => setRefresh(value => value + 1)}>{w("다시 조회", "Retry")}</button></ProductionConfigurationWarning>}
     <ProductionConfigurationNotice configuration={production} />
     {((overview.error && !invalidProductionInstructions) || live.error || keys.error) && <p className="error" role="alert">{w("현황을 불러오지 못했습니다. 다시 조회하거나 키 선택을 확인해 주세요.", "Could not load the overview. Refresh or check the selected key.")}<button type="button" className="text-button" onClick={() => setRefresh(value => value + 1)}>{w("다시 조회", "Retry")}</button></p>}
+    {(summary?.archived_count > 0 || summary?.archive_day_aligned) && <p className="v5-context">{w(
+      `삭제된 분석 ${summary.archived_count.toLocaleString()}건은 통계에만 포함됩니다. 상세 조회는 보관 중인 분석만 가능합니다.`,
+      `${summary.archived_count.toLocaleString()} expired analyses are counted in statistics only. Details are available for retained analyses.`
+    )} {summary.archive_day_aligned && w("시작일은 집계 가능한 첫 UTC 날짜로 조정했습니다.", "The window starts on the first full UTC day available.")} <button className="text-button" type="button" onClick={() => onNavigate("retention")}>{w("데이터 보관", "Data retention")}</button></p>}
     <div className="oe-metrics">
       <OverviewMetric label={w("접수한 분석", "Admitted analyses")} value={number("total")} note={w("처리 완료 " + number("completed") + "건", number("completed") + " completed")} tone="blue" icon="shield" onClick={counts ? () => filter({}) : undefined} />
       <OverviewMetric label={w("판정 보류", "Inconclusive")} value={number("inconclusive")} note={w("확정에 필요한 조건을 확인하세요.", "Review the conditions needed for a decision.")} tone="amber" icon="clock" onClick={counts ? () => filter({ status: "completed", verdict: "inconclusive" }) : undefined} />

@@ -609,6 +609,7 @@ class TestRunItem(Base):
     __table_args__ = (
         UniqueConstraint("test_run_id", "row_number", name="uq_test_run_row"),
         Index("ix_test_run_items_analysis", "analysis_id"),
+        Index("ix_test_run_items_label", "label_id"),
         Index("ix_test_run_items_run", "test_run_id"),
     )
     id: Mapped[str] = mapped_column(String(36), primary_key=True, default=lambda: str(uuid.uuid4()))
@@ -752,6 +753,7 @@ class ValidationDatasetItem(Base):
     """Immutable item revisions. A dataset version freezes membership by IDs."""
     __tablename__ = "validation_dataset_items"
     __table_args__ = (
+        Index("ix_validation_items_original", "original_analysis_id"),
         UniqueConstraint("item_id", "revision", name="uq_validation_item_revision"),
         CheckConstraint("review_status IN ('draft', 'reviewed', 'approved')", name="ck_dataset_review_status"),
         CheckConstraint("review_status = 'draft' OR reference_verdict IS NOT NULL", name="ck_dataset_review_verdict"),
@@ -793,7 +795,8 @@ class ValidationDatasetWorkingState(Base):
 
 class ValidationDatasetWorkingItem(Base):
     __tablename__ = "validation_dataset_working_items"
-    __table_args__ = (UniqueConstraint("dataset_id", "item_id"),)
+    __table_args__ = (UniqueConstraint("dataset_id", "item_id"),
+                      Index("ix_validation_working_original", "original_analysis_id"))
     id: Mapped[str] = mapped_column(String(36), primary_key=True, default=lambda: str(uuid.uuid4()))
     dataset_id: Mapped[str] = mapped_column(ForeignKey("validation_datasets.id", ondelete="RESTRICT"), nullable=False, index=True)
     item_id: Mapped[str] = mapped_column(String(36), nullable=False)
@@ -926,3 +929,50 @@ class ParserWorkbenchJob(Base):
     created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utcnow, nullable=False)
     started_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
     completed_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
+
+
+class RetentionPolicy(Base):
+    __tablename__ = "retention_policy"
+    __table_args__ = (
+        CheckConstraint("id = 1 AND detail_days BETWEEN 1 AND 3650 AND stats_days BETWEEN detail_days AND 3650"),
+        CheckConstraint("minute_kst BETWEEN 0 AND 1439"),
+    )
+    id: Mapped[int] = mapped_column(primary_key=True)
+    revision: Mapped[int] = mapped_column(nullable=False)
+    enabled: Mapped[bool] = mapped_column(nullable=False)
+    detail_days: Mapped[int] = mapped_column(nullable=False)
+    stats_days: Mapped[int] = mapped_column(nullable=False)
+    minute_kst: Mapped[int] = mapped_column(nullable=False)
+    next_due: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
+    updated_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utcnow)
+
+
+class RetentionRun(Base):
+    __tablename__ = "retention_runs"
+    id: Mapped[int] = mapped_column(primary_key=True)
+    revision: Mapped[int] = mapped_column(nullable=False)
+    scheduled_at: Mapped[datetime] = mapped_column(DateTime(timezone=True))
+    started_at: Mapped[datetime] = mapped_column(DateTime(timezone=True))
+    finished_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
+    status: Mapped[str] = mapped_column(String(20))
+    removed: Mapped[int] = mapped_column(default=0)
+    copies: Mapped[int] = mapped_column(default=0)
+    blocked: Mapped[int] = mapped_column(default=0)
+    expired_groups: Mapped[int] = mapped_column(default=0)
+    next_batch: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
+    error_code: Mapped[str | None] = mapped_column(String(60))
+
+
+class RetentionDaily(Base):
+    """UTC admission day. Empty dimensions are unrecorded, never inferred."""
+    __tablename__ = "retention_daily"
+    day: Mapped[str] = mapped_column(String(10), primary_key=True)
+    key_id: Mapped[str] = mapped_column(String(36), primary_key=True)
+    configuration_id: Mapped[str] = mapped_column(String(36), primary_key=True)
+    counts: Mapped[dict] = mapped_column(JSON, nullable=False)
+
+
+class ExpiredProductionEvent(Base):
+    __tablename__ = "expired_production_events"
+    digest: Mapped[str] = mapped_column(String(64), primary_key=True)
+    expires_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), index=True)

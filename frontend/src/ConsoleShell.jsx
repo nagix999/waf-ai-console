@@ -49,7 +49,7 @@ export function ConsoleAppearance() {
 function Navigation({ screen, onNavigate, navigateOnExpand = true }) {
   const { t } = useConsolePreferences(); const { item, group: activeGroup } = consoleLocation(screen);
   const [expanded, setExpanded] = useState(() => Object.fromEntries(consoleGroups.map(group => [group.key, true]))); const id = useId();
-  const icons = { runs: "test", groundTruth: "database", quality: "chart", profiles: "cube", agents: "layers", instructions: "file", schema: "code", parsers: "settings", signatureExplanations: "shield", runtime: "server", history: "analyses", feedback: "queue", changes: "clock", api: "apiDocs", keys: "key", targets: "globe" };
+  const icons = { runs: "test", groundTruth: "database", quality: "chart", profiles: "cube", agents: "layers", instructions: "file", schema: "code", parsers: "settings", signatureExplanations: "shield", retention: "database", runtime: "server", history: "analyses", feedback: "queue", changes: "clock", api: "apiDocs", keys: "key", targets: "globe" };
   useEffect(() => { setExpanded(current => ({ ...current, [activeGroup]: true })); }, [activeGroup]);
   return <nav className="console-navigation" aria-label={t("navigation")}>{consoleGroups.map(group => {
     const active = activeGroup === group.key;
